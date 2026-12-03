@@ -1460,8 +1460,8 @@ build sạch; boot thật `node dist/main.js` → 6 route mới được map, g�
   hình chính, iOS ≥ 16.4). Mới có unit + e2e với `web-push` giả lập.
 - [ ] Chưa báo trưởng đội khi nạn nhân **huỷ** SOS đang được giao (socket đã báo nếu đang mở app).
 - [ ] Không giới hạn số thiết bị/người trong `push_subscriptions`.
-- [ ] `npm audit` báo 10 lỗ hổng (axios, multer, express...) — **có sẵn từ trước**, không cái nào
-  từ `web-push`.
+- [x] `npm audit` báo 10 lỗ hổng (axios, multer, express...) — **có sẵn từ trước**, không cái nào
+  từ `web-push`. — **Kiểm lại 2026-12-03:** `npm audit --omit=dev` (chỉ phần chạy production) còn đúng 1 lỗ hổng: `ws` < 8.22.3 (cao, DoS cạn bộ nhớ qua gói pong — server Socket.IO dùng). Đã vá bằng `npm audit fix` (không `--force`) → backend production 0 lỗ hổng. Còn lại chỉ ở công cụ dev/test (jest, minimatch, glob, tinypool trong vitest; muốn vá phải nâng major `@nestjs/cli`/vitest) — không chạy trên production. Frontend: `ws` chỉ là phụ thuộc Node của `socket.io-client`, không vào bản build trình duyệt; KHÔNG làm theo gợi ý hạ xuống `socket.io-client@4.2.0`.
 
 ### 15.25 Công tắc tắt SMS khi chạy thử — `SMS_DRY_RUN` (2026-10-15)
 
