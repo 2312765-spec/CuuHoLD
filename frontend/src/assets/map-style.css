@@ -30,40 +30,13 @@
 
 .sos-btn{ padding:10px 20px; font-size:13px; white-space:nowrap; }
 
-/* thanh thống kê nhỏ dưới header */
-.map-stats{
-  position:fixed; top:60px; left:0; right:0; z-index:900;
-  display:flex; align-items:center; gap:10px; flex-wrap:wrap;
-  padding:8px 24px;
-  /* Chế độ sáng: dải nền kem đậm, chữ tối — cùng tông thanh trên (.map-top). Trước đây luôn xanh
-     đen, lạc lõng dưới header sáng. Chế độ tối: rule [data-theme=dark] ngay dưới. */
-  background:var(--fog-dim); color:var(--ink);
-  border-bottom:1px solid var(--line);
-  font-size:13px;
-}
-.map-stats b{ font-family:'JetBrains Mono Variable', 'JetBrains Mono fallback', 'JetBrains Mono fallback android',monospace; color:#8a3a20; }
-.dot-sep{ opacity:0.5; }
-.stat-note{ color:#4b4b44; margin-left:auto; font-size:13px; }
-:root[data-theme="dark"] .map-stats{ background:var(--pine-deep); color:#ece7d9; border-bottom-color:rgba(236,231,217,0.12); }
-:root[data-theme="dark"] .map-stats b{ color:var(--amber); }
-:root[data-theme="dark"] .stat-note{ color:rgba(236,231,217,0.75); }
-
 /* bản đồ chiếm toàn màn hình */
 #map{
   position:absolute; inset:0;
-  padding-top:96px;
+  padding-top:60px;
   height:100%; width:100%;
 }
 .leaflet-container{ background:#eae3d0; font-family:'Inter Variable', 'Inter fallback', 'Inter fallback android',sans-serif; }
-
-/* chú thích nổi góc dưới trái */
-.map-legend-panel{
-  position:fixed; left:20px; bottom:24px; z-index:900;
-  background:rgba(255,255,255,0.94); border-radius:10px; padding:12px 16px;
-  font-size:12px; color:var(--ink); box-shadow:0 8px 20px rgba(0,0,0,0.1);
-}
-.legend-row{ display:flex; align-items:center; gap:8px; margin:4px 0; }
-.legend-row .sw{ width:8px; height:8px; border-radius:50%; flex-shrink:0; }
 
 /* popup marker tuỳ biến */
 .leaflet-popup-content-wrapper{ border-radius:10px; }
@@ -152,9 +125,6 @@
 .map-back{ order:0; }
 .map-top-right{ order:1; margin-left:auto; }
 .layer-tabs{ order:3; width:100%; overflow-x:auto; }
-.map-stats{ top:96px; }
-#map{ padding-top:132px; }
-.stat-note{ display:none; }
 
 /* Trên mobile: nút trong map-top-right gọn lại, luôn hiện (không bị đẩy khuất) */
 .map-top-right .sos-btn{ padding:8px 14px; font-size:13px; white-space:nowrap; }
@@ -176,9 +146,6 @@
 @media (min-width:1024px){
   .map-top{ flex-wrap:nowrap; padding:14px 24px; }
   .layer-tabs{ order:0; width:auto; overflow-x:visible; }
-  .map-stats{ top:60px; }
-  #map{ padding-top:96px; }
-  .stat-note{ display:inline; }
   .modal-card{ margin:0; width:100%; }
   .map-top-right .map-user{ display:inline; } /* hiện lại tên user trên màn rộng */
 }
@@ -200,7 +167,7 @@
 /* ---------- nút SOS nổi (chỉ victim) ---------- */
 /* Góc dưới PHẢI ở mọi kích thước màn hình: đây là hành động quan trọng nhất của victim nên
    đặt trong tầm ngón cái. Trước đây nút nằm góc dưới TRÁI (≥760px) và đè thẳng lên bảng
-   chú thích .map-legend-panel — cùng góc, cùng vùng toạ độ. */
+   chú thích bản đồ (nay đã bỏ) — cùng góc, cùng vùng toạ độ. */
 .sos-fab{
   position:fixed; right:24px; bottom:24px; z-index:950;
 }
@@ -231,14 +198,14 @@
 /* Nút zoom Leaflet (+ / −) đặt góc phải TRÊN (position:'topright' trong useLeafletMap.ts).
    ⚠️ GIỮ nút này: SRS mục 3.3 liệt kê "Zoom in/out" là tính năng bản đồ bắt buộc, và nó là cách
    phóng to/thu nhỏ duy nhất cho người dùng bàn phím / chuột không có con lăn.
-   Đẩy xuống dưới thanh MapStats (desktop: thanh kết thúc ~96px từ đỉnh) để không bị che. */
+   Đẩy xuống dưới thanh trên cùng (desktop cao ~60px) để không bị che. */
 .leaflet-top.leaflet-right .leaflet-control-zoom{
-  margin-top:106px; margin-right:16px;
+  margin-top:70px; margin-right:16px;
 }
 /* Nút "Vị trí của tôi" (ViTriCuaToi.vue) ở góc trên TRÁI của trang /map: góc phải đã có zoom +
-   thẻ theo dõi SOS. Cùng mức đẩy xuống dưới thanh MapStats như nút zoom. Chỉ #map (trang /map) —
+   thẻ theo dõi SOS. Cùng mức đẩy xuống dưới thanh trên cùng như nút zoom. Chỉ #map (trang /map) —
    bản đồ Dashboard/Rescuer không có thanh trên nên giữ mặc định, nằm ngay dưới nút zoom. */
-#map .leaflet-top.leaflet-left .vi-tri-control{ margin-top:106px; }
+#map .leaflet-top.leaflet-left .vi-tri-control{ margin-top:70px; }
 
 /* ---------- phần bên phải thanh topbar bản đồ (nút + user) ---------- */
 .map-top-right{ display:flex; align-items:center; gap:8px; }
@@ -294,10 +261,6 @@
   .co-nut-sos.co-nut-bao-cao .socket-status{ bottom:260px; }
   .co-nut-sos.co-nut-bao-cao .offline-badge{ bottom:300px; }
   .co-nut-sos.co-nut-bao-cao .offline-badge--sos{ bottom:340px; }
-  /* Màn hẹp: thanh trên xuống dòng → MapStats nằm 96–132px. Để margin 106px của desktop thì nút
-     zoom đè lên thanh thống kê. */
-  .leaflet-top.leaflet-right .leaflet-control-zoom{ margin-top:142px; }
-  #map .leaflet-top.leaflet-left .vi-tri-control{ margin-top:142px; }
 }
 /* Tooltip marker trên RescueMap (commander/rescuer) — canh chữ đẹp, không dính viền
    như tooltip mặc định Leaflet. Không scoped vì Leaflet render tooltip ngoài component. */

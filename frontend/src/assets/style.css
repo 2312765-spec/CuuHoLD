@@ -344,11 +344,6 @@ section{ padding:56px 0; }
 :root[data-theme="dark"] .layer-tabs a:hover{ border-color:rgba(236,231,217,0.28); }
 /* Tab đang chọn: xanh sáng hơn --pine-deep để nổi rõ trên nền tối */
 :root[data-theme="dark"] .layer-tabs a.active{ background:#2f5741; color:#f3efe3; }
-/* Bảng chú thích nổi (nền trắng) → tối */
-:root[data-theme="dark"] .map-legend-panel{
-  background:rgba(22,36,29,0.94); color:#ece7d9;
-}
-
 
 /* ============================================================
    F-UI-06 — CỠ CHỮ LỚN (data-font="large") & TƯƠNG PHẢN CAO
@@ -442,24 +437,8 @@ option{ color:#2a2a24; background:#fff; }
   .nav-right{ gap:8px; }
 }
 
-/* Bảng chú thích bản đồ trên MOBILE: thu gọn còn 3 dòng màu, ẩn đoạn giải thích dài cho
-   đỡ chiếm màn hình. Dùng :root để thắng độ ưu tiên map-style.css mà không cần sửa file đó.
-   PC (>=1024px) giữ nguyên đầy đủ. */
-@media (max-width: 1023px){
-  :root .map-legend-panel{
-    left:10px; bottom:54px; padding:8px 11px; font-size:11px;
-    max-width:56vw; border-radius:9px;
-  }
-  :root .map-legend-panel .legend-note,
-  :root .map-legend-panel p{ display:none; }
-  :root .map-legend-panel .legend-row{ margin:3px 0; gap:7px; }
-}
-
-/* Điện thoại: tab bar cao 54px (đặt trong MapTopBar) → kéo thanh thống kê lên sát, hết khe
-   hở lộ bản đồ giữa tab bar và thanh thống kê. */
+/* Điện thoại: nút SOS cách đáy 54px (chừa tab bar dưới của MapTopBar nếu có). */
 @media (max-width: 720px){
-  :root .map-stats{ top:54px; }
-  /* Nút SOS ngang hàng đáy với bảng chú thích (cùng bottom:54px), một trái một phải. */
   :root .sos-fab{ bottom:54px; right:16px; }
 }
 
@@ -475,3 +454,54 @@ option{ color:#2a2a24; background:#fff; }
 }
 .nav-thoat:hover{ border-color:var(--pine-deep); }
 .nav-thoat:focus-visible{ outline:3px solid var(--pine-deep); outline-offset:2px; }
+
+
+/* ============================================================
+   ĐIỆN THOẠI (≤720px) — thanh trên cùng của các trang làm việc
+   (Điều phối, Nhiệm vụ, Thống kê, Người dùng, Hệ thống, Hồ sơ, Lịch sử, Báo cáo).
+   Trước đây nhóm nút bên phải xuống 3–4 dòng, tên người dùng gãy mỗi chữ một dòng và nút
+   "Đăng xuất" gãy làm hai, chiếm nửa màn hình. Giờ: dòng 1 = tiêu đề, dòng 2 = một hàng nút
+   gọn, vuốt ngang khi không đủ chỗ. Chỉ áp ở màn hẹp, máy tính giữ nguyên.
+   :root:root để thắng CSS scoped của từng trang mà không cần !important.
+   ============================================================ */
+@media (max-width: 720px){
+  :root:root :is(.dashboard-top, .rescuer-top, .stats-top, .users-top, .system-top){
+    flex-wrap:wrap; align-items:center; gap:6px 10px; padding:10px 12px;
+  }
+  :root:root :is(.dashboard-top, .rescuer-top, .stats-top, .users-top, .system-top, .ho-so-top,
+    .lich-su-top, .report-top) h1{
+    font-size:17px; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  :root:root :is(.dashboard-top-left, .stats-top-left, .users-top-left, .system-top-left){
+    flex-wrap:nowrap; gap:12px; min-width:0;
+  }
+  :root:root :is(.stats-back, .users-back, .system-back){ white-space:nowrap; font-size:13px; }
+  :root:root :is(.dashboard-top-right, .rescuer-top-right, .stats-top-right, .users-top-right,
+    .system-top-right){
+    width:100%; flex-wrap:nowrap; justify-content:flex-start; gap:6px;
+    overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch; padding-bottom:2px;
+  }
+  :root:root :is(.dashboard-top-right, .rescuer-top-right, .stats-top-right, .users-top-right,
+    .system-top-right)::-webkit-scrollbar{ display:none; }
+  :root:root :is(.dashboard-top-right, .rescuer-top-right, .stats-top-right, .users-top-right,
+    .system-top-right) > *{ flex-shrink:0; white-space:nowrap; }
+  :root:root :is(.dashboard-top-right, .rescuer-top-right, .stats-top-right, .users-top-right,
+    .system-top-right) :is(.btn, .nav-thoat){
+    padding:7px 12px; min-height:36px; font-size:13px;
+  }
+  :root:root :is(.dashboard-user, .rescuer-user, .stats-user, .users-user, .system-user){
+    font-size:13px; min-height:36px;
+  }
+  :root:root .realtime-status{ font-size:12px; }
+  :root:root .dashboard-close{ width:36px; height:36px; }
+
+  /* Ô số liệu SOS: 4 cột 74px làm chữ "Đang thực hiện" gãy mỗi chữ một dòng → 3 cột. */
+  :root:root .stat-cards{ grid-template-columns:repeat(3, minmax(0, 1fr)); }
+
+  /* Bảng người dùng rộng hơn màn hình → cuộn ngang trong khung, không đẩy cả trang. */
+  :root:root .users-table{ display:block; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+  :root:root .users-table :is(th, td){ white-space:nowrap; }
+
+  /* Dòng ghi công bản đồ Leaflet dài 2 dòng che bản đồ → chữ nhỏ, 1 dòng, cuộn ngang nếu cần. */
+  .leaflet-control-attribution{ font-size:10px; max-width:100vw; white-space:nowrap; overflow-x:auto; }
+}

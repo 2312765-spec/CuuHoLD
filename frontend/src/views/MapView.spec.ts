@@ -79,7 +79,7 @@ const KET_QUA_SOS = {
 async function moVaGui(chonLoai: string): Promise<VueWrapper> {
   const w = mount(MapView, {
     global: {
-      stubs: { MapTopBar: true, MapStats: true, MapLegend: true, SosTrackerPanel: true, AuthModal: true }
+      stubs: { MapTopBar: true, SosTrackerPanel: true, AuthModal: true }
     }
   })
   await flushPromises()
@@ -140,7 +140,7 @@ describe('MapView — gửi SOS: toạ độ + cờ vị trí ước tính', () 
 describe('MapView — nút Vị trí của tôi', () => {
   it('có gắn ViTriCuaToi lên bản đồ của trang, tự xin vị trí (không dùng nguồn ngoài)', async () => {
     const w = mount(MapView, {
-      global: { stubs: { MapTopBar: true, MapStats: true, MapLegend: true, SosTrackerPanel: true, AuthModal: true } }
+      global: { stubs: { MapTopBar: true, SosTrackerPanel: true, AuthModal: true } }
     })
     await flushPromises()
     const nut = w.findComponent(ViTriCuaToi)

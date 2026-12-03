@@ -3,7 +3,7 @@
 // chấm tròn), và nội dung popup được RENDER BẰNG COMPONENT VUE THẬT (MarkerPopupCard.vue)
 // thay vì chuỗi HTML tĩnh — có thể bấm nút, gọi thẳng action của Pinia store.
 
-import { h, render, ref, shallowRef } from 'vue'
+import { h, render, ref, shallowRef, watch } from 'vue'
 import L from 'leaflet'
 import { apDungGioiHanTinh } from '@/utils/gioiHanTinh'
 import { KHUNG_TINH } from '@/utils/khungTinh'
@@ -227,6 +227,17 @@ export function useLeafletMap() {
     diemCuuTroLayer = L.layerGroup(store.diemCuuTro.map(markerTuDuLieu))
     baoCaoLayer = L.layerGroup(store.baoCaoSuCo.map(markerTuDuLieu))
   }
+
+  // Danh sách đội cứu hộ tải về SAU khi bản đồ đã dựng (taiDiemCuuTroTuServer) → vẽ lại lớp này.
+  // Trước đây không cần vì lớp luôn có sẵn dữ liệu minh hoạ; giờ ban đầu rỗng.
+  watch(
+    () => store.diemCuuTro,
+    (ds) => {
+      if (!diemCuuTroLayer) return
+      diemCuuTroLayer.clearLayers()
+      ds.forEach((p) => markerTuDuLieu(p).addTo(diemCuuTroLayer as L.LayerGroup))
+    }
+  )
 
   function applyLayerVisibility(map: L.Map, activeLayer: MapLayerKey) {
     if (!diemCuuTroLayer || !baoCaoLayer) return

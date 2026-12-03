@@ -16,14 +16,8 @@ function rescueTeamToDiem(t: RescueTeam): DiemCuuTro | null {
 }
 
 export const useMapDataStore = defineStore('mapData', () => {
-  // Dữ liệu minh hoạ ban đầu (fallback khi chưa gọi API hoặc API lỗi).
-  const diemCuuTro = ref<DiemCuuTro[]>([
-    { ten: 'Nhà văn hoá Đà Lạt', lat: 11.9404, lng: 108.4383, loai: 'Điểm tiếp nhận', mau: '#1f3d2e' },
-    { ten: 'Trung tâm y tế Bảo Lộc', lat: 11.5459, lng: 107.8091, loai: 'Điểm tiếp nhận', mau: '#1f3d2e' },
-    { ten: 'Kho vật tư Phan Thiết', lat: 10.9333, lng: 108.1, loai: 'Điểm tiếp nhận', mau: '#1f3d2e' },
-    { ten: 'Trạm y tế Gia Nghĩa', lat: 12.0044, lng: 107.6877, loai: 'Điểm tiếp nhận', mau: '#1f3d2e' },
-    { ten: 'Nhà văn hoá Đức Trọng', lat: 11.7583, lng: 108.4267, loai: 'Điểm tiếp nhận', mau: '#1f3d2e' }
-  ])
+  // Không còn dữ liệu minh hoạ: chỉ hiện đội cứu hộ thật từ API (rescuer/commander).
+  const diemCuuTro = ref<DiemCuuTro[]>([])
   const dangTaiDiemCuuTro = ref(false)
 
   async function taiDiemCuuTroTuServer() {
@@ -31,8 +25,7 @@ export const useMapDataStore = defineStore('mapData', () => {
     try {
       const teams = await fetchRescueTeams()
       const mapped = teams.map(rescueTeamToDiem).filter((d): d is DiemCuuTro => d !== null)
-      // Chỉ thay khi có dữ liệu thật; API rỗng/lỗi thì giữ mock để bản đồ không trống.
-      if (mapped.length > 0) diemCuuTro.value = mapped
+      diemCuuTro.value = mapped
     } catch {
       // Interceptor http.ts đã hiện toast — giữ nguyên dữ liệu cũ làm fallback.
     } finally {
@@ -40,11 +33,8 @@ export const useMapDataStore = defineStore('mapData', () => {
     }
   }
 
-  const baoCaoSuCo = ref<BaoCaoSuCo[]>([
-    { ten: 'Sạt lở đèo Bảo Lộc', lat: 11.4767, lng: 107.7967, mucDo: 'Khẩn cấp', mau: '#a8462b' },
-    { ten: 'Ngập cục bộ khu vực Di Linh', lat: 11.5764, lng: 108.0742, mucDo: 'Cảnh báo', mau: '#d99a35' },
-    { ten: 'Cây đổ quốc lộ 28, Đắk Glong cũ', lat: 12.08, lng: 107.79, mucDo: 'Cảnh báo', mau: '#d99a35' }
-  ])
+  // Báo cáo sự cố thật hiện qua cảnh báo đã duyệt (road_hazards), không còn mảng minh hoạ.
+  const baoCaoSuCo = ref<BaoCaoSuCo[]>([])
 
   const soDiemTheoLop = computed(() => {
     return (layer: MapLayerKey): number => {

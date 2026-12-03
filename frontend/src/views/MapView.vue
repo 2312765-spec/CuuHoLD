@@ -14,8 +14,6 @@ import { CONFIG } from '@/config'
 import { layCanhBaoDangHoatDong } from '@/services/hazardsService'
 import type { MapLayerKey } from '@/types'
 import MapTopBar from '@/components/map/MapTopBar.vue'
-import MapStats from '@/components/map/MapStats.vue'
-import MapLegend from '@/components/map/MapLegend.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
 import ChonXaPhuong from '@/components/map/ChonXaPhuong.vue'
 import SosButton from '@/components/sos/SosButton.vue'
@@ -466,12 +464,10 @@ watch(activeLayer, (layer) => {
 <template>
   <div class="map-page" :class="{ 'co-nut-sos': coNutSos, 'co-nut-bao-cao': authStore.isLoggedIn }">
     <MapTopBar @open-auth="isAuthOpen = true" />
-    <MapStats />
     <div id="map"></div>
     <!-- Mọi vai trò (kể cả khách): xem mình đang ở đâu, không gửi gì đi. -->
     <ViTriCuaToi :map="mapInstance" />
     <ChonXaPhuong v-model="xaDangXem" :map="mapInstance" />
-    <MapLegend />
     <!-- Báo cáo sạt lở / chặn đường từ hiện trường — mọi người dùng đã đăng nhập (người dân,
          tình nguyện viên). Cần đăng nhập vì báo cáo gắn với người gửi để quản trị viên xác minh. -->
     <RouterLink v-if="authStore.isLoggedIn" to="/report" class="report-fab">

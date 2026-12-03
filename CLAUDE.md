@@ -1730,8 +1730,25 @@ Cùng nhánh `feature/ui-chi-huy-sos-canh-bao`. **Có sửa backend (auth, users
 - Còn nợ: [ ] chưa thử trên điện thoại thật (kéo bản đồ sát biên); [ ] bộ đếm sai mật khẩu chưa dùng chung khi
   chạy nhiều instance backend.
 
+### 15.35 Giao diện điện thoại + bỏ marker minh hoạ, thanh thống kê và bảng chú thích ở /map (2026-12-03)
+
+Nhánh `fix/giao-dien-dien-thoai`, chỉ frontend.
+- **Bỏ dữ liệu minh hoạ**: `stores/mapData.ts` không còn 5 "điểm tiếp nhận" và 3 "báo cáo sự cố" giả — bắt đầu
+  rỗng, chỉ có đội cứu hộ thật từ API (rescuer/commander). `useLeafletMap` vẽ lại lớp đội khi danh sách tải xong
+  (trước đây lớp dựng 1 lần lúc khởi tạo, chỉ đúng nhờ có sẵn dữ liệu giả). Test `mapData.spec.ts` (đỏ → xanh).
+- **Bỏ `MapStats` (thanh "N điểm hiển thị · 124 xã…") và `MapLegend` (bảng chú thích)** khỏi `/map` ở mọi màn hình,
+  xoá luôn 2 file + CSS. Nút zoom/"Vị trí của tôi" kéo lên ngay dưới thanh trên (margin 70px). Hệ quả: 2 tab
+  "Điểm cứu trợ"/"Báo cáo sự cố" của `/map` giờ rỗng với khách/victim (chỉ rescuer/commander thấy đội).
+- **Điện thoại (≤720px), khối cuối `style.css`**: thanh trên các trang làm việc = dòng tiêu đề + 1 hàng nút vuốt
+  ngang (trước xuống 3–4 dòng, tên người dùng gãy mỗi chữ một dòng); bảng người dùng cuộn ngang trong khung;
+  ô số liệu SOS 3 cột; dòng ghi công Leaflet 1 dòng chữ 10px. `MapTopBar`: tab không còn bị đẩy ra ngoài màn hình.
+  `QuickCallBar`: chỉ còn nút tròn 📞 trên điện thoại. Máy tính (≥721px) không đổi.
+- Kiểm chứng: 397 test, eslint, vue-tsc sạch; ảnh chụp Chrome headless 390×844 (8 trang) và 1366×768 (/map,
+  /dashboard, /users) với API giả. Chưa thử điện thoại thật.
+
 ---
 
+*Phiên bản: 2.25.0 — Cập nhật: 2026-12-03 (Mục 15.35 — giao diện điện thoại; bỏ marker minh hoạ, MapStats, MapLegend)*
 *Phiên bản: 2.24.0 — Cập nhật: 2026-11-26 (merge PR #15 với main: mục của PR đổi số 15.28–15.30 → 15.32–15.34; tra tên đường chuyển qua backend `GET /api/geocode/reverse`)*
 *Phiên bản: 2.23.0 — Cập nhật: 2026-11-25 (Mục 15.31 — nguồn tile chính Stadia Maps `outdoors`, openstreetmap.fr dự phòng qua cầu dao chung với proxy)*
 *Phiên bản: 2.22.0 — Cập nhật: 2026-11-25 (Mục 15.30 — chia sẻ phiên đăng nhập giữa các tab qua BroadcastChannel; ghi lý do không dùng cookie httpOnly với tên miền mặc định)*
