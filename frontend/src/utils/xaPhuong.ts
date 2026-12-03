@@ -71,13 +71,31 @@ export function boDau(s: string): string {
     .toLowerCase()
 }
 
+// File ranh giới (~1 MB) dùng chung cho lớp ranh giới trên bản đồ (useLeafletMap) VÀ danh sách
+// tên xã: tải + parse ĐÚNG MỘT LẦN. Trước đây hai nơi tự fetch riêng, cùng lúc mở /map → tải 2 lần
+// và parse 2 lần (NF-PERF-02). Trả null khi lỗi/không phải JSON (host SPA trả index.html kèm 200
+// cho file không tồn tại → .json() ném lỗi → null), lần gọi sau được thử lại.
+let dangTaiFile: Promise<unknown> | null = null
+
+export function taiFileRanhGioiXa(): Promise<unknown> {
+  if (!dangTaiFile) {
+    dangTaiFile = fetch(DUONG_DAN)
+      .then((res) => (res.ok ? (res.json() as Promise<unknown>) : null))
+      .catch(() => null)
+      .then((json) => {
+        if (!json) dangTaiFile = null
+        return json
+      })
+  }
+  return dangTaiFile
+}
+
 // Tải 1 lần cho cả app; lỗi thì cho phép thử lại lần sau thay vì nhớ mãi lời hứa hỏng.
 let dangTai: Promise<XaPhuong[]> | null = null
 
 export function taiDanhSachXa(): Promise<XaPhuong[]> {
   if (!dangTai) {
-    dangTai = fetch(DUONG_DAN)
-      .then((res) => (res.ok ? res.json() : null))
+    dangTai = taiFileRanhGioiXa()
       .then((json: unknown) => dungDanhSachXa(json))
       .catch(() => [] as XaPhuong[])
       .then((ds) => {
