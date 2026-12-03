@@ -39,6 +39,8 @@ async function gan() {
   document.body.appendChild(el)
   map = L.map(el).setView([11.9, 108.4], 8)
   w = mount(ChonXaPhuong, { props: { map, modelValue: '' }, attachTo: document.body })
+  // Danh sách xã tải lúc trang rảnh (utils/khiTrangRanh.ts — jsdom: sau 200 ms), NF-PERF-02.
+  await new Promise((r) => setTimeout(r, 250))
   await flushPromises()
 }
 const nut = () => document.querySelector<HTMLButtonElement>('.chon-xa__nut')!

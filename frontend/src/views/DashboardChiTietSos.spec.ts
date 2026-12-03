@@ -55,8 +55,9 @@ async function gan(ds: SosListItem[]) {
 describe('Bảng điều phối — thẻ SOS chi tiết', () => {
   it('tên xã thay mã số, ngày giờ đầy đủ, số điện thoại bấm gọi được', async () => {
     const w = await gan([sos('a', 'medical', 28)])
+    // Danh sách tên xã tải lúc trang rảnh (NF-PERF-02, useXaPhuong) — chờ tên hiện ra.
+    await vi.waitFor(() => expect(w.find('.sos-item').text()).toContain('Phường Lâm Viên - Đà Lạt'))
     const the = w.find('.sos-item')
-    expect(the.text()).toContain('Phường Lâm Viên - Đà Lạt')
     expect(the.text()).not.toContain('Xã/phường 24778')
     expect(the.text()).toContain('21:28')
     expect(the.text()).toContain('08/11/2026')

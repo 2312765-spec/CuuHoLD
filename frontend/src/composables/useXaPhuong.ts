@@ -4,17 +4,23 @@
 
 import { computed, shallowRef } from 'vue'
 import { taiDanhSachXa, tenDayDu, type XaPhuong } from '@/utils/xaPhuong'
+import { khiTrangRanh } from '@/utils/khiTrangRanh'
 
 const danhSachXa = shallowRef<XaPhuong[]>([])
 let daYeuCau = false
 
+// Tải SAU khi trang đã tải xong, lúc rảnh (utils/khiTrangRanh.ts): file ~1 MB, trước đây tải
+// ngay khi bộ lọc xã gắn vào /map — tranh băng thông + main thread với tile nền đúng lúc tile
+// cần hiện (LCP /map, NF-PERF-02). Trong lúc chờ, tenXa() trả "Xã/phường <mã>" như khi chưa tải.
 function napNeuChua(): void {
   if (daYeuCau) return
   daYeuCau = true
-  void taiDanhSachXa().then((ds) => {
-    danhSachXa.value = ds
-    // Tải lỗi (mất mạng lúc mở trang) → cho phép lần gọi sau thử lại.
-    if (ds.length === 0) daYeuCau = false
+  khiTrangRanh(() => {
+    void taiDanhSachXa().then((ds) => {
+      danhSachXa.value = ds
+      // Tải lỗi (mất mạng lúc mở trang) → cho phép lần gọi sau thử lại.
+      if (ds.length === 0) daYeuCau = false
+    })
   })
 }
 

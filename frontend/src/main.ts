@@ -7,6 +7,7 @@ import { useToastStore } from './stores/toast'
 import { useAuthStore } from './stores/auth.store'
 import { xinPhienTuTabKhac } from './utils/phienGiuaTab'
 import { canChoPhienTruocKhiHien } from './router/choPhien'
+import { khiTrangRanh } from './utils/khiTrangRanh'
 import './assets/font-fallback.css' // font hệ thống đã chỉnh cỡ, dùng trong lúc font chính chưa về
 import './assets/style.css'
 import './composables/useTheme' // áp dụng chế độ sáng/tối đã lưu NGAY khi nạp, trước app.mount() để tránh nháy màu (F-UI-05)
@@ -63,13 +64,7 @@ async function khoiDong(): Promise<void> {
 // Font nạp SAU khi trang đã vẽ xong (sau sự kiện load, lúc trình duyệt rảnh) — xem
 // assets/fonts.ts (NF-PERF-02). Chữ hiện ngay bằng font hệ thống rồi đổi sang font chính.
 function napFontSauKhiHien(): void {
-  const nap = (): void => void import('./assets/fonts')
-  const khiRanh = (): void => {
-    if ('requestIdleCallback' in window) window.requestIdleCallback(nap, { timeout: 2000 })
-    else setTimeout(nap, 200)
-  }
-  if (document.readyState === 'complete') khiRanh()
-  else window.addEventListener('load', khiRanh, { once: true })
+  khiTrangRanh(() => void import('./assets/fonts'))
 }
 
 void khoiDong()

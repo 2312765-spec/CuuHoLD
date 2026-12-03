@@ -6,6 +6,9 @@
 import { h, render, ref, shallowRef } from 'vue'
 import L from 'leaflet'
 import { apDungGioiHanTinh } from '@/utils/gioiHanTinh'
+import { KHUNG_TINH } from '@/utils/khungTinh'
+import { khiTrangRanh } from '@/utils/khiTrangRanh'
+import { taiFileRanhGioiXa } from '@/utils/xaPhuong'
 import type { DiemCuuTro, BaoCaoSuCo, MapLayerKey, SosStatus, SosType, Hazard } from '@/types'
 import { SOS_TYPE_ICON } from '@/constants/sosLabels'
 import { useMapDataStore } from '@/stores/mapData'
@@ -267,9 +270,12 @@ export function useLeafletMap() {
     // preferCanvas: lớp ranh giới 123 xã/phường có ~510.000 điểm toạ độ. Renderer SVG mặc
     // định tạo mỗi vùng một phần tử DOM và giật rõ khi pan/zoom ở mật độ này; canvas vẽ
     // toàn bộ vào một thẻ <canvas> nên mượt hơn hẳn.
-    const map = L.map(containerId, { zoomControl: false, preferCanvas: true }).setView(
-      [11.94, 108.44],
-      8
+    // Mở THẲNG vào khung tỉnh (utils/khungTinh.ts) — trước đây mở ở Đà Lạt zoom 8 rồi đợi tải
+    // xong file ranh giới ~1 MB mới fitBounds: đổi tâm + zoom lúc đó bắt tải lại cả loạt tile,
+    // LCP /map trên PageSpeed 6,3 s (NF-PERF-02).
+    const map = L.map(containerId, { zoomControl: false, preferCanvas: true }).fitBounds(
+      KHUNG_TINH,
+      { padding: [30, 30] }
     )
     // bottomleft chứ không phải bottomright: góc dưới PHẢI nay dành cho nút SOS (hành động
     // Nút zoom đặt góc phải TRÊN — tránh legend (góc trái dưới) và chỉ báo real-time
@@ -293,7 +299,7 @@ export function useLeafletMap() {
     // Cấu hình tile (URL, attribution, crossOrigin, ưu tiên bộ offline z8–10) nằm trong
     // utils/tileLayer.ts — dùng chung với RescueMap.vue, xem giải thích đầy đủ ở đó.
     let coLoiTrongDot = false
-    taoLopTileNen()
+    const lopNen = taoLopTileNen()
       .on('loading', () => {
         coLoiTrongDot = false
       })
@@ -308,6 +314,28 @@ export function useLeafletMap() {
     buildMarkerLayers()
     applyLayerVisibility(map, activeLayer)
 
+    // Ranh giới xã/phường (file ~1 MB) tải SAU khi lượt tile đầu tiên xong (chậm nhất 1,5 s),
+    // KHÔNG chặn initMap: trước đây tải song song với tile — trên 4G chậm hai bên tranh băng
+    // thông, rồi parse + vẽ thành một tác vụ dài đúng lúc tile vừa về, nền bản đồ (LCP của
+    // /map) hiện muộn tới 6,3 s trên PageSpeed (NF-PERF-02). Ranh giới chỉ để minh hoạ — marker
+    // SOS, vùng cảnh báo, nền bản đồ không phụ thuộc vào nó.
+    let daNapRanhGioi = false
+    const napRanhGioiMotLan = (): void => {
+      if (daNapRanhGioi) return
+      daNapRanhGioi = true
+      void napRanhGioi(map)
+    }
+    // 'load' của tile bắn khi ảnh TẢI xong, chưa phải lúc đã VẼ — chờ thêm tới lúc trang rảnh
+    // để tile kịp hiện trước khi parse file ranh giới chiếm main thread.
+    lopNen.once('load', () => khiTrangRanh(napRanhGioiMotLan))
+    setTimeout(napRanhGioiMotLan, 1500)
+
+    mapInstance.value = map
+    veCanhBaoDuong()
+    return map
+  }
+
+  async function napRanhGioi(map: L.Map): Promise<void> {
     // Ưu tiên ranh giới XÃ/PHƯỜNG (dữ liệu tĩnh, api-contract: không có API ranh giới).
     // Nếu file wards chưa có (đang chờ nhóm cung cấp), fallback về ranh giới TỈNH để
     // bản đồ không trống. Khi có file wards thật, tự động dùng, không cần sửa code.
@@ -315,13 +343,12 @@ export function useLeafletMap() {
       let geojson: unknown
       let laRanhGioiXa = true
 
-      const resWards = await fetch('/data/lamdong-wards.geojson')
-      // KHÔNG chỉ kiểm res.ok: khi file không tồn tại, dev server Vite (và mọi host cấu
-      // hình SPA fallback) trả về index.html kèm mã 200 chứ không phải 404. res.ok khi đó
-      // là true, .json() ném SyntaxError, và nhánh fallback bên dưới KHÔNG BAO GIỜ chạy —
-      // mất sạch ranh giới thay vì lùi về ranh giới tỉnh. Phải kiểm cả content-type.
-      if (resWards.ok && laJson(resWards)) {
-        geojson = await resWards.json()
+      // Dùng chung lần tải với danh sách tên xã (utils/xaPhuong.ts) — file ~1 MB chỉ tải 1 lần.
+      // null khi file không tồn tại: host SPA trả index.html kèm 200, .json() ném lỗi → null,
+      // nhánh fallback bên dưới chạy (không mất sạch ranh giới).
+      const geojsonXa = await taiFileRanhGioiXa()
+      if (geojsonXa) {
+        geojson = geojsonXa
       } else {
         // Fallback: file xã/phường chưa có → dùng ranh giới tỉnh tạm.
         laRanhGioiXa = false
@@ -331,6 +358,9 @@ export function useLeafletMap() {
         }
         geojson = await resTinh.json()
       }
+
+      // Rời trang trong lúc đang tải → bản đồ này đã bị huỷ (destroyMap), không vẽ lên nó nữa.
+      if (mapInstance.value !== map) return
 
       // Ghi công nguồn dữ liệu ranh giới ngay trên bản đồ, cạnh attribution của
       // OpenStreetMap (xem public/data/README.md để biết nguồn đầy đủ).
@@ -379,7 +409,7 @@ export function useLeafletMap() {
           }
         }
       }).addTo(map)
-      map.fitBounds(boundaryLayer.getBounds(), { padding: [30, 30] })
+      // KHÔNG fitBounds ở đây nữa: bản đồ đã mở sẵn đúng khung tỉnh lúc khởi tạo (xem initMap).
 
       // ⚠️ BẮT BUỘC dùng 'zoomend', KHÔNG dùng 'zoom'/'zoomstart'.
       // Trong lúc đang animate zoom, Leaflet cố tình không cho canvas renderer vẽ lại
@@ -388,7 +418,7 @@ export function useLeafletMap() {
       // việc đúng vào khung thời gian vốn đã không đủ — làm hiện tượng "vỡ hình" khi zoom
       // NẶNG THÊM thay vì nhẹ đi. 'zoomend' chạy sau khi animation kết thúc, an toàn.
       map.on('zoomend', () => capNhatHienThiRanhGioi(map))
-      // Áp ngay một lần: fitBounds() ở trên có thể đã đưa map tới mức zoom ≥ ngưỡng
+      // Áp ngay một lần: khung tỉnh lúc khởi tạo có thể đã ở mức zoom ≥ ngưỡng
       // (tỉnh nhỏ, màn hình lớn), lúc đó ranh giới phải ẩn ngay chứ không đợi người dùng
       // zoom lần đầu mới đúng trạng thái.
       capNhatHienThiRanhGioi(map)
@@ -397,10 +427,6 @@ export function useLeafletMap() {
       boundaryError.value =
         'Không tải được lớp ranh giới — kiểm tra file public/data/lamdong-wards.geojson hoặc public/lamdong_tinh.geojson.'
     }
-
-    mapInstance.value = map
-    veCanhBaoDuong()
-    return map
   }
 
   function destroyMap() {
@@ -426,7 +452,9 @@ export function useLeafletMap() {
     phongToToiSosCuaMinh,
     capNhatCanhBaoDuong,
     // F-SOS-07: khung bao ranh giới tỉnh — dùng chặn ghim báo hộ nằm ngoài tỉnh.
-    layKhungTinh: (): L.LatLngBounds | null => boundaryLayer?.getBounds() ?? null,
+    // Ranh giới chưa tải xong (nạp sau lượt tile đầu) → dùng khung tỉnh tính sẵn.
+    layKhungTinh: (): L.LatLngBounds | null =>
+      boundaryLayer?.getBounds() ?? L.latLngBounds(KHUNG_TINH),
     destroyMap
   }
 }
