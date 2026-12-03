@@ -34,10 +34,10 @@ function badgeClass(badge?: string): string {
   gap: 6px;
   min-width: 160px;
   padding: 2px;
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter Variable', 'Inter fallback', 'Inter fallback android', sans-serif;
 }
 .popup-title {
-  font-family: 'Fraunces', serif;
+  font-family: 'Fraunces Variable', 'Fraunces fallback', 'Fraunces fallback android', serif;
   font-size: 15px;
   font-weight: 600;
   color: var(--pine-deep, #142720);
@@ -71,7 +71,7 @@ function badgeClass(badge?: string): string {
   border-radius: 8px;
   background: var(--pine-deep, #142720);
   color: #fff;
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter Variable', 'Inter fallback', 'Inter fallback android', sans-serif;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;

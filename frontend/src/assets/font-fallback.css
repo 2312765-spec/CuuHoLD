@@ -1,0 +1,61 @@
+/* Font dự phòng ĐÃ CHỈNH CỠ cho 3 font tự host (NF-PERF-02, xem assets/fonts.ts).
+   Font chính nạp sau khi trang đã hiện; trong lúc chờ, chữ dùng font hệ thống. Không chỉnh cỡ thì
+   khi font chính về, chữ đổi kích thước làm trang xô lệch (CLS đo được 0,163 > ngưỡng 0,1).
+   size-adjust/ascent/descent tính sẵn bằng fontaine (getMetricsForFamily + generateFontFace) —
+   Windows/macOS dùng Arial/Times New Roman/Courier New, Android dùng Roboto/Noto Serif/Roboto Mono.
+   Không có font hệ thống nào khớp thì trình duyệt bỏ qua @font-face đó, dùng font generic.
+   KHÔNG sửa tay: đổi font chính thì sinh lại bằng fontaine. */
+@font-face {
+  font-family: "Inter fallback";
+  src: local("Arial"), local("Arial Regular"), local("Arial-Regular"), local("ArialMT");
+  size-adjust: 107.1194%;
+  ascent-override: 90.4365%;
+  descent-override: 22.518%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback android";
+  src: local("Roboto"), local("Roboto Regular"), local("Roboto-Regular");
+  size-adjust: 107.3546%;
+  ascent-override: 90.2384%;
+  descent-override: 22.4686%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Fraunces fallback";
+  src: local("Times New Roman"), local("Times New Roman Regular"), local("TimesNewRoman-Regular"), local("TimesNewRomanPSMT");
+  size-adjust: 115.4462%;
+  ascent-override: 84.7148%;
+  descent-override: 22.0882%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Fraunces fallback android";
+  src: local("Noto Serif"), local("Noto Serif Regular"), local("NotoSerif-Regular");
+  size-adjust: 97.5052%;
+  ascent-override: 100.3023%;
+  descent-override: 26.1525%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "JetBrains Mono fallback";
+  src: local("Courier New"), local("Courier New Regular"), local("CourierNew-Regular"), local("CourierNewPSMT");
+  size-adjust: 99.9837%;
+  ascent-override: 102.0166%;
+  descent-override: 30.0049%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "JetBrains Mono fallback android";
+  src: local("Roboto Mono"), local("Roboto Mono Regular"), local("RobotoMono-Regular");
+  size-adjust: 99.9837%;
+  ascent-override: 102.0166%;
+  descent-override: 30.0049%;
+  line-gap-override: 0%;
+}
+

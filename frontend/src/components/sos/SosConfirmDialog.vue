@@ -218,13 +218,13 @@ onUnmounted(() => {
 .sos-dialog-card .sos-cancel-btn{ color:#2a2a24; border:1.5px solid rgba(42,42,36,0.4); background:transparent; }
 .sos-dialog-card .sos-cancel-btn:hover{ border-color:#2a2a24; }
 .sos-dialog-card h3{ padding-right:40px; }
-.sos-dialog-card h3{ font-family:'Fraunces',serif; font-size:19px; color:var(--pine-deep); margin-bottom:6px; }
+.sos-dialog-card h3{ font-family:'Fraunces Variable', 'Fraunces fallback', 'Fraunces fallback android',serif; font-size:19px; color:var(--pine-deep); margin-bottom:6px; }
 .sos-dialog-sub{ font-size:13px; color:rgba(42, 42, 36, 0.75); margin-bottom:18px; }
 .sos-dialog-card label{ display:block; font-size:13px; color:var(--ink); margin-bottom:14px; }
 .sos-dialog-card select, .sos-dialog-card textarea{
   display:block; width:100%; margin-top:6px; padding:11px 13px;
   background:#fff; color:#2a2a24; color-scheme:light;
-  border:1px solid var(--line); border-radius:9px; font-family:'Inter',sans-serif; font-size:14px;
+  border:1px solid var(--line); border-radius:9px; font-family:'Inter Variable', 'Inter fallback', 'Inter fallback android',sans-serif; font-size:14px;
   transition:border-color .15s ease, box-shadow .15s ease;
 }
 .sos-dialog-card select:focus, .sos-dialog-card textarea:focus{
@@ -236,7 +236,7 @@ onUnmounted(() => {
 .sos-anh-title{ display:block; font-size:13px; color:var(--ink); margin-bottom:6px; }
 .sos-anh-input{ display:none; }
 .sos-anh-them{ width:100%; padding:11px 13px; border:1px dashed var(--line); border-radius:9px;
-  background:#fff; color:var(--pine-deep); font-family:'Inter',sans-serif; font-size:14px; cursor:pointer; }
+  background:#fff; color:var(--pine-deep); font-family:'Inter Variable', 'Inter fallback', 'Inter fallback android',sans-serif; font-size:14px; cursor:pointer; }
 .sos-anh-them:hover:not(:disabled){ border-color:var(--pine-deep); }
 .sos-anh-them:disabled{ opacity:0.6; cursor:not-allowed; }
 .sos-anh-preview-wrap{ position:relative; display:inline-block; }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useInstallPrompt } from '@/composables/useInstallPrompt'
 
@@ -23,8 +23,29 @@ const daDong = ref(false)
 // khỏi 2 trang đó, không cần người dùng làm gì thêm.
 const anO = new Set(['map', 'dashboard'])
 
+// Chỉ hiện SAU lần tương tác đầu tiên (chạm/cuộn/gõ phím). 'beforeinstallprompt' bắn lúc service
+// worker vừa đăng ký xong — cuối giai đoạn tải trang; hiện thanh ngay lúc đó vừa chen ngang lúc
+// người dùng còn đang đọc, vừa bị Lighthouse tính là nội dung lớn hiện muộn nhất (đẩy LCP lên,
+// NF-PERF-02). Theo chuẩn, LCP cũng dừng đo ở lần tương tác đầu tiên.
+const daTuongTac = ref(false)
+const SU_KIEN_TUONG_TAC = ['pointerdown', 'keydown', 'scroll'] as const
+function khiTuongTac(): void {
+  daTuongTac.value = true
+  boNghe()
+}
+function boNghe(): void {
+  for (const loai of SU_KIEN_TUONG_TAC) window.removeEventListener(loai, khiTuongTac, true)
+}
+onMounted(() => {
+  for (const loai of SU_KIEN_TUONG_TAC) {
+    window.addEventListener(loai, khiTuongTac, { capture: true, passive: true })
+  }
+})
+onUnmounted(boNghe)
+
 const coTheHien = computed(
-  () => !daDong.value && !daCaiDatSan.value && !anO.has(route.name as string)
+  () =>
+    daTuongTac.value && !daDong.value && !daCaiDatSan.value && !anO.has(route.name as string)
 )
 
 const hienNutThat = computed(() => coTheHien.value && coTheCaiDat.value)

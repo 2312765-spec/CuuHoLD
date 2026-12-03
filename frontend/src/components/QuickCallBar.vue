@@ -106,7 +106,7 @@ const moRong = ref(false)
   background: rgba(245, 241, 230, 0.1);
 }
 .qc-so {
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'JetBrains Mono Variable', 'JetBrains Mono fallback', 'JetBrains Mono fallback android', monospace;
   font-size: 20px;
   font-weight: 600;
   color: var(--amber);
