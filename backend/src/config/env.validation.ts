@@ -26,12 +26,15 @@ export const envValidationSchema = Joi.object({
   // kênh dự phòng, không được chặn boot của cả server vì thiếu cấu hình SMS.
   ESMS_API_KEY: Joi.string().allow('').optional(),
   ESMS_SECRET_KEY: Joi.string().allow('').optional(),
-  ESMS_SMS_TYPE: Joi.string().allow('').optional(),
+  // 8 = đầu số cố định 10 số (không cần Brandname, mặc định), 2 = CSKH (cần Brandname đã đăng ký).
+  ESMS_SMS_TYPE: Joi.string().valid('2', '8', '').optional(),
   ESMS_BRANDNAME: Joi.string().allow('').optional(),
   RESCUE_CENTER_PHONE: Joi.string().allow('').optional(),
   // Chạy thử: 'true' thì KHÔNG gửi SMS thật (NotificationsService chỉ ghi log). Chỉ nhận đúng
   // 'true'/'false'/rỗng — gõ nhầm 'yes'/'1' sẽ crash lúc boot thay vì âm thầm vẫn gửi SMS thật.
   SMS_DRY_RUN: Joi.string().valid('true', 'false', '').optional(),
+  // true = gửi Sandbox=1: eSMS kiểm yêu cầu nhưng không gửi tin, không trừ tiền.
+  ESMS_SANDBOX: Joi.string().valid('true', 'false', '').optional(),
 
   // OpenRouteService (CLAUDE.md Mục 15.13) — không bắt buộc, giống eSMS: RoutingService tự
   // trả 503 khi thiếu, không được chặn boot của cả server vì Quang có thể chưa đăng ký key.

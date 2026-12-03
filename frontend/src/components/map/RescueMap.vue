@@ -692,7 +692,7 @@ watch(() => props.routeThat, buildRouteLayer)
   border: 3px solid #ffffff;
   box-sizing: border-box;
   color: #ffffff;
-  font: 600 13px/1 'Inter', sans-serif;
+  font: 600 13px/1 'Inter Variable', 'Inter fallback', 'Inter fallback android', sans-serif;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
 }
@@ -708,7 +708,7 @@ watch(() => props.routeThat, buildRouteLayer)
   color: #ffffff;
   border: 2px solid #ffffff;
   box-sizing: border-box;
-  font: 600 11px/16px 'Inter', sans-serif;
+  font: 600 11px/16px 'Inter Variable', 'Inter fallback', 'Inter fallback android', sans-serif;
   text-align: center;
 }
 /* Cụm còn SOS chưa ai nhận: vòng lan toả để commander chú ý. */

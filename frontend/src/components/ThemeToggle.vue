@@ -157,7 +157,7 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   background: transparent;
   color: #2a2a24;
-  font: 500 14px/1.2 'Inter', sans-serif;
+  font: 500 14px/1.2 'Inter Variable', 'Inter fallback', 'Inter fallback android', sans-serif;
   text-align: left;
   cursor: pointer;
 }

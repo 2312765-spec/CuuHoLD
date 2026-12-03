@@ -167,7 +167,7 @@ onBeforeUnmount(() => {
   gap: 6px;
   color: #2a2a24;
   color-scheme: light;
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter Variable', 'Inter fallback', 'Inter fallback android', sans-serif;
 }
 .chon-xa__nut {
   display: flex;

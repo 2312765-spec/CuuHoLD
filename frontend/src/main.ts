@@ -6,6 +6,8 @@ import { vReveal } from './directives/reveal'
 import { useToastStore } from './stores/toast'
 import { useAuthStore } from './stores/auth.store'
 import { xinPhienTuTabKhac } from './utils/phienGiuaTab'
+import { canChoPhienTruocKhiHien } from './router/choPhien'
+import './assets/font-fallback.css' // font hệ thống đã chỉnh cỡ, dùng trong lúc font chính chưa về
 import './assets/style.css'
 import './composables/useTheme' // áp dụng chế độ sáng/tối đã lưu NGAY khi nạp, trước app.mount() để tránh nháy màu (F-UI-05)
 
@@ -33,21 +35,41 @@ window.addEventListener('unhandledrejection', (e) => baoLoiKhongBat(e.reason, 'p
 // bị đẩy về trang chủ "chưa đăng nhập" dù tab khác đang đăng nhập (CLAUDE.md Mục 15.30).
 async function khoiDong(): Promise<void> {
   const auth = useAuthStore()
-  // authStore đã tự khôi phục từ sessionStorage của CHÍNH tab này (F5). Chưa có → hỏi tab khác
-  // (chờ tối đa 300 ms, chỉ khi chưa đăng nhập nên tab đã đăng nhập không bị chậm).
-  if (!auth.isLoggedIn) {
-    const phien = await xinPhienTuTabKhac()
-    if (phien) auth.nhanPhien(phien)
-  }
-
   // Gọi fetchMe() chỉ để xác thực lại token còn sống hay không; nếu hết hạn, interceptor 401 trong
   // services/http.ts tự đăng xuất sạch, không cần chặn app.mount() để chờ kết quả này.
-  auth.fetchMe().catch(() => {
-    // Lỗi đã được http.ts interceptor xử lý (toast + logout nếu 401) — không cần làm gì thêm.
-  })
+  const xacThucLai = (): void => {
+    auth.fetchMe().catch(() => {
+      // Lỗi đã được http.ts interceptor xử lý (toast + logout nếu 401) — không cần làm gì thêm.
+    })
+  }
+
+  // authStore đã tự khôi phục từ sessionStorage của CHÍNH tab này (F5). Chưa có → hỏi tab khác
+  // (tối đa 300 ms). Trang chủ không chờ — xem router/choPhien.ts (NF-PERF-02).
+  if (!auth.isLoggedIn) {
+    const url = window.location.pathname + window.location.search + window.location.hash
+    const hoi = xinPhienTuTabKhac().then((phien) => {
+      if (phien) auth.nhanPhien(phien)
+    })
+    if (canChoPhienTruocKhiHien(router, url)) await hoi
+    else void hoi.then(xacThucLai)
+  }
+  xacThucLai()
 
   app.use(router)
   app.mount('#app')
+  napFontSauKhiHien()
+}
+
+// Font nạp SAU khi trang đã vẽ xong (sau sự kiện load, lúc trình duyệt rảnh) — xem
+// assets/fonts.ts (NF-PERF-02). Chữ hiện ngay bằng font hệ thống rồi đổi sang font chính.
+function napFontSauKhiHien(): void {
+  const nap = (): void => void import('./assets/fonts')
+  const khiRanh = (): void => {
+    if ('requestIdleCallback' in window) window.requestIdleCallback(nap, { timeout: 2000 })
+    else setTimeout(nap, 200)
+  }
+  if (document.readyState === 'complete') khiRanh()
+  else window.addEventListener('load', khiRanh, { once: true })
 }
 
 void khoiDong()

@@ -110,7 +110,7 @@ function boQua(): void {
 .ob-skip:hover { opacity: 1; }
 .ob-icon { font-size: 44px; line-height: 1; margin-bottom: 12px; }
 .ob-title {
-  font-family: 'Fraunces', serif;
+  font-family: 'Fraunces Variable', 'Fraunces fallback', 'Fraunces fallback android', serif;
   font-size: 24px;
   color: var(--pine-deep);
   margin-bottom: 10px;

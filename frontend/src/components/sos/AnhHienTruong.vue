@@ -60,7 +60,7 @@ onBeforeUnmount(giaiPhong)
   border-radius: 9px;
   background: #ffffff;
   color: var(--pine-deep, #142720);
-  font: 500 13px/1 'Inter', sans-serif;
+  font: 500 13px/1 'Inter Variable', 'Inter fallback', 'Inter fallback android', sans-serif;
   cursor: pointer;
 }
 .anh-hien-truong__nut:disabled {

@@ -250,7 +250,7 @@ onMounted(() => taiTrang(1))
   border-radius: 9px;
   background: transparent;
   color: #2a2a24;
-  font: 500 13px/1 'Inter', sans-serif;
+  font: 500 13px/1 'Inter Variable', 'Inter fallback', 'Inter fallback android', sans-serif;
   cursor: pointer;
 }
 .lich-su-chi-tiet-btn:disabled {

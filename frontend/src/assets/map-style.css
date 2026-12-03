@@ -14,7 +14,7 @@
 }
 .map-back{
   display:flex; align-items:center; gap:10px;
-  color:var(--pine-deep); font-family:'Fraunces',serif; font-weight:600; font-size:15px;
+  color:var(--pine-deep); font-family:'Fraunces Variable', 'Fraunces fallback', 'Fraunces fallback android',serif; font-weight:600; font-size:15px;
 }
 .map-back svg{ color:var(--clay); }
 
@@ -41,7 +41,7 @@
   border-bottom:1px solid var(--line);
   font-size:13px;
 }
-.map-stats b{ font-family:'JetBrains Mono',monospace; color:#8a3a20; }
+.map-stats b{ font-family:'JetBrains Mono Variable', 'JetBrains Mono fallback', 'JetBrains Mono fallback android',monospace; color:#8a3a20; }
 .dot-sep{ opacity:0.5; }
 .stat-note{ color:#4b4b44; margin-left:auto; font-size:13px; }
 :root[data-theme="dark"] .map-stats{ background:var(--pine-deep); color:#ece7d9; border-bottom-color:rgba(236,231,217,0.12); }
@@ -54,7 +54,7 @@
   padding-top:96px;
   height:100%; width:100%;
 }
-.leaflet-container{ background:#eae3d0; font-family:'Inter',sans-serif; }
+.leaflet-container{ background:#eae3d0; font-family:'Inter Variable', 'Inter fallback', 'Inter fallback android',sans-serif; }
 
 /* chú thích nổi góc dưới trái */
 .map-legend-panel{
@@ -70,8 +70,8 @@
 /* Leaflet tự set font Helvetica cho .leaflet-container, đè lên font Inter của toàn trang.
    Ép font-family cho MỌI thẻ con bên trong popup (dấu * ) — không dựa vào kế thừa CSS
    nữa, để chắc chắn không thẻ nào lọt lưới dù cấu trúc DOM bên trong có ra sao. */
-.leaflet-popup-content, .leaflet-popup-content *{ font-family:'Inter', sans-serif; }
-.pin-popup b{ display:block; font-family:'Fraunces',serif; font-size:14px; margin-bottom:2px; }
+.leaflet-popup-content, .leaflet-popup-content *{ font-family:'Inter Variable', 'Inter fallback', 'Inter fallback android', sans-serif; }
+.pin-popup b{ display:block; font-family:'Fraunces Variable', 'Fraunces fallback', 'Fraunces fallback android',serif; font-size:14px; margin-bottom:2px; }
 .pin-popup span{ font-size:12px; color:rgba(42, 42, 36, 0.75); }
 
 /* marker tuỳ chỉnh (L.divIcon) — ghi đè style mặc định Leaflet gắn cho mọi div icon.
@@ -137,7 +137,7 @@
 #reportForm label{ display:block; font-size:13px; margin-bottom:14px; color:var(--ink); }
 #reportForm input, #reportForm select, #reportForm textarea{
   display:block; width:100%; margin-top:6px; padding:10px 12px;
-  border:1px solid var(--line); border-radius:8px; font-family:'Inter',sans-serif; font-size:14px;
+  border:1px solid var(--line); border-radius:8px; font-family:'Inter Variable', 'Inter fallback', 'Inter fallback android',sans-serif; font-size:14px;
   background:#fff; color:var(--ink);
 }
 #reportForm textarea{ resize:vertical; }
@@ -303,7 +303,7 @@
    như tooltip mặc định Leaflet. Không scoped vì Leaflet render tooltip ngoài component. */
 .rescue-tooltip {
   padding: 6px 11px;
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter Variable', 'Inter fallback', 'Inter fallback android', sans-serif;
   font-size: 12.5px;
   font-weight: 500;
   color: #2a2a24;
@@ -318,7 +318,7 @@
 .sos-fab{ display:flex; flex-direction:column; align-items:flex-end; gap:10px; }
 .bao-ho-btn{
   min-height:40px; padding:0 14px; border-radius:999px; border:1.5px solid var(--clay);
-  background:var(--fog); color:var(--clay); font:600 13px/1 'Inter',sans-serif; cursor:pointer;
+  background:var(--fog); color:var(--clay); font:600 13px/1 'Inter Variable', 'Inter fallback', 'Inter fallback android',sans-serif; cursor:pointer;
   box-shadow:0 4px 12px rgba(0,0,0,0.18);
 }
 .bao-ho-btn:focus-visible{ outline:3px solid var(--pine-deep); outline-offset:2px; }

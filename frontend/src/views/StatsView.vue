@@ -285,7 +285,7 @@ onMounted(() => {
 }
 .summary-card b {
   display: block;
-  font-family: 'Fraunces', serif;
+  font-family: 'Fraunces Variable', 'Fraunces fallback', 'Fraunces fallback android', serif;
   font-size: 30px;
   color: var(--pine-deep);
   margin-bottom: 6px;

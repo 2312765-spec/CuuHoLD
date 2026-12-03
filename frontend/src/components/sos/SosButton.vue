@@ -29,7 +29,7 @@ defineEmits<{ open: [] }>()
   align-items:center; justify-content:center; gap:2px;
   box-shadow:0 8px 24px rgba(168,70,43,0.45); transition:transform .15s ease;
 }
-.sos-core b{ font-family:'Fraunces',serif; font-size:20px; letter-spacing:1px; }
+.sos-core b{ font-family:'Fraunces Variable', 'Fraunces fallback', 'Fraunces fallback android',serif; font-size:20px; letter-spacing:1px; }
 .sos-main-btn:active .sos-core{ transform:scale(0.94); }
 /* vòng sóng lan toả liên tục để thu hút chú ý trong tình huống khẩn cấp */
 .sos-ring{

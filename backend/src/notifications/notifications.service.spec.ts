@@ -110,6 +110,68 @@ describe('NotificationsService — SMS eSMS', () => {
       },
     );
 
+    describe('đầu số cố định 10 số — SmsType 8, không Brandname', () => {
+      const LOAI_8 = { ...DAY_DU, ESMS_SMS_TYPE: '8', ESMS_BRANDNAME: '' };
+      const guiVaLayBody = async (
+        env: Record<string, string | undefined>,
+        sos = SOS,
+      ): Promise<[string, Record<string, unknown>]> => {
+        post.mockResolvedValueOnce({ data: { CodeResult: '100', SMSID: 'x' } });
+        await taoService(env).sendSosSms(sos);
+        return post.mock.calls[0] as [string, Record<string, unknown>];
+      };
+
+      it('gọi API qua https (theo tài liệu developers.esms.vn)', async () => {
+        const [url] = await guiVaLayBody(LOAI_8);
+        expect(url).toBe(
+          'https://rest.esms.vn/MainService.svc/json/SendMultipleMessage_V4_post_json/',
+        );
+      });
+
+      it('SmsType 8 và KHÔNG gửi trường Brandname khi để trống', async () => {
+        const [, body] = await guiVaLayBody(LOAI_8);
+        expect(body.SmsType).toBe('8');
+        expect(body).not.toHaveProperty('Brandname');
+      });
+
+      it('không cấu hình ESMS_SMS_TYPE → mặc định 8 (loại không cần Brandname)', async () => {
+        const [, body] = await guiVaLayBody({ ...LOAI_8, ESMS_SMS_TYPE: '' });
+        expect(body.SmsType).toBe('8');
+      });
+
+      it('RequestId = mã SOS — eSMS chặn trùng 24 giờ, gửi lại không tốn thêm tin', async () => {
+        const [, body] = await guiVaLayBody(LOAI_8);
+        expect(body.RequestId).toBe('sos-123');
+      });
+
+      it('IsUnicode=0 nên tên nạn nhân phải bỏ dấu (kể cả đ/Đ)', async () => {
+        const [, body] = await guiVaLayBody(LOAI_8, {
+          ...SOS,
+          victimName: 'Đỗ Thị Hằng Nguyễn',
+        });
+        expect(body.IsUnicode).toBe('0');
+        expect(body.Content).toContain(
+          'Nan nhan: Do Thi Hang Nguyen - 0912345678',
+        );
+        // Chỉ còn ký tự ASCII in được + xuống dòng.
+        expect(String(body.Content)).toMatch(/^[\x20-\x7E\n]*$/);
+      });
+
+      it('ESMS_SANDBOX=true → Sandbox=1 (eSMS không gửi, không trừ tiền); mặc định 0', async () => {
+        const [, thu] = await guiVaLayBody({ ...LOAI_8, ESMS_SANDBOX: 'true' });
+        expect(thu.Sandbox).toBe('1');
+        post.mockClear();
+        const [, that] = await guiVaLayBody(LOAI_8);
+        expect(that.Sandbox).toBe('0');
+      });
+
+      it('mã lỗi hay gặp → log có câu gợi ý tiếng Việt', async () => {
+        post.mockResolvedValueOnce({ data: { CodeResult: '118' } });
+        await taoService(LOAI_8).sendSosSms(SOS);
+        expect(tatCaLog()).toContain('Loại tin nhắn không hỗ trợ');
+      });
+    });
+
     it('không có SMS_DRY_RUN nào thì không cảnh báo lúc khởi động', () => {
       taoService(DAY_DU);
       expect(warn).not.toHaveBeenCalled();

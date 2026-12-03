@@ -162,12 +162,12 @@ function guiForm() {
   font-size:16px; cursor:pointer; color:var(--ink); opacity:0.5;
 }
 .auth-close:hover{ opacity:1; }
-.auth-brand{ display:flex; align-items:center; gap:9px; margin-bottom:22px; font-family:'Fraunces',serif; font-weight:600; color:var(--pine-deep); }
+.auth-brand{ display:flex; align-items:center; gap:9px; margin-bottom:22px; font-family:'Fraunces Variable', 'Fraunces fallback', 'Fraunces fallback android',serif; font-weight:600; color:var(--pine-deep); }
 .auth-brand .mark{ width:28px; height:28px; }
 .auth-tabs{ display:flex; gap:4px; background:var(--fog-dim); border-radius:10px; padding:4px; margin-bottom:18px; }
 .auth-tabs button{
   flex:1; padding:9px; border:none; background:transparent; border-radius:7px;
-  font-family:'Inter',sans-serif; font-size:14px; font-weight:500; color:rgba(42, 42, 36, 0.75); cursor:pointer; transition:all .15s;
+  font-family:'Inter Variable', 'Inter fallback', 'Inter fallback android',sans-serif; font-size:14px; font-weight:500; color:rgba(42, 42, 36, 0.75); cursor:pointer; transition:all .15s;
 }
 .auth-tabs button.active{ background:#fff; color:var(--pine-deep); box-shadow:0 1px 3px rgba(0,0,0,0.08); }
 .auth-sub{ font-size: 14px; color:rgba(42, 42, 36, 0.75); margin-bottom:22px; }
@@ -175,7 +175,7 @@ function guiForm() {
 .auth-modal input{
   display:block; width:100%; margin-top:6px; padding:12px 14px;
   background:#faf8f2; color:#2a2a24;
-  border:1px solid var(--line); border-radius:10px; font-family:'Inter',sans-serif; font-size: 16px;
+  border:1px solid var(--line); border-radius:10px; font-family:'Inter Variable', 'Inter fallback', 'Inter fallback android',sans-serif; font-size: 16px;
   transition:border-color .15s ease, box-shadow .15s ease; color-scheme:light;
 }
 /* Ô mật khẩu + nút Hiện/Ẩn nằm gọn bên phải trong ô. */
@@ -184,7 +184,7 @@ function guiForm() {
 .nut-hien-mk{
   position:absolute; right:6px; top:50%; transform:translateY(-50%);
   min-width:48px; min-height:36px; padding:0 10px; border:0; border-radius:8px;
-  background:transparent; color:var(--pine-deep); font:600 13px/1 'Inter',sans-serif; cursor:pointer;
+  background:transparent; color:var(--pine-deep); font:600 13px/1 'Inter Variable', 'Inter fallback', 'Inter fallback android',sans-serif; cursor:pointer;
 }
 .nut-hien-mk:hover{ background:rgba(20,39,32,0.08); }
 .nut-hien-mk:focus-visible{ outline:3px solid var(--pine-deep); outline-offset:1px; }

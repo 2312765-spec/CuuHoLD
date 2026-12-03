@@ -41,6 +41,10 @@ export default defineConfig({
       // 'autoUpdate': tự tải bản Service Worker mới khi có, không bắt người dùng
       // xoá cache tay — phù hợp với web tra cứu, khác 'prompt' (hỏi trước khi cập nhật).
       registerType: 'autoUpdate',
+      // Mặc định plugin chèn <script src="/registerSW.js"> KHÔNG defer vào <head> → chặn hiển thị
+      // ~300 ms ở lần mở đầu trên 4G (Lighthouse, NF-PERF-02). Đăng ký service worker không cần
+      // xong trước khi trang hiện (nó tự chờ sự kiện load) nên chèn dạng defer.
+      injectRegister: 'script-defer',
 
       // BẮT BUỘC để test được ngay lúc `npm run dev` — mặc định vite-plugin-pwa
       // TẮT Service Worker khi ở chế độ dev (tránh cache đè lên code đang sửa dở).

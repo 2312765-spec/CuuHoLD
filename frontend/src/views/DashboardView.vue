@@ -1613,7 +1613,7 @@ async function confirmAssign(team: NearestTeam) {
 .dash-stats { padding: 14px 20px 12px; border-bottom: 1px solid var(--line); }
 .stat-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); gap: 8px; margin-bottom: 14px; }
 .stat-card { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 10px; background: var(--fog); border: 1px solid var(--line); }
-.stat-num { font-family: 'Fraunces', serif; font-size: 22px; font-weight: 600; line-height: 1; color: var(--pine-deep); }
+.stat-num { font-family: 'Fraunces Variable', 'Fraunces fallback', 'Fraunces fallback android', serif; font-size: 22px; font-weight: 600; line-height: 1; color: var(--pine-deep); }
 .stat-lbl { font-size: 13px; color: rgba(42,42,36,0.75); } /* 0.6 chỉ đạt 3.8:1 trên --fog */
 .stat-total { background: var(--pine-deep); border-color: var(--pine-deep); }
 .stat-total .stat-num { color: var(--fog); }
