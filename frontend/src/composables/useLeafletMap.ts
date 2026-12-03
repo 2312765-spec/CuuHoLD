@@ -7,7 +7,7 @@ import { h, render, ref, shallowRef } from 'vue'
 import L from 'leaflet'
 import { apDungGioiHanTinh } from '@/utils/gioiHanTinh'
 import { KHUNG_TINH } from '@/utils/khungTinh'
-import { khiTrangRanh } from '@/utils/khiTrangRanh'
+import { khiTrangRanh, SU_KIEN_BAN_DO_DA_VE } from '@/utils/khiTrangRanh'
 import { taiFileRanhGioiXa } from '@/utils/xaPhuong'
 import type { DiemCuuTro, BaoCaoSuCo, MapLayerKey, SosStatus, SosType, Hazard } from '@/types'
 import { SOS_TYPE_ICON } from '@/constants/sosLabels'
@@ -327,7 +327,11 @@ export function useLeafletMap() {
     }
     // 'load' của tile bắn khi ảnh TẢI xong, chưa phải lúc đã VẼ — chờ thêm tới lúc trang rảnh
     // để tile kịp hiện trước khi parse file ranh giới chiếm main thread.
-    lopNen.once('load', () => khiTrangRanh(napRanhGioiMotLan))
+    lopNen.once('load', () => {
+      // Báo cho việc không gấp ở trang bản đồ (font — main.ts) là nền đã có (khiTrangRanh.ts).
+      window.dispatchEvent(new Event(SU_KIEN_BAN_DO_DA_VE))
+      khiTrangRanh(napRanhGioiMotLan)
+    })
     setTimeout(napRanhGioiMotLan, 1500)
 
     mapInstance.value = map
