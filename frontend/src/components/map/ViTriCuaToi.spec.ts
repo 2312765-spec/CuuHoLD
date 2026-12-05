@@ -143,6 +143,7 @@ describe('ViTriCuaToi — bấm nút', () => {
     await nextTick()
     map.setView([11.5, 108.0], 12)
     nut()?.click()
+    await nextTick() // căn giữa chờ bảng vẽ xong (tránh bảng che chấm — useViTriCuaToi.canGiua)
     expect(geo.getCurrentPosition).toHaveBeenCalledTimes(1)
     expect(map.getCenter().lat).toBeCloseTo(11.95, 3)
     expect(map.getCenter().lng).toBeCloseTo(108.45, 3)

@@ -7,10 +7,11 @@
 //
 // Có `nguonNgoai` (RescuerView đã có watchPosition cho việc gửi vị trí đội) thì dùng điểm từ
 // đó, không mở watcher thứ hai: 2 watcher độ chính xác cao cùng lúc chỉ tốn pin gấp đôi.
-import { ref, computed, watch, onBeforeUnmount, type Ref } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount, type Ref } from 'vue'
 import L from 'leaflet'
 import { taoBoLocViTri, diemTuViTriTrinhDuyet, type DiemGps } from '@/utils/locViTri'
 import type { ToaDo } from '@/utils/geo'
+import { diemTranhVungChe } from '@/utils/diemTranhVungChe'
 
 // Mức đường phố: đủ thấy mình đứng ở ngõ nào, vẫn còn thấy vài dãy nhà xung quanh.
 export const ZOOM_VI_TRI_CUA_TOI = 15
@@ -41,7 +42,12 @@ const ICON_GHIM = L.divIcon({
   iconAnchor: [15, 40]
 })
 
-export function useViTriCuaToi(map: Readonly<Ref<L.Map | null>>, nguonNgoai?: Readonly<Ref<DiemGps | null | undefined>>) {
+export function useViTriCuaToi(
+  map: Readonly<Ref<L.Map | null>>,
+  nguonNgoai?: Readonly<Ref<DiemGps | null | undefined>>,
+  // Phần tử bảng thông tin (nút + bảng) — để căn chấm vào chỗ bảng không che (điện thoại).
+  layVungChe?: () => HTMLElement | null
+) {
   const daBat = ref(false)
   const dangLay = ref(false)
   const loi = ref<string | null>(null)
@@ -78,11 +84,33 @@ export function useViTriCuaToi(map: Readonly<Ref<L.Map | null>>, nguonNgoai?: Re
     }
   }
 
+  // Căn chấm vào giữa phần bản đồ KHÔNG bị bảng thông tin che. Chờ nextTick: lần bấm đầu bảng
+  // vừa được bật (daBat) nhưng chưa vẽ ra, đo ngay thì chưa thấy bảng.
   function canGiua(zoomToiThieu: boolean): void {
-    const m = map.value
-    const d = viTriHienThi.value
-    if (!m || !d) return
-    m.setView([d.lat, d.lng], zoomToiThieu ? Math.max(m.getZoom(), ZOOM_VI_TRI_CUA_TOI) : m.getZoom())
+    void nextTick(() => {
+      const m = map.value
+      const d = viTriHienThi.value
+      if (!m || !d) return
+      const z = zoomToiThieu ? Math.max(m.getZoom(), ZOOM_VI_TRI_CUA_TOI) : m.getZoom()
+      const ll = L.latLng(d.lat, d.lng)
+      const el = layVungChe?.()
+      if (el) {
+        const khung = m.getContainer().getBoundingClientRect()
+        const r = el.getBoundingClientRect()
+        const size = m.getSize()
+        const dich = diemTranhVungChe(
+          { x: size.x, y: size.y },
+          { left: r.left - khung.left, top: r.top - khung.top, right: r.right - khung.left, bottom: r.bottom - khung.top }
+        )
+        if (dich) {
+          // Tâm mới = điểm GPS dời ngược đúng độ lệch giữa chỗ muốn đặt chấm và giữa khung.
+          const lech = L.point(dich.x - size.x / 2, dich.y - size.y / 2)
+          m.setView(m.unproject(m.project(ll, z).subtract(lech), z), z)
+          return
+        }
+      }
+      m.setView(ll, z)
+    })
   }
 
   function nhanDiem(d: DiemGps): void {

@@ -22,13 +22,15 @@ const props = withDefaults(
 // khi bản đồ đã huỷ). Đối tượng Leaflet luôn dùng bản gốc.
 const mapGoc = computed(() => (props.map ? toRaw(props.map) : null))
 
+const khung = shallowRef<HTMLElement | null>(null)
+
 const viTri = useViTriCuaToi(
   mapGoc,
-  props.nguonNgoai === undefined ? undefined : toRef(props, 'nguonNgoai')
+  props.nguonNgoai === undefined ? undefined : toRef(props, 'nguonNgoai'),
+  () => khung.value
 )
 const { daBat, dangLay, loi, dangTheoDoi, dangChinh, doChinhXacThap, viTriChinhTay } = viTri
 
-const khung = shallowRef<HTMLElement | null>(null)
 let control: L.Control | null = null
 
 watch(

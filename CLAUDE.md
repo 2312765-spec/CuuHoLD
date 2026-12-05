@@ -1743,6 +1743,9 @@ Nhánh `fix/giao-dien-dien-thoai`, chỉ frontend.
   ngang (trước xuống 3–4 dòng, tên người dùng gãy mỗi chữ một dòng); bảng người dùng cuộn ngang trong khung;
   ô số liệu SOS 3 cột; dòng ghi công Leaflet 1 dòng chữ 10px. `MapTopBar`: tab không còn bị đẩy ra ngoài màn hình.
   `QuickCallBar`: chỉ còn nút tròn 📞 trên điện thoại. Máy tính (≥721px) không đổi.
+- **"Vị trí của tôi" bị bảng thông tin che (điện thoại)**: trước đây căn chấm xanh vào giữa khung, mà bảng
+  (~240px, góc trên trái) phủ đúng giữa khung. Giờ `useViTriCuaToi.canGiua` đo bảng sau `nextTick` và đặt chấm vào
+  giữa phần trống bên dưới/bên phải (`utils/diemTranhVungChe.ts`, có test); máy tính bảng không chạm giữa → như cũ.
 - Kiểm chứng: 397 test, eslint, vue-tsc sạch; ảnh chụp Chrome headless 390×844 (8 trang) và 1366×768 (/map,
   /dashboard, /users) với API giả. Chưa thử điện thoại thật.
 
