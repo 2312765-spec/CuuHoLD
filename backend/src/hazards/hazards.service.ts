@@ -17,6 +17,13 @@ export interface HazardResult {
   resolved_at: string | null;
 }
 
+// Một vùng cảnh báo "chặn đường" mà tuyến đi cắt vào (xem HazardsService.findCrossedBy).
+export interface CrossedHazard {
+  id: string;
+  type: HazardType;
+  radius_meters: number;
+}
+
 export interface CreateHazardInput {
   type: HazardType;
   description?: string;
@@ -133,6 +140,29 @@ export class HazardsService {
   // kinh/vĩ) thành 1 polygon tròn rồi gộp vào 1 MultiPolygon GeoJSON để gửi ORS
   // options.avoid_polygons. Trả null khi không có cảnh báo active nào — RoutingService khi đó
   // bỏ hẳn field avoid_polygons khỏi request thay vì gửi mảng rỗng.
+  // Các cảnh báo ĐANG CHẶN ĐƯỜNG mà tuyến đi cắt vào bán kính của chúng. Dùng khi tuyến buộc phải đi
+  // xuyên vùng cảnh báo (ORS không có đường tránh) để báo rõ cho người đi biết xuyên qua cái gì.
+  // `geometry` là [lat, lng] như RouteResult.geometry; GeoJSON thì [lng, lat] → đảo ở đây (cùng bẫy
+  // ST_MakePoint: kinh độ TRƯỚC, vĩ độ SAU). ST_DWithin(geography) tính theo MÉT thật.
+  async findCrossedBy(geometry: [number, number][]): Promise<CrossedHazard[]> {
+    if (geometry.length < 2) return [];
+    const line = {
+      type: 'LineString',
+      coordinates: geometry.map(([lat, lng]) => [lng, lat]),
+    };
+    return this.dataSource.query<CrossedHazard[]>(
+      `SELECT h.id, h.type, h.radius_meters
+       FROM road_hazards h
+       WHERE h.is_active = true AND h.severity = 'blocked'
+         AND ST_DWithin(
+           h.location::geography,
+           ST_SetSRID(ST_GeomFromGeoJSON($1), 4326)::geography,
+           h.radius_meters)
+       ORDER BY h.created_at`,
+      [JSON.stringify(line)],
+    );
+  }
+
   async findActiveAvoidPolygons(): Promise<{
     type: 'MultiPolygon';
     coordinates: number[][][][];

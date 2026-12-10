@@ -8,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import { GisService } from '../gis/gis.service';
 import { HazardsService } from '../hazards/hazards.service';
+import type { CrossedHazard } from '../hazards/hazards.service';
 
 export interface RouteInstruction {
   text: string;
@@ -32,6 +33,18 @@ export interface RouteResult {
   // Khoảng cách tuyến thay thế — frontend tự trừ với distance_meters để hiện "dài/ngắn hơn
   // bao nhiêu km". Luôn đi kèm alternate_geometry (cùng có hoặc cùng không).
   alternate_distance_meters?: number;
+  // true khi KHÔNG có đường nào tránh được các vùng cảnh báo "chặn đường" (ORS báo mã 2009 khi bắt né,
+  // thử lại không né thì có đường) nên tuyến này đi XUYÊN qua chúng — giao diện vẽ màu cam kèm cảnh báo
+  // thay vì bỏ trống/đường thẳng. undefined = tuyến đã tránh được mọi vùng cảnh báo.
+  crosses_hazard?: boolean;
+  // Các vùng cảnh báo bị tuyến cắt vào (chỉ có khi crosses_hazard). Có thể rỗng nếu tra DB lỗi.
+  hazards_crossed?: CrossedHazard[];
+}
+
+export interface FindRouteOptions {
+  // true (mặc định): kèm hướng dẫn rẽ tiếng Việt + 1 tuyến thay thế — cho đội cứu hộ đang đi. false: chỉ
+  // đường + thời gian (nạn nhân xem đội đang tới) — nhẹ hơn và đỡ tốn quota ORS.
+  detailed?: boolean;
 }
 
 export interface TravelEstimate {
@@ -43,10 +56,19 @@ export interface TravelEstimate {
 // - 'road': chọn theo thời gian đi thật (đã né vùng cảnh báo).
 // - 'straight_line': không tính được đường (ORS lỗi/điểm không nằm trên đường...) → giữ thứ tự
 //   đường chim bay như cũ, KHÔNG để SOS bị bỏ rơi chỉ vì dịch vụ dẫn đường trục trặc.
-// - 'blocked': mọi đội ứng viên đều bị cảnh báo chặn hẳn đường tới nạn nhân.
+// - 'through_hazard': mọi đội ứng viên đều KHÔNG có đường tránh được cảnh báo chặn đường, nhưng có đường
+//   nếu đi xuyên vùng cảnh báo → trả đội đi xuyên NHANH NHẤT (travel = thời gian đi xuyên). Nơi gọi nên coi
+//   đây là phương án CUỐI (ưu tiên đội có đường sạch ở bán kính xa hơn) rồi ghi rõ vào dòng thời gian.
+// - 'blocked': không có ứng viên nào để chọn.
 export type TeamPick<T> =
   | { mode: 'road'; team: T; travel: TravelEstimate; closerSkipped: number }
   | { mode: 'straight_line'; team: T; travel: null; closerSkipped: number }
+  | {
+      mode: 'through_hazard';
+      team: T;
+      travel: TravelEstimate;
+      closerSkipped: number;
+    }
   | { mode: 'blocked'; team: null; travel: null; closerSkipped: number };
 
 export interface RoutableTeam {
@@ -77,7 +99,9 @@ interface OrsFeature {
   geometry: { coordinates: [number, number][] };
   properties: {
     summary: { distance: number; duration: number };
-    segments: { steps: OrsStep[] }[];
+    // ORS chỉ trả segments/steps khi request có instructions=true — với instructions=false (nạn nhân xem
+    // tuyến) cả `segments` VẮNG MẶT (đã gặp khi chạy thử với ORS thật), không phải mảng rỗng.
+    segments?: { steps?: OrsStep[] }[];
   };
 }
 
@@ -206,10 +230,11 @@ export class RoutingService {
       };
     }
 
-    // Không đội nào có tuyến khi né cảnh báo. Phải phân biệt: do CẢNH BÁO chặn (đáng loại đội đó)
-    // hay do điểm đó vốn không nằm gần đường nào (nạn nhân/đội ở giữa rừng — không liên quan
-    // cảnh báo, loại đội là sai). Thử lại KHÔNG né cảnh báo: có tuyến → bị cảnh báo chặn thật.
+    // Không đội nào có tuyến khi né cảnh báo. Phải phân biệt: do CẢNH BÁO chặn (không có đường tránh,
+    // chỉ có đường xuyên vùng cảnh báo) hay do điểm đó vốn không nằm gần đường nào (nạn nhân/đội ở giữa
+    // rừng — không liên quan cảnh báo). Thử lại KHÔNG né cảnh báo: có tuyến → bị cảnh báo chặn thật.
     const unknown: number[] = []; // chưa kết luận được → vẫn đủ điều kiện (xếp theo chim bay)
+    const throughHazard: { idx: number; travel: TravelEstimate }[] = [];
     for (let i = 0; i < candidates.length; i++) {
       const r = settled[i];
       if (r.status === 'rejected') {
@@ -225,8 +250,11 @@ export class RoutingService {
           toLng,
           null,
         );
-        if (free === null) unknown.push(i); // không có đường dù không có cảnh báo
-        // free !== null → có đường khi không cảnh báo, mà bị chặn khi có → loại
+        if (free === null) {
+          unknown.push(i); // không có đường dù không có cảnh báo
+        } else {
+          throughHazard.push({ idx: i, travel: free }); // có đường, nhưng phải xuyên vùng cảnh báo
+        }
       } catch {
         unknown.push(i);
       }
@@ -239,6 +267,17 @@ export class RoutingService {
         closerSkipped: unknown[0],
       };
     }
+    if (throughHazard.length > 0) {
+      const fastest = throughHazard.reduce((a, b) =>
+        b.travel.duration_seconds < a.travel.duration_seconds ? b : a,
+      );
+      return {
+        mode: 'through_hazard',
+        team: candidates[fastest.idx],
+        travel: fastest.travel,
+        closerSkipped: fastest.idx,
+      };
+    }
     return {
       mode: 'blocked',
       team: null,
@@ -247,12 +286,82 @@ export class RoutingService {
     };
   }
 
+  // Một lượt gọi ORS. Trả null khi ORS xác nhận KHÔNG có tuyến (404 mã 2009/2010 hoặc features rỗng);
+  // ném 503 khi dịch vụ lỗi/timeout — hai trường hợp này phải phân biệt được để biết có nên thử lại
+  // không né cảnh báo hay không (chỉ thử lại khi "không có đường", không thử lại khi dịch vụ hỏng).
+  private async requestOrsRoute(
+    fromLat: number,
+    fromLng: number,
+    toLat: number,
+    toLng: number,
+    avoidPolygons: AvoidPolygons | null,
+    detailed: boolean,
+  ): Promise<OrsResponse | null> {
+    const apiKey = this.config.get<string>('ORS_API_KEY');
+    try {
+      const res = await axios.post<OrsResponse>(
+        `${ORS_BASE_URL}/${ORS_PROFILE}/geojson`,
+        {
+          // ORS nhận toạ độ theo chuẩn GeoJSON [lng, lat] — CÙNG chiều với coordinates trả
+          // về (khác GraphHopper, nơi request "lat,lng" nhưng response "lng,lat").
+          coordinates: [
+            [fromLng, fromLat],
+            [toLng, toLat],
+          ],
+          instructions: detailed,
+          ...(detailed
+            ? {
+                // Đã xác nhận hoạt động thật với API key thật: ORS trả hướng dẫn rẽ đúng tiếng Việt.
+                language: 'vi',
+                // Xin thêm 1 tuyến thay thế "gần gần" tuyến chính, để frontend vẽ nhạt hơn làm gợi
+                // ý (theo yêu cầu Quang). Số liệu đã đo thật (không đoán, gọi thử endpoint thật):
+                // - target_count PHẢI ≥ 2 — ORS lỗi 500 "Use normal algorithm..." nếu để 1.
+                // - weight_factor: 2.0, share_factor: 0.9 → tuyến phụ dài hơn ~13% tuyến chính (khá
+                //   gần); thử weight_factor thấp hơn (1.6) cho ra tuyến phụ CÁCH XA hơn (+38%) chứ
+                //   không gần hơn — ORS không đảm bảo đơn điệu theo tham số, 2 số này là cặp đã đo
+                //   thật cho kết quả "xa hơn 1 tí" đúng ý muốn, không phải suy luận lý thuyết.
+                alternative_routes: {
+                  target_count: 2,
+                  share_factor: 0.9,
+                  weight_factor: 2.0,
+                },
+              }
+            : {}),
+          // options.avoid_polygons nhận GeoJSON Polygon/MultiPolygon (đã xác nhận với ORS thật ngày
+          // 2026-10-05, CLAUDE.md Mục 15.14). LƯU Ý: đây là ràng buộc CỨNG — nếu vùng cảnh báo cắt hết các
+          // đường ra khỏi điểm xuất phát thì ORS trả 404 mã 2009 (đã gặp ở bản deploy 12/2026), nên
+          // findRoute() phải có nhánh thử lại không né.
+          ...(avoidPolygons
+            ? { options: { avoid_polygons: avoidPolygons } }
+            : {}),
+        },
+        {
+          headers: {
+            Authorization: apiKey,
+            'Content-Type': 'application/json',
+          },
+          timeout: 8000,
+        },
+      );
+      return res.data;
+    } catch (e: unknown) {
+      if (isOrsNoRoute(e)) return null;
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.warn(`OpenRouteService error: ${message}`);
+      throw new ServiceUnavailableException(
+        'Không kết nối được dịch vụ tìm đường',
+      );
+    }
+  }
+
   async findRoute(
     fromLat: number,
     fromLng: number,
     toLat: number,
     toLng: number,
+    options: FindRouteOptions = {},
   ): Promise<RouteResult> {
+    const detailed = options.detailed ?? true;
     // Chặn TRƯỚC khi gọi ORS (đỡ tốn quota free tier) — chỉ tìm đường trong phạm vi tỉnh Lâm
     // Đồng, dùng lại ranh giới 123 xã/phường sẵn có trong PostGIS (wards.boundary), không cần
     // file/bảng riêng nào khác.
@@ -279,60 +388,35 @@ export class RoutingService {
     // thế nào khi chưa verify được).
     const avoidPolygons = await this.hazardsService.findActiveAvoidPolygons();
 
-    let res: { data: OrsResponse };
-    try {
-      res = await axios.post<OrsResponse>(
-        `${ORS_BASE_URL}/${ORS_PROFILE}/geojson`,
-        {
-          // ORS nhận toạ độ theo chuẩn GeoJSON [lng, lat] — CÙNG chiều với coordinates trả
-          // về (khác GraphHopper, nơi request "lat,lng" nhưng response "lng,lat").
-          coordinates: [
-            [fromLng, fromLat],
-            [toLng, toLat],
-          ],
-          instructions: true,
-          // Đã xác nhận hoạt động thật với API key thật: ORS trả hướng dẫn rẽ đúng tiếng Việt.
-          language: 'vi',
-          // Xin thêm 1 tuyến thay thế "gần gần" tuyến chính, để frontend vẽ nhạt hơn làm gợi
-          // ý (theo yêu cầu Quang). Số liệu đã đo thật (không đoán, gọi thử endpoint thật):
-          // - target_count PHẢI ≥ 2 — ORS lỗi 500 "Use normal algorithm..." nếu để 1.
-          // - weight_factor: 2.0, share_factor: 0.9 → tuyến phụ dài hơn ~13% tuyến chính (khá
-          //   gần); thử weight_factor thấp hơn (1.6) cho ra tuyến phụ CÁCH XA hơn (+38%) chứ
-          //   không gần hơn — ORS không đảm bảo đơn điệu theo tham số, 2 số này là cặp đã đo
-          //   thật cho kết quả "xa hơn 1 tí" đúng ý muốn, không phải suy luận lý thuyết.
-          alternative_routes: {
-            target_count: 2,
-            share_factor: 0.9,
-            weight_factor: 2.0,
-          },
-          // ⚠️ CHƯA xác nhận trực tiếp tham số này với ORS thật (khác base URL/coordinate
-          // order/alternative_routes ở trên, đều đã gọi thử — api.heigit.org không truy cập
-          // được từ môi trường lúc viết đoạn này, xem CLAUDE.md). options.avoid_polygons nhận
-          // GeoJSON Polygon/MultiPolygon là hành vi ORS Directions API đã ổn định/tài liệu hoá
-          // từ lâu, nhưng nếu ORS từ chối vì lý do bất kỳ (kể cả sai cú pháp), catch bên dưới
-          // vẫn bắt được và trả 503 — frontend tự lùi về đường chim bay, không vỡ tính năng
-          // chính. Cần verify lại với key thật ngay khi ORS truy cập được.
-          ...(avoidPolygons
-            ? { options: { avoid_polygons: avoidPolygons } }
-            : {}),
-        },
-        {
-          headers: {
-            Authorization: apiKey,
-            'Content-Type': 'application/json',
-          },
-          timeout: 8000,
-        },
+    let data = await this.requestOrsRoute(
+      fromLat,
+      fromLng,
+      toLat,
+      toLng,
+      avoidPolygons,
+      detailed,
+    );
+    let crossesHazard = false;
+    if (!data?.features?.[0] && avoidPolygons) {
+      // ORS báo KHÔNG có đường khi bắt né mọi vùng cảnh báo (VD 1 vùng nằm ngay trên đường ra của đội).
+      // Thay vì bỏ trống (frontend chỉ còn đường thẳng nét đứt — không dẫn đường được), thử lại KHÔNG né
+      // và đánh dấu tuyến đi xuyên vùng cảnh báo để giao diện cảnh báo rõ ràng. Không thử lại khi ORS
+      // lỗi dịch vụ (requestOrsRoute đã ném 503 trước đó): hỏng là hỏng, thử lại chỉ tốn quota.
+      this.logger.warn(
+        'Không có đường nào tránh được các vùng cảnh báo chặn đường — thử lại tuyến đi xuyên vùng cảnh báo',
       );
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : String(e);
-      this.logger.warn(`OpenRouteService error: ${message}`);
-      throw new ServiceUnavailableException(
-        'Không kết nối được dịch vụ tìm đường',
+      data = await this.requestOrsRoute(
+        fromLat,
+        fromLng,
+        toLat,
+        toLng,
+        null,
+        detailed,
       );
+      crossesHazard = true;
     }
 
-    const feature = res.data.features?.[0];
+    const feature = data?.features?.[0];
     if (!feature) {
       throw new ServiceUnavailableException(
         'Không tìm được tuyến đường phù hợp',
@@ -346,31 +430,38 @@ export class RoutingService {
       ([lng, lat]) => [lat, lng],
     );
 
-    const steps = feature.properties.segments.flatMap((s) => s.steps);
+    const steps = (feature.properties.segments ?? []).flatMap(
+      (s) => s.steps ?? [],
+    );
 
     // features[1] (nếu có) là tuyến thay thế — chỉ lấy geometry để vẽ gợi ý, không cần
     // instructions riêng (frontend không dẫn đường theo tuyến này, chỉ hiển thị tham khảo).
-    const altFeature = res.data.features?.[1];
+    const altFeature = detailed ? data?.features?.[1] : undefined;
     const alternateGeometry: [number, number][] | undefined =
       altFeature?.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
 
-    return {
+    const result: RouteResult = {
       distance_meters: Math.round(feature.properties.summary.distance),
       duration_seconds: Math.round(feature.properties.summary.duration),
       geometry,
-      instructions: steps.map((s) => {
-        // way_points[0] là chỉ số vào geometry — geometry đã đảo [lat,lng] ở trên, dùng
-        // thẳng luôn. Kẹp chỉ số trong khoảng hợp lệ phòng ORS trả lệch (chưa từng thấy
-        // thật, nhưng rẻ để phòng hờ hơn là để frontend nhận lat/lng undefined).
-        const idx = Math.min(Math.max(s.way_points[0], 0), geometry.length - 1);
-        const [lat, lng] = geometry[idx];
-        return {
-          text: s.instruction,
-          distance_meters: Math.round(s.distance),
-          lat,
-          lng,
-        };
-      }),
+      instructions: detailed
+        ? steps.map((s) => {
+            // way_points[0] là chỉ số vào geometry — geometry đã đảo [lat,lng] ở trên, dùng
+            // thẳng luôn. Kẹp chỉ số trong khoảng hợp lệ phòng ORS trả lệch (chưa từng thấy
+            // thật, nhưng rẻ để phòng hờ hơn là để frontend nhận lat/lng undefined).
+            const idx = Math.min(
+              Math.max(s.way_points[0], 0),
+              geometry.length - 1,
+            );
+            const [lat, lng] = geometry[idx];
+            return {
+              text: s.instruction,
+              distance_meters: Math.round(s.distance),
+              lat,
+              lng,
+            };
+          })
+        : [],
       ...(alternateGeometry && altFeature
         ? {
             alternate_geometry: alternateGeometry,
@@ -380,5 +471,25 @@ export class RoutingService {
           }
         : {}),
     };
+
+    if (crossesHazard) {
+      result.crosses_hazard = true;
+      result.hazards_crossed = await this.findCrossedSafely(geometry);
+    }
+    return result;
+  }
+
+  // Tra vùng cảnh báo bị tuyến cắt chỉ để BÁO THÊM cho người đi — DB lỗi thì vẫn phải trả tuyến (đang
+  // cứu hộ, có tuyến xuyên vùng vẫn hơn không có gì), chỉ thiếu danh sách chi tiết.
+  private async findCrossedSafely(
+    geometry: [number, number][],
+  ): Promise<CrossedHazard[]> {
+    try {
+      return await this.hazardsService.findCrossedBy(geometry);
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.warn(`Không tra được vùng cảnh báo bị tuyến cắt: ${message}`);
+      return [];
+    }
   }
 }
