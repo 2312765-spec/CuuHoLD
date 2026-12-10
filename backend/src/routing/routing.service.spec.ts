@@ -41,6 +41,7 @@ function buildHazardsService(
 ): HazardsService {
   return {
     findActiveAvoidPolygons: jest.fn().mockResolvedValue(avoidPolygons),
+    findCrossedBy: jest.fn().mockResolvedValue([]),
   } as unknown as HazardsService;
 }
 
@@ -342,6 +343,206 @@ describe('RoutingService', () => {
       ];
       expect(body.options).toBeUndefined();
     });
+
+    // Bản deploy thật (12/2026): 1 cảnh báo sạt lở 200 m nằm ngay trên đường ra của đội khiến ORS báo
+    // "không có đường" (mã 2009) khi bắt né nó → trước đây findRoute ném 503 và màn hình đội cứu hộ chỉ còn
+    // đường chim bay nét đứt. Giờ phải trả tuyến đi XUYÊN vùng cảnh báo, kèm cờ để giao diện cảnh báo.
+    describe('khi không có đường nào tránh được vùng cảnh báo chặn đường', () => {
+      const AVOID = {
+        type: 'MultiPolygon' as const,
+        coordinates: [
+          [
+            [
+              [108.44, 11.94],
+              [108.45, 11.94],
+              [108.45, 11.95],
+              [108.44, 11.94],
+            ],
+          ],
+        ],
+      };
+      const noRoute = () =>
+        Object.assign(new Error('404'), {
+          response: { status: 404, data: { error: { code: 2009 } } },
+        });
+      const orsRoute = (distance: number, duration: number) => ({
+        data: {
+          features: [
+            {
+              geometry: {
+                coordinates: [
+                  [108.44, 11.94],
+                  [108.45, 11.95],
+                ],
+              },
+              properties: {
+                summary: { distance, duration },
+                segments: [{ steps: [] }],
+              },
+            },
+          ],
+        },
+      });
+      const build = (
+        findCrossedBy: jest.Mock,
+        avoid: typeof AVOID | null = AVOID,
+      ) =>
+        new RoutingService(
+          buildConfig({ ORS_API_KEY: 'secret' }),
+          buildGisService(),
+          {
+            findActiveAvoidPolygons: jest.fn().mockResolvedValue(avoid),
+            findCrossedBy,
+          } as unknown as HazardsService,
+        );
+
+      it('ORS báo không có đường khi né → thử lại KHÔNG né, trả tuyến xuyên vùng + cờ crosses_hazard + vùng bị cắt', async () => {
+        const findCrossedBy = jest
+          .fn()
+          .mockResolvedValue([
+            { id: 'h1', type: 'landslide', radius_meters: 200 },
+          ]);
+        axiosMock.post
+          .mockRejectedValueOnce(noRoute())
+          .mockResolvedValueOnce(orsRoute(5040, 456));
+
+        const route = await build(findCrossedBy).findRoute(
+          11.94,
+          108.44,
+          11.95,
+          108.45,
+        );
+
+        expect(axiosMock.post).toHaveBeenCalledTimes(2);
+        const [first, second] = axiosMock.post.mock.calls.map(
+          (c) => c[1] as { options?: unknown },
+        );
+        expect(first.options).toBeDefined(); // lần 1: né vùng cảnh báo
+        expect(second.options).toBeUndefined(); // lần 2: không né
+        expect(route.distance_meters).toBe(5040);
+        expect(route.duration_seconds).toBe(456);
+        expect(route.crosses_hazard).toBe(true);
+        expect(route.hazards_crossed).toEqual([
+          { id: 'h1', type: 'landslide', radius_meters: 200 },
+        ]);
+        // tra vùng bị cắt bằng đúng hình học tuyến vừa tìm được, ở dạng [lat, lng]
+        expect(findCrossedBy).toHaveBeenCalledWith([
+          [11.94, 108.44],
+          [11.95, 108.45],
+        ]);
+      });
+
+      it('có đường tránh ngay lần đầu → KHÔNG đánh dấu crosses_hazard và không tra vùng bị cắt', async () => {
+        const findCrossedBy = jest.fn();
+        axiosMock.post.mockResolvedValueOnce(orsRoute(3100, 228));
+
+        const route = await build(findCrossedBy).findRoute(
+          11.94,
+          108.44,
+          11.95,
+          108.45,
+        );
+
+        expect(axiosMock.post).toHaveBeenCalledTimes(1);
+        expect(route.crosses_hazard).toBeUndefined();
+        expect(route.hazards_crossed).toBeUndefined();
+        expect(findCrossedBy).not.toHaveBeenCalled();
+      });
+
+      it('thử lại không né mà vẫn không có đường → ném 503 "không tìm được tuyến", không tra vùng bị cắt', async () => {
+        const findCrossedBy = jest.fn();
+        axiosMock.post.mockRejectedValue(noRoute());
+
+        await expect(
+          build(findCrossedBy).findRoute(11.94, 108.44, 11.95, 108.45),
+        ).rejects.toThrow('Không tìm được tuyến đường phù hợp');
+        expect(axiosMock.post).toHaveBeenCalledTimes(2);
+        expect(findCrossedBy).not.toHaveBeenCalled();
+      });
+
+      it('lỗi dịch vụ (timeout, không phải "không có đường") khi né → KHÔNG thử lại, 503', async () => {
+        axiosMock.post.mockRejectedValue(
+          new Error('timeout of 8000ms exceeded'),
+        );
+
+        await expect(
+          build(jest.fn()).findRoute(11.94, 108.44, 11.95, 108.45),
+        ).rejects.toThrow(ServiceUnavailableException);
+        expect(axiosMock.post).toHaveBeenCalledTimes(1);
+      });
+
+      it('không có cảnh báo nào mà ORS vẫn báo không có đường → không thử lại (không phải do cảnh báo), 503', async () => {
+        axiosMock.post.mockRejectedValue(noRoute());
+
+        await expect(
+          build(jest.fn(), null).findRoute(11.94, 108.44, 11.95, 108.45),
+        ).rejects.toThrow('Không tìm được tuyến đường phù hợp');
+        expect(axiosMock.post).toHaveBeenCalledTimes(1);
+      });
+
+      it('tra vùng bị cắt lỗi (DB) → vẫn trả tuyến xuyên vùng, hazards_crossed rỗng', async () => {
+        const findCrossedBy = jest.fn().mockRejectedValue(new Error('db down'));
+        axiosMock.post
+          .mockRejectedValueOnce(noRoute())
+          .mockResolvedValueOnce(orsRoute(5040, 456));
+
+        const route = await build(findCrossedBy).findRoute(
+          11.94,
+          108.44,
+          11.95,
+          108.45,
+        );
+
+        expect(route.crosses_hazard).toBe(true);
+        expect(route.hazards_crossed).toEqual([]);
+      });
+    });
+
+    // Nạn nhân chỉ cần đường + thời gian đến: bỏ hướng dẫn rẽ và tuyến thay thế cho nhẹ, đỡ tốn quota ORS.
+    it('detailed:false → không xin hướng dẫn rẽ/tuyến thay thế, instructions rỗng', async () => {
+      const service = new RoutingService(
+        buildConfig({ ORS_API_KEY: 'secret' }),
+        buildGisService(),
+        buildHazardsService(null),
+      );
+      // ORS THẬT khi instructions=false không trả `segments` (đã gặp lúc chạy thử với ORS thật: code cũ gọi
+      // segments.flatMap → TypeError). Mock phải giống response thật, đừng thêm segments cho "đủ shape".
+      axiosMock.post.mockResolvedValue({
+        data: {
+          features: [
+            {
+              geometry: {
+                coordinates: [
+                  [108.44, 11.94],
+                  [108.45, 11.95],
+                ],
+              },
+              properties: {
+                summary: { distance: 1000, duration: 100 },
+              },
+            },
+          ],
+        },
+      });
+
+      const route = await service.findRoute(11.94, 108.44, 11.95, 108.45, {
+        detailed: false,
+      });
+
+      const [, body] = axiosMock.post.mock.calls[0] as [
+        string,
+        {
+          instructions: boolean;
+          language?: string;
+          alternative_routes?: unknown;
+        },
+      ];
+      expect(body.instructions).toBe(false);
+      expect(body.language).toBeUndefined();
+      expect(body.alternative_routes).toBeUndefined();
+      expect(route.instructions).toEqual([]);
+      expect(route.alternate_geometry).toBeUndefined();
+    });
   });
 
   describe('pickBestTeamByRoad', () => {
@@ -435,16 +636,53 @@ describe('RoutingService', () => {
       });
     });
 
-    it('mọi đội đều bị cảnh báo chặn hẳn → blocked (không có đội nào được chọn)', async () => {
-      axiosMock.post.mockImplementation((_u, body) =>
-        hasAvoid(body as { options?: unknown })
+    // Trước đây trả 'blocked' → SOS nằm 'pending' im lặng (bản deploy 26/11/2026: SOS của tài khoản mới
+    // không được giao đội, bản đồ nạn nhân trống). Giờ vẫn chọn đội nhanh nhất NHƯNG đánh dấu đường đi xuyên vùng
+    // cảnh báo để nơi gọi ghi rõ vào timeline; việc có chấp nhận phương án này hay không do nơi gọi quyết.
+    it('mọi đội đều chỉ có đường XUYÊN vùng cảnh báo → through_hazard: chọn đội đi xuyên nhanh nhất', async () => {
+      const free = [600, 400, 900];
+      axiosMock.post.mockImplementation((_u, body) => {
+        const b = body as { coordinates: number[][]; options?: unknown };
+        return hasAvoid(b)
           ? Promise.reject(noRoute())
-          : Promise.resolve(okRes(600)),
-      );
+          : Promise.resolve(okRes(free[teamOf(b)]));
+      });
 
       const pick = await build(AVOID).pickBestTeamByRoad(teams, 11.95, 108.45);
 
+      expect(pick).toMatchObject({
+        mode: 'through_hazard',
+        team: teams[1],
+        closerSkipped: 1,
+      });
+      expect(pick.travel).toEqual({
+        distance_meters: 4000,
+        duration_seconds: 400,
+      });
+    });
+
+    it('danh sách ứng viên rỗng → blocked (không có đội nào để chọn)', async () => {
+      const pick = await build(AVOID).pickBestTeamByRoad([], 11.95, 108.45);
+
       expect(pick).toMatchObject({ mode: 'blocked', team: null });
+      expect(axiosMock.post).not.toHaveBeenCalled();
+    });
+
+    it('một đội chưa kết luận được (ORS lỗi) + đội khác chỉ có đường xuyên vùng → ưu tiên đội chưa kết luận, không đánh dấu xuyên vùng', async () => {
+      axiosMock.post.mockImplementation((_u, body) => {
+        const b = body as { coordinates: number[][]; options?: unknown };
+        const i = teamOf(b);
+        if (i === 0 && hasAvoid(b)) {
+          return Promise.reject(new Error('timeout of 8000ms exceeded'));
+        }
+        return hasAvoid(b)
+          ? Promise.reject(noRoute())
+          : Promise.resolve(okRes(500));
+      });
+
+      const pick = await build(AVOID).pickBestTeamByRoad(teams, 11.95, 108.45);
+
+      expect(pick).toMatchObject({ mode: 'straight_line', team: teams[0] });
     });
 
     it('nạn nhân không nằm gần đường nào (404 cả khi KHÔNG có cảnh báo) → không phải do cảnh báo, giữ đội gần nhất chim bay', async () => {

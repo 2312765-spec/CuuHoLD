@@ -41,6 +41,18 @@ const demNguocHuy = computed(() => {
   return `${phut}:${giay.toString().padStart(2, '0')}`
 })
 
+// Đường bộ THẬT của đội tới nạn nhân (backend tính bằng OpenRouteService, lấy qua useSos.ts) — có thì ưu tiên
+// hơn ước tính đường chim bay bên dưới, vì quãng đường thật trên núi dài hơn đường thẳng rất nhiều.
+const duongBo = computed(() => {
+  const tuyen = props.activeSos.tuyenDoi
+  if (!props.dangHoatDong || !tuyen) return null
+  return {
+    text: dinhDangKhoangCach(tuyen.distance_meters),
+    phut: Math.max(1, Math.round(tuyen.duration_seconds / 60)),
+    xuyenVungCanhBao: tuyen.crosses_hazard === true
+  }
+})
+
 // Vị trí đội lấy từ poll 20s (useSos.ts), nên con số này trễ tối đa ~20s + chu kỳ GPS 30s của đội.
 const khoangCachDoi = computed(() => {
   const { assignedTeamId, teamLat, teamLng, lat, lng } = props.activeSos
@@ -77,7 +89,15 @@ const khoangCachDoi = computed(() => {
       <span class="sos-tracker-team-icon">🚑</span>
       <span>{{ activeSos.teamDangDiChuyen ? 'Đội cứu hộ đang di chuyển tới bạn' : 'Đã có đội cứu hộ được phân công' }}</span>
     </div>
-    <p v-if="dangHoatDong && khoangCachDoi" class="sos-tracker-note">
+    <template v-if="duongBo">
+      <p class="sos-tracker-note">
+        Theo đường bộ còn <b>~{{ duongBo.text }}</b> · dự kiến đến sau <b>~{{ duongBo.phut }} phút</b>
+      </p>
+      <p v-if="duongBo.xuyenVungCanhBao" class="sos-tracker-note sos-tracker-note--warn">
+        ⚠️ Đường đi của đội phải xuyên qua vùng cảnh báo chặn đường — có thể đến chậm hơn dự kiến.
+      </p>
+    </template>
+    <p v-else-if="dangHoatDong && khoangCachDoi" class="sos-tracker-note">
       Cách bạn <b>~{{ khoangCachDoi.text }}</b> · ETA <b>~{{ khoangCachDoi.eta }} phút</b>
       <br />(đường chim bay, ước tính 40 km/h)
     </p>

@@ -11,12 +11,17 @@ import {
   guiSos as apiGuiSos,
   huySos as apiHuySos,
   xemChiTietSos,
-  xemSosDangHoatDongCuaToi
+  xemSosDangHoatDongCuaToi,
+  layTuyenDoiToiNanNhan
 } from '@/services/sosService'
-import type { CreateSosResult, CancelSosResult, SosStatus, SosType } from '@/types'
+import type { CreateSosResult, CancelSosResult, SosStatus, SosType, RouteResult } from '@/types'
 import type { SosUpdatedPayload } from '@/shared/socket-events.types'
 
 const TERMINAL_STATUSES: readonly SosStatus[] = ['resolved', 'cancelled', 'false_alarm']
+// Đã có đội trong tay (còn đang chạy) — SOS ở trạng thái này thì lấy NGAY vị trí đội, không đợi lượt poll.
+const DA_CO_DOI_STATUSES: readonly SosStatus[] = ['assigned', 'in_progress', 'arrived']
+// Đội đang TRÊN ĐƯỜNG tới nạn nhân → mới có tuyến để vẽ ('arrived' = đã tới nơi, hết đường để đi).
+const CO_TUYEN_STATUSES: readonly SosStatus[] = ['assigned', 'in_progress']
 
 export interface ActiveSos {
   id: string
@@ -34,6 +39,9 @@ export interface ActiveSos {
   // chỉ mới mỗi 30s nên poll 20s sẵn có là đủ (Fix #2, CLAUDE.md Mục 15.11).
   teamLat?: number | null
   teamLng?: number | null
+  // Đường đi + thời gian đến của đội tới nạn nhân (kiểu Grab) — backend tính bằng OpenRouteService, lấy qua
+  // GET /api/sos/:id/team-route. null/undefined = chưa có tuyến (chưa giao đội, đội chưa gửi GPS, ORS lỗi...).
+  tuyenDoi?: RouteResult | null
   // Có giá trị CHỈ khi SOS này đang nằm trong hàng đợi offline, chưa từng tới server
   // (id lúc này là id tạm trên máy, không tra cứu/huỷ qua API được — xem MapView.vue).
   localId?: string
@@ -64,26 +72,58 @@ export function useSos() {
     }
   }
 
+  // Hỏi lại server trạng thái + vị trí đội của SOS đang theo dõi rồi tải đường đội → nạn nhân. Dùng cho cả
+  // lượt poll 20 giây lẫn các lúc cần cập nhật NGAY (vừa gửi mà đã được tự động giao đội, socket báo vừa giao
+  // đội, F5 khôi phục). Từng chỉ chờ lượt poll nên SOS vừa gửi phải đợi tới 20 giây mới thấy đội — người dùng
+  // thấy bản đồ "không hiện gì" (bản deploy 11/2026).
+  async function lamMoiTheoDoi(id: string): Promise<void> {
+    try {
+      const detail = await xemChiTietSos(id)
+      const sos = activeSos.value
+      if (!sos || sos.id !== id) return
+      sos.status = detail.status
+      // Từng bị bỏ quên ở đây — chỉ gán qua socket 'sos:updated', nên nếu victim bỏ lỡ
+      // socket đó (F5 ngay sau lúc giao đội, mất kết nối...), "đã có đội" không bao giờ
+      // hiện dù poll này vẫn nhận đủ dữ liệu từ server.
+      if (detail.assigned_team_id) sos.assignedTeamId = detail.assigned_team_id
+      sos.teamLat = detail.team_lat ?? null
+      sos.teamLng = detail.team_lng ?? null
+      if (TERMINAL_STATUSES.includes(detail.status)) {
+        dungTheoDoi()
+        sos.tuyenDoi = null
+        return
+      }
+      await taiTuyenDoi(id)
+    } catch {
+      // Lỗi mạng tạm thời — vòng lặp sau tự thử lại, không cần xử lý ở đây.
+    }
+  }
+
+  // Tải đường đội → nạn nhân. service tự nuốt lỗi (trả null), nên ở đây chỉ cần quyết định giữ hay xoá.
+  async function taiTuyenDoi(id: string): Promise<void> {
+    const sos = activeSos.value
+    if (!sos || sos.id !== id) return
+    if (
+      !CO_TUYEN_STATUSES.includes(sos.status) ||
+      !sos.assignedTeamId ||
+      sos.teamLat == null ||
+      sos.teamLng == null
+    ) {
+      sos.tuyenDoi = null // đội tới nơi / chưa có đội / đội chưa gửi GPS → không có đường để vẽ
+      return
+    }
+    const tuyen = await layTuyenDoiToiNanNhan(id)
+    // Lần tải thất bại (null — ORS chập chờn, mất mạng thoáng qua) thì GIỮ tuyến cũ: đường biến mất rồi hiện lại
+    // mỗi chu kỳ trông như hỏng. Tuyến cũ chỉ bị xoá khi điều kiện ở trên không còn đúng.
+    if (tuyen && activeSos.value?.id === id) activeSos.value.tuyenDoi = tuyen
+  }
+
   // Dự phòng khi socket không tới (VD: tài khoản tự đăng ký không có ward_code nên
   // không ở trong room ward:* để nhận 'sos:updated') — hỏi lại trạng thái mỗi 20 giây.
   function batDauTheoDoi(id: string): void {
     dungTheoDoi()
     pollId = setInterval(() => {
-      xemChiTietSos(id)
-        .then((detail) => {
-          if (activeSos.value?.id !== id) return
-          activeSos.value.status = detail.status
-          // Từng bị bỏ quên ở đây — chỉ gán qua socket 'sos:updated', nên nếu victim bỏ lỡ
-          // socket đó (F5 ngay sau lúc giao đội, mất kết nối...), "đã có đội" không bao giờ
-          // hiện dù poll này vẫn nhận đủ dữ liệu từ server.
-          if (detail.assigned_team_id) activeSos.value.assignedTeamId = detail.assigned_team_id
-          activeSos.value.teamLat = detail.team_lat ?? null
-          activeSos.value.teamLng = detail.team_lng ?? null
-          if (TERMINAL_STATUSES.includes(detail.status)) dungTheoDoi()
-        })
-        .catch(() => {
-          // Lỗi mạng tạm thời — vòng lặp sau tự thử lại, không cần xử lý ở đây.
-        })
+      void lamMoiTheoDoi(id)
     }, 20000)
   }
 
@@ -111,6 +151,9 @@ export function useSos() {
         cancelDeadline: res.cancel_deadline
       }
       batDauTheoDoi(res.id)
+      // Backend tự động giao đội NGAY lúc tạo SOS (đồng bộ) → res.status đã là 'assigned': lấy luôn vị trí đội
+      // + đường đi, không chờ lượt poll đầu tiên (20 giây).
+      if (DA_CO_DOI_STATUSES.includes(res.status)) void lamMoiTheoDoi(res.id)
       return res
     } finally {
       dangGui.value = false
@@ -166,6 +209,7 @@ export function useSos() {
       cancelDeadline: res.cancel_deadline
     }
     batDauTheoDoi(res.id)
+    if (DA_CO_DOI_STATUSES.includes(res.status)) void lamMoiTheoDoi(res.id)
   }
 
   // Gọi lúc MapView mount (chỉ khi victim đã đăng nhập) — hỏi lại server xem có SOS nào
@@ -190,6 +234,7 @@ export function useSos() {
         assignedTeamId: detail.assigned_team_id ?? undefined
       }
       batDauTheoDoi(detail.id)
+      void taiTuyenDoi(detail.id) // F5 giữa lúc đội đang tới → vẽ lại đường ngay, không đợi lượt poll
     } catch {
       // "Không có SOS active" trả về data:null bình thường (đã return ở trên, không rơi vào
       // đây) — catch này chỉ bắt lỗi thật (mất mạng/401 token hết hạn), interceptor http.ts
@@ -216,10 +261,17 @@ export function useSos() {
   // Trả về true nếu đã xử lý (để caller biết khỏi phải hiện toast chung nữa).
   function capNhatTuSocket(data: SosUpdatedPayload): boolean {
     if (!activeSos.value || activeSos.value.id !== data.sosId) return false
+    const vuaDuocGiaoDoi = !!data.assignedTeamId && !activeSos.value.assignedTeamId
     activeSos.value.status = data.status
     // Lưu id đội được phân công (nếu có) để SosTrackerPanel báo "đã có đội".
     if (data.assignedTeamId) activeSos.value.assignedTeamId = data.assignedTeamId
-    if (TERMINAL_STATUSES.includes(data.status)) dungTheoDoi()
+    if (TERMINAL_STATUSES.includes(data.status)) {
+      dungTheoDoi()
+      activeSos.value.tuyenDoi = null
+    } else if (vuaDuocGiaoDoi) {
+      // Vừa được giao đội (commander phân công tay) → lấy NGAY vị trí đội + đường đi, không đợi lượt poll kế tiếp.
+      void lamMoiTheoDoi(data.sosId)
+    }
     return true
   }
 

@@ -47,6 +47,9 @@ export function useLeafletMap() {
   let baoCaoLayer: L.LayerGroup | null = null
   let sosOwnMarker: L.Marker | null = null
   let teamMarker: L.CircleMarker | null = null
+  let tuyenDoiLine: L.Polyline | null = null
+  // Tự thu khung nhìn ôm trọn tuyến đúng MỘT lần cho mỗi lần "có tuyến" (xem capNhatTuyenDoiToiNanNhan).
+  let daThuKhungTuyen = false
   let boundaryLayer: L.GeoJSON | null = null
 
   // Từ mức zoom này trở lên thì ẩn hẳn lớp ranh giới hành chính. Hai lý do, theo thứ tự
@@ -175,6 +178,37 @@ export function useLeafletMap() {
     })
       .bindTooltip('Đội cứu hộ được phân công', { direction: 'top' })
       .addTo(mapInstance.value)
+  }
+
+  // Đường đi từ đội cứu hộ được giao tới nạn nhân (kiểu Grab/Google Maps) — vẽ DƯỚI các marker (overlayPane nằm
+  // dưới markerPane) nên chấm đội và ghim SOS vẫn nổi trên đường. Xanh liền nét = tuyến bình thường (đã tránh vùng
+  // cảnh báo); cam nét đứt = buộc phải đi XUYÊN vùng cảnh báo chặn đường (cùng màu với RescueMap.vue của đội).
+  //
+  // Thu khung nhìn ôm trọn cả đội lẫn nạn nhân đúng MỘT lần (lần đầu có tuyến): để thấy ngay đường đi mà không
+  // bắt người đang hoảng loạn tự zoom. Các lần cập nhật sau (poll 20 giây) chỉ đổi nét vẽ — nếu lần nào cũng
+  // fitBounds thì bản đồ giật về chỗ cũ đúng lúc người dùng đang kéo/zoom xem chỗ khác.
+  function capNhatTuyenDoiToiNanNhan(
+    tuyen: { geometry: [number, number][]; crossesHazard: boolean } | null
+  ) {
+    if (tuyenDoiLine) {
+      tuyenDoiLine.remove()
+      tuyenDoiLine = null
+    }
+    const map = mapInstance.value
+    if (!tuyen || tuyen.geometry.length < 2 || !map) {
+      daThuKhungTuyen = false
+      return
+    }
+    tuyenDoiLine = L.polyline(
+      tuyen.geometry,
+      tuyen.crossesHazard
+        ? { color: '#f59e0b', weight: 5, opacity: 0.95, dashArray: '10 8' }
+        : { color: '#2563eb', weight: 5, opacity: 0.9 }
+    ).addTo(map)
+    if (!daThuKhungTuyen) {
+      map.fitBounds(tuyenDoiLine.getBounds(), { padding: [70, 70], maxZoom: ZOOM_THEO_DOI_SOS })
+      daThuKhungTuyen = true
+    }
   }
 
   function markerTuDuLieu(p: DiemCuuTro | BaoCaoSuCo): L.Marker {
@@ -439,6 +473,8 @@ export function useLeafletMap() {
     mapInstance.value = null
     sosOwnMarker = null
     teamMarker = null
+    tuyenDoiLine = null
+    daThuKhungTuyen = false
     boundaryLayer = null
     canhBaoLayer = null
   }
@@ -453,6 +489,7 @@ export function useLeafletMap() {
     themMarkerBaoCao,
     capNhatMarkerSosCuaMinh,
     capNhatMarkerDoiCuuHo,
+    capNhatTuyenDoiToiNanNhan,
     phongToToiSosCuaMinh,
     capNhatCanhBaoDuong,
     // F-SOS-07: khung bao ranh giới tỉnh — dùng chặn ghim báo hộ nằm ngoài tỉnh.

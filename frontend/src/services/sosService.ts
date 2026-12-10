@@ -12,7 +12,8 @@ import type {
   CancelSosResult,
   AssignSosResult,
   UpdateSosStatusResult,
-  TrangLichSuSos
+  TrangLichSuSos,
+  RouteResult
 } from '@/types'
 
 // POST /api/sos (role victim). KHÔNG gửi wardCode — backend tự suy từ lat/lng.
@@ -78,6 +79,21 @@ export async function xemChiTietSos(id: string): Promise<SosRequest> {
 export async function xemSosDangHoatDongCuaToi(): Promise<SosRequest | null> {
   const { data } = await http.get(`${CONFIG.endpoints.sos}/mine/active`)
   return data.data as SosRequest | null
+}
+
+// GET /api/sos/:id/team-route (role victim, chủ SOS) — đường đi + thời gian đến của đội được giao tới MÌNH
+// (kiểu Grab). Nuốt lỗi, trả null thay vì throw: đây chỉ là thông tin PHỤ — chưa có tuyến / ORS lỗi / mất mạng
+// đều không được làm hỏng màn theo dõi SOS (vẫn còn trạng thái + chấm vị trí đội), và không toast lỗi cho việc
+// này (khongHienToastLoi, cùng pattern routingService.ts). data:null là kết quả hợp lệ (chưa có tuyến để vẽ).
+export async function layTuyenDoiToiNanNhan(id: string): Promise<RouteResult | null> {
+  try {
+    const { data } = await http.get(`${CONFIG.endpoints.sos}/${id}/team-route`, {
+      khongHienToastLoi: true
+    })
+    return (data.data as RouteResult | null) ?? null
+  } catch {
+    return null
+  }
 }
 
 // PATCH /api/sos/:id/cancel (role victim, chủ SOS). Body reason bắt buộc.

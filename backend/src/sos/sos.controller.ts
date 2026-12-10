@@ -24,7 +24,7 @@ import {
   ApiConsumes,
   ApiBody,
 } from '@nestjs/swagger';
-import { Throttle, hours } from '@nestjs/throttler';
+import { Throttle, hours, minutes } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -46,6 +46,7 @@ import { SosHistoryQueryDto } from './dto/sos-history-query.dto';
 import { AssignSosDto } from './dto/assign-sos.dto';
 import { UpdateSosStatusDto } from './dto/update-sos-status.dto';
 import type { User } from '../users/user.entity';
+import type { RouteResult } from '../routing/routing.service';
 
 interface AuthenticatedRequest extends Request {
   user: User;
@@ -198,6 +199,29 @@ export class SosController {
       length: anh.data.length,
       disposition: 'inline',
     });
+  }
+
+  // Nạn nhân xem đường đi + thời gian đến của đội được giao (kiểu Grab). Đặt TRƯỚC @Get(':id') cho rõ ràng,
+  // cùng lý do ở mine/active. data:null (200) = chưa có tuyến để vẽ (chưa giao đội, đội chưa gửi GPS, đã tới
+  // nơi, ORS lỗi...) — trạng thái bình thường, không ép về lỗi để frontend khỏi toast.
+  @Get(':id/team-route')
+  @Roles('victim')
+  // 30/phút/user: frontend gọi ~3 lần/phút; còn lại nhớ 25 giây ở service nên không dội quota ORS.
+  @Throttle({ default: { limit: 30, ttl: minutes(1) } })
+  @ApiOperation({
+    summary:
+      'Đường đi + thời gian đến của đội cứu hộ được giao tới nạn nhân (chỉ chủ SOS; data:null nếu chưa có tuyến)',
+  })
+  async findTeamRoute(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ApiResponse<RouteResult | null>> {
+    const data = await this.sosService.findTeamRoute(id, req.user);
+    return {
+      success: true,
+      data,
+      message: data ? 'OK' : 'Chưa có tuyến đường của đội cứu hộ',
+    };
   }
 
   @Get(':id')

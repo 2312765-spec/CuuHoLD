@@ -17,7 +17,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { GisService } from '../gis/gis.service';
 import { RoutingService } from '../routing/routing.service';
 import { PushService } from '../push/push.service';
-import type { TravelEstimate } from '../routing/routing.service';
+import type { RouteResult, TravelEstimate } from '../routing/routing.service';
 import type {
   SosNewPayload,
   SosUpdatedPayload,
@@ -41,6 +41,13 @@ const AUTO_ASSIGN_TIERS = [
   { radiusM: 10000, candidates: 3 },
   { radiusM: 20000, candidates: 5 },
 ] as const;
+
+// Tuyến đường đội → nạn nhân (nạn nhân xem đội đang tới, kiểu Grab): chỉ có nghĩa khi đội đang trên đường.
+// 'arrived' = đội đã tới nơi, không còn tuyến để vẽ.
+const TEAM_ROUTE_STATUSES: readonly SosStatus[] = ['assigned', 'in_progress'];
+// Nhớ kết quả này trong bộ nhớ: nạn nhân poll mỗi ~20 s (và có thể nhiều tab) nhưng vị trí đội chỉ cập nhật
+// mỗi 30 s, nên tính lại mỗi lượt chỉ phí quota ORS free (40 lượt/phút, 2000 lượt/ngày) mà không mới hơn.
+const TEAM_ROUTE_CACHE_MS = 25_000;
 
 type RoutableNearestTeam = Awaited<
   ReturnType<GisService['findNearestTeams']>
@@ -201,6 +208,11 @@ const LATE_CANCEL_FLAG_THRESHOLD = 3;
 @Injectable()
 export class SosService {
   private readonly logger = new Logger(SosService.name);
+  // sosId → tuyến đội → nạn nhân vừa tính (xem TEAM_ROUTE_CACHE_MS).
+  private readonly teamRouteCache = new Map<
+    string,
+    { at: number; route: RouteResult }
+  >();
 
   constructor(
     @InjectRepository(SosRequest) private sosRepo: Repository<SosRequest>,
@@ -353,6 +365,14 @@ export class SosService {
     let chosen: RoutableNearestTeam | null = null;
     let travel: TravelEstimate | null = null;
     let closerSkipped = 0;
+    // Đội chỉ có đường XUYÊN vùng cảnh báo chặn đường (không có đường tránh). Chỉ dùng làm phương án CUỐI: nếu
+    // ở bán kính xa hơn có đội đi đường sạch thì ưu tiên đội đó (xuyên sạt lở có thể không đi nổi); hết cả 2 tầng
+    // mà vẫn không có đội đường sạch thì GIAO đội xuyên nhanh nhất thay vì để SOS 'pending' im lặng.
+    let throughHazard: {
+      team: RoutableNearestTeam;
+      travel: TravelEstimate;
+      closerSkipped: number;
+    } | null = null;
 
     for (const tier of AUTO_ASSIGN_TIERS) {
       const found = await this.gisService.findNearestTeams(
@@ -370,6 +390,22 @@ export class SosService {
         lat,
         lng,
       );
+      if (pick.mode === 'through_hazard') {
+        if (
+          !throughHazard ||
+          pick.travel.duration_seconds < throughHazard.travel.duration_seconds
+        ) {
+          throughHazard = {
+            team: pick.team,
+            travel: pick.travel,
+            closerSkipped: pick.closerSkipped,
+          };
+        }
+        this.logger.warn(
+          `SOS ${sosId}: ${candidates.length} đội trong ${tier.radiusM / 1000}km không có đường tránh vùng cảnh báo chặn đường`,
+        );
+        continue;
+      }
       if (pick.team) {
         chosen = pick.team;
         travel = pick.travel;
@@ -378,6 +414,16 @@ export class SosService {
       }
       this.logger.warn(
         `SOS ${sosId}: ${candidates.length} đội trong ${tier.radiusM / 1000}km đều bị cảnh báo chặn đường tới nạn nhân`,
+      );
+    }
+    let crossesHazard = false;
+    if (!chosen && throughHazard) {
+      chosen = throughHazard.team;
+      travel = throughHazard.travel;
+      closerSkipped = throughHazard.closerSkipped;
+      crossesHazard = true;
+      this.logger.warn(
+        `SOS ${sosId}: không đội nào có đường tránh vùng cảnh báo — giao đội ${chosen.name}, tuyến đi xuyên vùng cảnh báo`,
       );
     }
     if (!chosen) return null;
@@ -393,13 +439,18 @@ export class SosService {
     // actor_id gán cho chính victim — không có "commander" nào thao tác ở bước tự động
     // này, nhưng actor_id tham chiếu users.id nên không gán được giá trị hệ thống/null;
     // note phân biệt rõ đây là hành động tự động, không phải victim tự bấm.
-    const note = travel
-      ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${Math.max(1, Math.round(travel.duration_seconds / 60))} phút, đã tránh vùng cảnh báo${
-          closerSkipped > 0
-            ? `; bỏ qua ${closerSkipped} đội gần hơn vì đường bị chặn hoặc đi lâu hơn`
-            : ''
-        })`
-      : `Tự động phân công đội gần nhất: ${chosen.name}`;
+    const phut = travel
+      ? Math.max(1, Math.round(travel.duration_seconds / 60))
+      : 0;
+    const boQua =
+      closerSkipped > 0
+        ? `; bỏ qua ${closerSkipped} đội gần hơn vì đường bị chặn hoặc đi lâu hơn`
+        : '';
+    const note = crossesHazard
+      ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, KHÔNG có đường tránh vùng cảnh báo chặn đường — tuyến đi xuyên vùng cảnh báo, cần thận trọng${boQua})`
+      : travel
+        ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, đã tránh vùng cảnh báo${boQua})`
+        : `Tự động phân công đội gần nhất: ${chosen.name}`;
     await this.dataSource.query(
       `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'assigned', $3)`,
       [sosId, victim.id, note],
@@ -559,6 +610,68 @@ export class SosService {
   // kèm tên/SĐT (chính người gọi) và KHÔNG kèm toạ độ hiện tại của đội cứu hộ (với SOS đã kết
   // thúc, đội đó đang làm nhiệm vụ khác — lộ vị trí đội là thừa). Timeline từng SOS xem qua
   // GET /api/sos/:id như cũ, không nhồi vào danh sách.
+  // Nạn nhân xem đường đi + thời gian đến của đội được giao (kiểu Grab/Google Maps). Cùng tuyến RescuerView của
+  // đội đang đi, nên cũng né vùng cảnh báo (hoặc đi xuyên có đánh dấu crosses_hazard) — xem RoutingService.findRoute.
+  //
+  // Trả null (KHÔNG ném lỗi) khi chưa có tuyến để vẽ: chưa giao đội, đội chưa gửi GPS, đội đã tới nơi, SOS đã kết
+  // thúc, hoặc ORS lỗi/thiếu key. Đây chỉ là thông tin PHỤ — màn hình theo dõi SOS của nạn nhân (trạng thái + chấm
+  // vị trí đội) vẫn phải chạy bình thường, không được toast lỗi hay vỡ chỉ vì không tính được tuyến.
+  async findTeamRoute(
+    sosId: string,
+    victim: User,
+  ): Promise<RouteResult | null> {
+    const rows = await this.dataSource.query<SosDetailRow[]>(
+      `${SOS_DETAIL_SELECT} WHERE s.id = $1`,
+      [sosId],
+    );
+    const sos = rows[0];
+    if (!sos) throw new NotFoundException('Không tìm thấy SOS');
+    // Vị trí đội là dữ liệu nhạy cảm với người ngoài — chỉ chính nạn nhân của SOS này được xem.
+    if (sos.victim_id !== victim.id) {
+      throw new ForbiddenException('Không có quyền');
+    }
+    if (
+      !TEAM_ROUTE_STATUSES.includes(sos.status) ||
+      sos.team_lat === null ||
+      sos.team_lng === null
+    ) {
+      this.teamRouteCache.delete(sosId);
+      return null;
+    }
+
+    const now = Date.now();
+    const cached = this.teamRouteCache.get(sosId);
+    if (cached && now - cached.at < TEAM_ROUTE_CACHE_MS) return cached.route;
+
+    try {
+      const route = await this.routingService.findRoute(
+        sos.team_lat,
+        sos.team_lng,
+        sos.lat,
+        sos.lng,
+        { detailed: false },
+      );
+      this.teamRouteCache.set(sosId, { at: now, route });
+      this.pruneTeamRouteCache(now);
+      return route;
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.warn(
+        `Không tính được tuyến đội → nạn nhân cho SOS ${sosId}: ${message}`,
+      );
+      return null;
+    }
+  }
+
+  // Dọn các SOS cũ khỏi bộ nhớ (SOS kết thúc thì findTeamRoute không còn được gọi để tự xoá).
+  private pruneTeamRouteCache(now: number): void {
+    for (const [id, entry] of this.teamRouteCache) {
+      if (now - entry.at > TEAM_ROUTE_CACHE_MS * 4) {
+        this.teamRouteCache.delete(id);
+      }
+    }
+  }
+
   async findMyHistory(
     victim: User,
     page: number,

@@ -27,6 +27,8 @@ interface LoiGia {
 let cuocGoi: { method: string; url: string; body: unknown }[]
 let trangThaiTheoSos: Record<string, string>
 let loiKhiDoiTienDo: LoiGia | null
+// Tuyến đường bộ ORS mà adapter giả trả về; null = 503 như lúc thiếu ORS_API_KEY.
+let tuyenGia: unknown = null
 
 function chiTietSos(id: string, status: string) {
   return {
@@ -67,6 +69,7 @@ const adapterGia: AxiosAdapter = async (config: InternalAxiosRequestConfig) => {
   // bộ ORS — trả 503 như lúc thiếu ORS_API_KEY; routingService tự nuốt lỗi, không toast.
   if (method === 'get' && url === '/hazards') return ok([])
   if (method === 'get' && url === '/routing/route') {
+    if (tuyenGia) return ok(tuyenGia)
     const response = { data: { statusCode: 503 }, status: 503, statusText: '', headers: {}, config }
     throw new AxiosError('loi', 'ERR_BAD_RESPONSE', config, null, response)
   }
@@ -94,6 +97,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   cuocGoi = []
   loiKhiDoiTienDo = null
+  tuyenGia = null
   http.defaults.adapter = adapterGia
   // Chỉ giả setInterval: toast store + flushPromises vẫn dùng timer thật.
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
@@ -229,5 +233,48 @@ describe('RescuerView — gửi GPS đội mỗi 30 giây', () => {
     const truoc = locationCalls().length
     await vi.advanceTimersByTimeAsync(120_000)
     expect(locationCalls()).toHaveLength(truoc)
+  })
+})
+
+// Bản deploy 12/2026: 1 cảnh báo sạt lở nằm ngay trên đường ra của đội khiến ORS báo "không có đường tránh" →
+// màn hình chỉ còn đường thẳng nét đứt, không dẫn đường được. Backend giờ trả tuyến đi XUYÊN vùng cảnh báo kèm
+// cờ crosses_hazard; giao diện phải nói rõ điều đó thay vì để người đi tự đoán.
+describe('RescuerView — tuyến đi xuyên vùng cảnh báo chặn đường', () => {
+  const TUYEN = {
+    distance_meters: 3100,
+    duration_seconds: 228,
+    geometry: [
+      [11.95, 108.45],
+      [11.9, 108.4]
+    ],
+    instructions: []
+  }
+
+  it('tuyến phải xuyên vùng cảnh báo → chú thích + thẻ nhiệm vụ nói rõ loại cảnh báo, không im lặng', async () => {
+    tuyenGia = {
+      ...TUYEN,
+      crosses_hazard: true,
+      hazards_crossed: [{ id: 'h1', type: 'landslide', radius_meters: 200 }]
+    }
+
+    const w = await gan({ a: 'assigned' })
+
+    const hint = w.get('.map-hint').text()
+    expect(hint).toContain('xuyên vùng cảnh báo')
+    expect(hint).toContain('Sạt lở')
+    const the = w.get('.sos-card').text()
+    expect(the).toContain('theo đường bộ')
+    expect(the).toContain('xuyên vùng cảnh báo')
+    // đã có đường bộ ngay trong app → không đẩy người đi sang Google Maps
+    expect(w.text()).not.toContain('Google Maps')
+  })
+
+  it('tuyến đã tránh được mọi vùng cảnh báo → chú thích bình thường, không có cảnh báo xuyên vùng', async () => {
+    tuyenGia = TUYEN
+
+    const w = await gan({ a: 'assigned' })
+
+    expect(w.get('.map-hint').text()).toContain('Đường liền')
+    expect(w.text()).not.toContain('xuyên vùng cảnh báo')
   })
 })

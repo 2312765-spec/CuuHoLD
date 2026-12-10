@@ -10,6 +10,7 @@ import { mount } from '@vue/test-utils'
 import SosTrackerPanel from './SosTrackerPanel.vue'
 import { khoangCachMet, etaPhut, dinhDangKhoangCach } from '@/utils/geo'
 import type { ActiveSos } from '@/composables/useSos'
+import type { RouteResult } from '@/types'
 
 function buildActiveSos(overrides: Partial<ActiveSos> = {}): ActiveSos {
   return {
@@ -87,5 +88,63 @@ describe('SosTrackerPanel — khoảng cách/ETA đội cứu hộ', () => {
       props: { activeSos, dangHoatDong: true, dangHuy: false }
     })
     expect(wrapper.text()).not.toMatch(/ETA/)
+  })
+})
+
+// Có tuyến đường bộ thật (backend tính bằng ORS) thì hiện số theo đường bộ thay cho ước tính chim bay.
+describe('SosTrackerPanel — đường bộ thật của đội đang tới', () => {
+  const TUYEN: RouteResult = {
+    distance_meters: 3100,
+    duration_seconds: 228,
+    geometry: [
+      [11.95, 108.45],
+      [11.9465, 108.4419]
+    ],
+    instructions: []
+  }
+  const mo = (tuyenDoi: RouteResult | null, dangHoatDong = true) =>
+    mount(SosTrackerPanel, {
+      props: {
+        activeSos: buildActiveSos({ teamLat: 11.95, teamLng: 108.45, tuyenDoi }),
+        dangHoatDong,
+        dangHuy: false
+      }
+    })
+
+  it('có tuyến → hiện khoảng cách + thời gian THEO ĐƯỜNG BỘ, không còn dòng ước tính chim bay', () => {
+    const text = mo(TUYEN).text()
+
+    expect(text).toContain('Theo đường bộ')
+    expect(text).toContain(dinhDangKhoangCach(3100))
+    expect(text).toContain('~4 phút') // 228 giây ≈ 3,8 phút → làm tròn 4
+    expect(text).not.toContain('đường chim bay')
+    expect(text).not.toMatch(/ETA/)
+  })
+
+  it('tuyến buộc phải đi xuyên vùng cảnh báo → báo rõ đội có thể đến chậm hơn', () => {
+    const text = mo({
+      ...TUYEN,
+      crosses_hazard: true,
+      hazards_crossed: [{ id: 'h1', type: 'landslide', radius_meters: 200 }]
+    }).text()
+
+    expect(text).toContain('Theo đường bộ')
+    expect(text).toContain('xuyên qua vùng cảnh báo')
+  })
+
+  it('tuyến đã tránh được cảnh báo → không có dòng cảnh báo', () => {
+    expect(mo(TUYEN).text()).not.toContain('xuyên qua vùng cảnh báo')
+  })
+
+  it('chưa có tuyến → giữ nguyên ước tính chim bay như trước', () => {
+    const text = mo(null).text()
+
+    expect(text).toContain('đường chim bay')
+    expect(text).toMatch(/ETA/)
+    expect(text).not.toContain('Theo đường bộ')
+  })
+
+  it('SOS đã kết thúc → không hiện đường bộ dù còn tuyến cũ trong state', () => {
+    expect(mo(TUYEN, false).text()).not.toContain('Theo đường bộ')
   })
 })
