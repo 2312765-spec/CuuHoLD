@@ -22,6 +22,7 @@ import type {
   HazardReportAdmin
 } from '@/types'
 import { dinhDangKhoangCach, type ToaDo } from '@/utils/geo'
+import { HAZARD_TYPE_LABEL } from '@/constants/hazardLabels'
 import { taoLopTileNen } from '@/utils/tileLayer'
 import { SOS_TYPE_LABEL, SOS_TYPE_ICON, SOS_STATUS_LABEL, RESCUE_TEAM_STATUS_LABEL } from '@/constants/sosLabels'
 
@@ -454,9 +455,12 @@ function buildRouteLayer() {
   // lùi về đường chim bay nét đứt như trước (thiếu ORS_API_KEY, ORS lỗi/mất mạng...).
   if (props.routeThat) {
     const rt = props.routeThat
+    // Không có đường tránh vùng cảnh báo chặn đường → tuyến đi XUYÊN vùng đó (backend đánh dấu crosses_hazard).
+    const xuyenVung = rt.crosses_hazard === true
     // Tuyến gợi ý — vẽ TRƯỚC (dưới) tuyến chính, màu xanh nhạt hơn hẳn để không lấn át tuyến
-    // đang chọn. Nhãn ghi rõ dài/ngắn hơn bao nhiêu km.
-    if (rt.alternate_geometry && rt.alternate_distance_meters != null) {
+    // đang chọn. Nhãn ghi rõ dài/ngắn hơn bao nhiêu km. Không vẽ khi tuyến chính đã xuyên vùng cảnh báo:
+    // tuyến phụ cũng được tính KHÔNG né nên nhiều khả năng cũng xuyên qua — vẽ ra dễ bị đọc nhầm là có lối an toàn.
+    if (!xuyenVung && rt.alternate_geometry && rt.alternate_distance_meters != null) {
       const chenhKm = (rt.alternate_distance_meters - rt.distance_meters) / 1000
       const nhan =
         chenhKm >= 0
@@ -474,7 +478,18 @@ function buildRouteLayer() {
     }
     // Xanh dương — khớp màu marker đội cứu hộ (#2563eb) đã dùng sẵn, cũng là quy ước màu
     // route phổ biến ở các app dẫn đường (Grab, Google Maps).
-    L.polyline(rt.geometry, { color: '#2563eb', weight: 4 }).addTo(routeLayer)
+    if (xuyenVung) {
+      // Cam nét đứt = "có đường nhưng phải đi xuyên vùng cảnh báo — thận trọng". Khác hẳn xanh liền nét (an toàn)
+      // và khác đường thẳng xám nét đứt (không có đường bộ nào) bên dưới.
+      const loai = [...new Set((rt.hazards_crossed ?? []).map((h) => HAZARD_TYPE_LABEL[h.type]))]
+      L.polyline(rt.geometry, { color: '#f59e0b', weight: 5, dashArray: '10 8' })
+        .bindTooltip(`⚠ Đi xuyên vùng cảnh báo${loai.length ? ': ' + loai.join(', ') : ''}`, {
+          sticky: true
+        })
+        .addTo(routeLayer)
+    } else {
+      L.polyline(rt.geometry, { color: '#2563eb', weight: 4 }).addTo(routeLayer)
+    }
   } else {
     L.polyline(
       [

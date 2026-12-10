@@ -21,6 +21,7 @@ import { fetchRescueTeams, capNhatViTriDoi } from '@/services/rescueTeamsService
 import { layTuyenDuongThat } from '@/services/routingService'
 import { layCanhBaoDangHoatDong } from '@/services/hazardsService'
 import { khoangCachMet, etaPhut } from '@/utils/geo'
+import { HAZARD_TYPE_LABEL } from '@/constants/hazardLabels'
 import RescueMap from '@/components/map/RescueMap.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
 import { diemTuViTriTrinhDuyet, type DiemGps } from '@/utils/locViTri'
@@ -390,7 +391,8 @@ function quangDuong(sos: SosRequest): string | null {
   if (sos.id === selectedSos.value?.id && routeThat.value) {
     const km = (routeThat.value.distance_meters / 1000).toFixed(1)
     const phut = Math.max(1, Math.round(routeThat.value.duration_seconds / 60))
-    return `≈ ${km} km theo đường bộ · ~${phut} phút`
+    const xuyen = routeThat.value.crosses_hazard === true ? ' · ⚠ xuyên vùng cảnh báo chặn đường' : ''
+    return `≈ ${km} km theo đường bộ · ~${phut} phút${xuyen}`
   }
   if (!lastPosition.value) return null
   const met = khoangCachMet(lastPosition.value, sos)
@@ -402,6 +404,14 @@ function hintBanDo(): string {
     return gpsLoi.value
       ? 'Không lấy được vị trí GPS của bạn — hãy bật định vị cho trang này. Tạm thời có thể mở Google Maps (dự phòng) ở thẻ nhiệm vụ bên dưới.'
       : 'Đang chờ vị trí GPS của bạn để vẽ đường tới nạn nhân...'
+  }
+  if (routeThat.value?.crosses_hazard) {
+    // Không có đường tránh cảnh báo chặn đường (bản deploy 12/2026: 1 cảnh báo sạt lở nằm ngay trên đường ra của
+    // đội khiến ORS báo "không có đường") → vẫn dẫn đường, nhưng nói THẲNG là đang đi xuyên vùng cảnh báo.
+    const loai = [
+      ...new Set((routeThat.value.hazards_crossed ?? []).map((h) => HAZARD_TYPE_LABEL[h.type]))
+    ]
+    return `Đường cam đi xuyên vùng cảnh báo chặn đường${loai.length ? ' (' + loai.join(', ') + ')' : ''} vì không có đường tránh — hãy thận trọng và báo chỉ huy nếu không đi qua được. Hướng dẫn rẽ vẫn tự đọc to khi bạn tới gần.`
   }
   if (routeThat.value)
     return 'Đường liền là tuyến đường bộ thật — hướng dẫn rẽ sẽ tự đọc to khi bạn tới gần.'

@@ -294,6 +294,11 @@ export interface RouteResult {
   // Tuyến gợi ý (nhạt hơn trên bản đồ) — cùng có hoặc cùng không với alternate_distance_meters.
   alternate_geometry?: [number, number][]
   alternate_distance_meters?: number
+  // true khi KHÔNG có đường nào tránh được các vùng cảnh báo "chặn đường" nên tuyến này đi XUYÊN qua chúng
+  // (backend thử lại không né khi ORS báo mã 2009) — vẽ màu cam + cảnh báo thay vì như tuyến bình thường.
+  crosses_hazard?: boolean
+  // Các vùng cảnh báo bị tuyến cắt vào (chỉ có khi crosses_hazard); có thể rỗng nếu backend tra DB lỗi.
+  hazards_crossed?: { id: string; type: HazardType; radius_meters: number }[]
 }
 
 // ---- Kết quả PATCH /api/sos/:id/cancel (camelCase) ----

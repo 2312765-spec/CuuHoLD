@@ -254,6 +254,7 @@ const {
   themMarkerBaoCao,
   capNhatMarkerSosCuaMinh,
   capNhatMarkerDoiCuuHo,
+  capNhatTuyenDoiToiNanNhan,
   phongToToiSosCuaMinh,
   capNhatCanhBaoDuong,
   layKhungTinh,
@@ -291,6 +292,13 @@ function apDungMarkerSos(): void {
   capNhatMarkerDoiCuuHo(
     sos.dangHoatDong.value && teamLat != null && teamLng != null
       ? { lat: teamLat, lng: teamLng }
+      : null
+  )
+  // Đường đội → nạn nhân (kiểu Grab): chỉ khi SOS còn đang chạy, cùng điều kiện với chấm đội ở trên.
+  const tuyen = active?.tuyenDoi
+  capNhatTuyenDoiToiNanNhan(
+    sos.dangHoatDong.value && tuyen
+      ? { geometry: tuyen.geometry, crossesHazard: tuyen.crosses_hazard === true }
       : null
   )
 }
