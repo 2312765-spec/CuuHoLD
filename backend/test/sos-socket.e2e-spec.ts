@@ -99,6 +99,7 @@ describe('Socket.IO thật — sos:updated / sos:new tới đúng người, đú
       lat: 11.9,
       lng: 108.4,
       locationEstimated: false,
+      severity: 3,
       wardCode: '24781',
       createdAt: new Date().toISOString(),
       cancelDeadline: new Date().toISOString(),

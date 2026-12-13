@@ -152,7 +152,7 @@ describe('SosService', () => {
       );
 
       const [, params] = dataSource.query.mock.calls[1] as [string, unknown[]];
-      expect(params[params.length - 1]).toBe(false);
+      expect(params[7]).toBe(false); // location_estimated (tham số thứ 8; sau đó là severity)
     });
 
     it('tự động phân công đội gần nhất khi có đội sẵn sàng trong bán kính (CLAUDE.md Mục 10)', async () => {

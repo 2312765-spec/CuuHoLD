@@ -37,9 +37,15 @@ export type HazardType =
 
 export type HazardReportStatus = 'pending' | 'approved' | 'rejected';
 
+// Mức độ khẩn cấp SOS 1 Thấp · 2 Trung bình · 3 Nghiêm trọng · 4 Nguy kịch (docs/phan-loai-muc-do-sos.md).
+export type SosSeverity = 1 | 2 | 3 | 4;
+// default = theo loại sự cố · triage = theo câu trả lời của nạn nhân · commander = điều phối chỉnh tay
+export type SosSeveritySource = 'default' | 'triage' | 'commander';
+
 export const SOCKET_EVENTS = {
   SOS_NEW: 'sos:new',
   SOS_UPDATED: 'sos:updated',
+  SOS_SEVERITY_UPDATED: 'sos:severity-updated',
   TEAM_LOCATION_UPDATED: 'team:location-updated',
   NOTIFICATION_SYSTEM: 'notification:system',
   HAZARD_REPORT_NEW: 'hazard-report:new',
@@ -64,6 +70,7 @@ export interface SosNewPayload {
   // true nếu toạ độ chỉ là ước tính (GPS thất bại/bị từ chối quyền) — rescuer/commander
   // cần biết để không hoàn toàn tin vào ghim trên bản đồ.
   locationEstimated: boolean;
+  severity: SosSeverity;
   wardCode: string;
   createdAt: string;
   cancelDeadline: string;
@@ -75,6 +82,18 @@ export interface SosUpdatedPayload {
   wardCode: string;
   assignedTeamId?: string;
   penaltyApplied?: boolean;
+  updatedAt: string;
+}
+
+// Mức độ SOS đổi (nạn nhân trả lời câu hỏi phân loại, hoặc điều phối chỉnh tay). Sự kiện RIÊNG,
+// không gộp vào sos:updated: các màn hình hiện toast "chuyển trạng thái" mỗi lần nhận sos:updated.
+export interface SosSeverityUpdatedPayload {
+  sosId: string;
+  severity: SosSeverity;
+  severitySource: SosSeveritySource;
+  peopleCount: number | null;
+  wardCode: string;
+  assignedTeamId?: string;
   updatedAt: string;
 }
 

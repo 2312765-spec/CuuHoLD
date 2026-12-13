@@ -12,9 +12,11 @@ import {
   huySos as apiHuySos,
   xemChiTietSos,
   xemSosDangHoatDongCuaToi,
-  layTuyenDoiToiNanNhan
+  layTuyenDoiToiNanNhan,
+  guiPhanLoaiSos
 } from '@/services/sosService'
-import type { CreateSosResult, CancelSosResult, SosStatus, SosType, RouteResult } from '@/types'
+import { docLocal, ghiLocal } from '@/utils/khoLuuTru'
+import type { CreateSosResult, CancelSosResult, SosStatus, SosType, RouteResult, TriageSosBody } from '@/types'
 import type { SosUpdatedPayload } from '@/shared/socket-events.types'
 
 const TERMINAL_STATUSES: readonly SosStatus[] = ['resolved', 'cancelled', 'false_alarm']
@@ -22,6 +24,10 @@ const TERMINAL_STATUSES: readonly SosStatus[] = ['resolved', 'cancelled', 'false
 const DA_CO_DOI_STATUSES: readonly SosStatus[] = ['assigned', 'in_progress', 'arrived']
 // Đội đang TRÊN ĐƯỜNG tới nạn nhân → mới có tuyến để vẽ ('arrived' = đã tới nơi, hết đường để đi).
 const CO_TUYEN_STATUSES: readonly SosStatus[] = ['assigned', 'in_progress']
+
+// Nạn nhân bấm 'Bỏ qua' câu hỏi phân loại → nhớ theo id SOS để F5 không hỏi lại (CLAUDE.md Mục 15.37).
+// Chỉ là mã SOS — không phải PII; mất đi thì chỉ bị hỏi lại 1 lần.
+const KHOA_BO_QUA_PHAN_LOAI = 'sos-phan-loai-bo-qua:'
 
 export interface ActiveSos {
   id: string
@@ -57,6 +63,9 @@ export function useSos() {
   const activeSos = ref<ActiveSos | null>(null)
   const dangGui = ref(false)
   const dangHuy = ref(false)
+  // Câu hỏi phân loại mức độ: false = chưa trả lời và chưa bỏ qua → MapView hiện SosPhanLoaiPanel.
+  const daXongPhanLoai = ref(true)
+  const dangGuiPhanLoai = ref(false)
 
   // true khi đang có SOS chưa kết thúc — dùng để ẩn nút gửi SOS mới, tránh gửi chồng.
   const dangHoatDong = computed(
@@ -150,6 +159,7 @@ export function useSos() {
         createdAt: res.created_at,
         cancelDeadline: res.cancel_deadline
       }
+      daXongPhanLoai.value = false
       batDauTheoDoi(res.id)
       // Backend tự động giao đội NGAY lúc tạo SOS (đồng bộ) → res.status đã là 'assigned': lấy luôn vị trí đội
       // + đường đi, không chờ lượt poll đầu tiên (20 giây).
@@ -208,6 +218,7 @@ export function useSos() {
       createdAt: res.created_at,
       cancelDeadline: res.cancel_deadline
     }
+    daXongPhanLoai.value = false
     batDauTheoDoi(res.id)
     if (DA_CO_DOI_STATUSES.includes(res.status)) void lamMoiTheoDoi(res.id)
   }
@@ -233,6 +244,7 @@ export function useSos() {
         teamLng: detail.team_lng ?? null,
         assignedTeamId: detail.assigned_team_id ?? undefined
       }
+      daXongPhanLoai.value = detail.triage_answers != null || docLocal(KHOA_BO_QUA_PHAN_LOAI + detail.id) === '1'
       batDauTheoDoi(detail.id)
       void taiTuyenDoi(detail.id) // F5 giữa lúc đội đang tới → vẽ lại đường ngay, không đợi lượt poll
     } catch {
@@ -240,6 +252,32 @@ export function useSos() {
       // đây) — catch này chỉ bắt lỗi thật (mất mạng/401 token hết hạn), interceptor http.ts
       // đã tự hiện toast/logout nếu cần, im lặng bỏ qua là đủ.
     }
+  }
+
+  const canHoiPhanLoai = computed(
+    () => !daXongPhanLoai.value && !!activeSos.value && !activeSos.value.localId && dangHoatDong.value
+  )
+
+  // Lỗi (mất mạng...) → giữ nguyên để nạn nhân thử lại hoặc bỏ qua; http.ts đã hiện toast. Không bao giờ
+  // đụng tới SOS: câu trả lời chỉ giúp xếp ưu tiên, SOS đã tới trung tâm từ trước.
+  async function guiPhanLoai(body: TriageSosBody): Promise<void> {
+    const id = activeSos.value?.id
+    if (!id || activeSos.value?.localId || dangGuiPhanLoai.value) return
+    dangGuiPhanLoai.value = true
+    try {
+      await guiPhanLoaiSos(id, body)
+      daXongPhanLoai.value = true
+    } catch {
+      // Xem comment trên hàm.
+    } finally {
+      dangGuiPhanLoai.value = false
+    }
+  }
+
+  function boQuaPhanLoai(): void {
+    const id = activeSos.value?.id
+    if (id) ghiLocal(KHOA_BO_QUA_PHAN_LOAI + id, '1')
+    daXongPhanLoai.value = true
   }
 
   async function huyYeuCauSos(
@@ -296,6 +334,10 @@ export function useSos() {
     dangGui,
     dangHuy,
     dangHoatDong,
+    canHoiPhanLoai,
+    dangGuiPhanLoai,
+    guiPhanLoai,
+    boQuaPhanLoai,
     guiYeuCauSos,
     datSosChoGui,
     ghiNhanKetQuaThatTuHangDoi,

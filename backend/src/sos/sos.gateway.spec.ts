@@ -124,6 +124,7 @@ describe('SosGateway — sự kiện SOS', () => {
       lat: 11.9,
       lng: 108.4,
       locationEstimated: false,
+      severity: 3 as const,
       wardCode: '24781',
       createdAt: '2026-10-15T00:00:00.000Z',
       cancelDeadline: '2026-10-15T00:03:00.000Z',

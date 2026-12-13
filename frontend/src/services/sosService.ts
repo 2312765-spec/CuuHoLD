@@ -13,6 +13,9 @@ import type {
   AssignSosResult,
   UpdateSosStatusResult,
   TrangLichSuSos,
+  TriageSosBody,
+  SosSeverityResult,
+  SosSeverity,
   RouteResult
 } from '@/types'
 
@@ -106,6 +109,17 @@ export async function huySos(
 }
 
 // PATCH /api/sos/:id/assign (role commander). Response data camelCase — khác create/findAll.
+// Mức độ khẩn cấp (CLAUDE.md Mục 15.37). Nạn nhân trả lời câu hỏi phân loại SAU khi SOS đã gửi.
+export async function guiPhanLoaiSos(id: string, body: TriageSosBody): Promise<SosSeverityResult> {
+  const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/triage`, body)
+  return data.data
+}
+
+export async function chinhMucDoSos(id: string, severity: SosSeverity, note?: string): Promise<SosSeverityResult> {
+  const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/severity`, { severity, note })
+  return data.data
+}
+
 export async function phanCongDoi(id: string, teamId: string): Promise<AssignSosResult> {
   const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/assign`, { teamId })
   return data.data as AssignSosResult

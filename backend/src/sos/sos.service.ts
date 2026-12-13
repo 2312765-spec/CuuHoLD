@@ -20,8 +20,21 @@ import { PushService } from '../push/push.service';
 import type { RouteResult, TravelEstimate } from '../routing/routing.service';
 import type {
   SosNewPayload,
+  SosSeverityUpdatedPayload,
   SosUpdatedPayload,
 } from '../common/socket-events.types';
+import {
+  computeSeverity,
+  defaultSeverity,
+  triageGroupOf,
+  unknownTriageItems,
+} from './triage/sos-triage';
+import type {
+  FireLocation,
+  SeveritySource,
+  SosSeverity,
+} from './triage/sos-triage';
+import type { TriageSosDto } from './dto/triage-sos.dto';
 import type { RescueTeamStatus } from '../rescue-teams/rescue-team.entity';
 
 // assigned → in_progress → arrived → resolved — thứ tự chuyển trạng thái duy nhất hợp lệ
@@ -57,6 +70,7 @@ type RoutableNearestTeam = Awaited<
 const SOS_DETAIL_SELECT = `
   SELECT s.id, s.victim_id, s.type, s.status, s.description, s.image_url,
          s.ward_code, s.false_alarm_count, s.cancel_deadline, s.location_estimated,
+         s.severity, s.severity_source, s.people_count, s.triage_answers,
          s.created_at, s.updated_at, s.resolved_at, s.assigned_team_id,
          ST_Y(s.location::geometry) AS lat,
          ST_X(s.location::geometry) AS lng,
@@ -77,6 +91,8 @@ export interface CreateSosResult {
   created_at: Date;
   cancel_deadline: Date;
   location_estimated: boolean;
+  severity: SosSeverity;
+  severity_source: SeveritySource;
 }
 
 export interface SosListRow {
@@ -88,8 +104,39 @@ export interface SosListRow {
   lat: number;
   lng: number;
   location_estimated: boolean;
+  // NULL với SOS tạo trước gis/15 mà chưa được backfill — frontend lấy cấp mặc định theo loại.
+  severity: SosSeverity | null;
+  severity_source: SeveritySource;
+  people_count: number | null;
   victim_name: string;
   victim_phone: string;
+}
+
+// Câu trả lời phân loại lưu trong sos_requests.triage_answers (JSONB).
+export interface TriageAnswers {
+  fireLocation?: FireLocation;
+  items: string[];
+  peopleCount?: number;
+  answeredAt: string;
+}
+
+export interface SosSeverityResult {
+  sosId: string;
+  severity: SosSeverity;
+  severitySource: SeveritySource;
+  peopleCount: number | null;
+}
+
+interface SosSeverityRow {
+  id: string;
+  victim_id: string;
+  type: SosType;
+  status: SosStatus;
+  ward_code: string | null;
+  assigned_team_id: string | null;
+  severity: SosSeverity | null;
+  severity_source: SeveritySource;
+  people_count?: number | null;
 }
 
 interface SosRequestRow {
@@ -118,6 +165,10 @@ interface SosDetailRow {
   false_alarm_count: number;
   cancel_deadline: Date;
   location_estimated: boolean;
+  severity: SosSeverity | null;
+  severity_source: SeveritySource;
+  people_count: number | null;
+  triage_answers: TriageAnswers | null;
   created_at: Date;
   updated_at: Date;
   resolved_at: Date | null;
@@ -267,10 +318,11 @@ export class SosService {
       `
       INSERT INTO sos_requests
         (victim_id, location, type, status, description,
-         image_url, cancel_deadline, location_estimated)
+         image_url, cancel_deadline, location_estimated, severity, severity_source)
       VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326),
-              $4, 'pending', $5, $6, $7, $8)
-      RETURNING id, type, status, ward_code, created_at, cancel_deadline, location_estimated
+              $4, 'pending', $5, $6, $7, $8, $9, 'default')
+      RETURNING id, type, status, ward_code, created_at, cancel_deadline, location_estimated,
+                severity, severity_source
     `,
       [
         victim.id,
@@ -281,6 +333,8 @@ export class SosService {
         dto.imageUrl || null,
         cancelDeadline,
         dto.locationEstimated ?? false,
+        // Cấp mặc định theo loại; nạn nhân trả lời câu hỏi phân loại SAU khi gửi (PATCH /:id/triage).
+        defaultSeverity(dto.type),
       ],
     );
     const sos = result[0];
@@ -308,6 +362,7 @@ export class SosService {
       lat: dto.lat,
       lng: dto.lng,
       locationEstimated: sos.location_estimated,
+      severity: sos.severity,
       wardCode: sos.ward_code ?? '',
       createdAt: sos.created_at.toISOString(),
       cancelDeadline: sos.cancel_deadline.toISOString(),
@@ -464,6 +519,7 @@ export class SosService {
     filters: { status?: string } = {},
   ): Promise<SosListRow[]> {
     let q = `SELECT s.id, s.type, s.status, s.ward_code, s.created_at, s.location_estimated,
+             s.severity, s.severity_source, s.people_count,
              ST_Y(s.location::geometry) AS lat,
              ST_X(s.location::geometry) AS lng,
              u.name AS victim_name, u.phone AS victim_phone
@@ -561,6 +617,131 @@ export class SosService {
     this.sosGateway.emitSosUpdated(sosId, wardCode, payload);
 
     return { sosId, status: 'cancelled', penaltyApplied, accountFlagged };
+  }
+
+  // Mức độ khẩn cấp (docs/phan-loai-muc-do-sos.md, CLAUDE.md Mục 15.37). Câu hỏi hiện SAU khi SOS đã
+  // gửi nên không bao giờ làm chậm tín hiệu cứu hộ; bỏ qua thì giữ cấp mặc định theo loại.
+  private async loadForSeverity(sosId: string): Promise<SosSeverityRow> {
+    const rows = await this.dataSource.query<SosSeverityRow[]>(
+      `SELECT id, victim_id, type, status, ward_code, assigned_team_id,
+              severity, severity_source, people_count
+       FROM sos_requests WHERE id = $1`,
+      [sosId],
+    );
+    if (!rows[0]) throw new NotFoundException('Không tìm thấy SOS');
+    if (SOS_TERMINAL_STATUSES.includes(rows[0].status))
+      throw new BadRequestException('SOS đã kết thúc');
+    return rows[0];
+  }
+
+  private emitSeverity(sos: SosSeverityRow, result: SosSeverityResult): void {
+    const wardCode = sos.ward_code ?? '';
+    const payload: SosSeverityUpdatedPayload = {
+      ...result,
+      wardCode,
+      updatedAt: new Date().toISOString(),
+    };
+    if (sos.assigned_team_id) payload.assignedTeamId = sos.assigned_team_id;
+    this.sosGateway.emitSosSeverityUpdated(sos.id, wardCode, payload);
+  }
+
+  async submitTriage(
+    sosId: string,
+    dto: TriageSosDto,
+    victim: User,
+  ): Promise<SosSeverityResult> {
+    const sos = await this.loadForSeverity(sosId);
+    if (sos.victim_id !== victim.id)
+      throw new ForbiddenException('Không có quyền');
+    if (dto.fireLocation && sos.type !== 'fire')
+      throw new BadRequestException('Chỉ SOS loại cháy mới chọn nơi cháy');
+    const items = [...new Set(dto.items)];
+    const unknown = unknownTriageItems(sos.type, dto.fireLocation, items);
+    if (unknown.length > 0)
+      throw new BadRequestException(
+        `Câu hỏi không thuộc loại sự cố này: ${unknown.join(', ')}`,
+      );
+
+    const computed = computeSeverity({
+      type: sos.type,
+      fireLocation: dto.fireLocation,
+      items,
+      peopleCount: dto.peopleCount,
+    });
+    // Điều phối đã gọi xác minh và chỉnh tay → cấp của điều phối thắng; vẫn lưu câu trả lời để xem lại.
+    const byCommander = sos.severity_source === 'commander';
+    const severity: SosSeverity = byCommander
+      ? (sos.severity ?? defaultSeverity(sos.type))
+      : computed;
+    const severitySource: SeveritySource = byCommander ? 'commander' : 'triage';
+    const peopleCount = dto.peopleCount ?? null;
+    const answers: TriageAnswers = {
+      items,
+      answeredAt: new Date().toISOString(),
+    };
+    if (dto.fireLocation) answers.fireLocation = dto.fireLocation;
+    if (dto.peopleCount) answers.peopleCount = dto.peopleCount;
+
+    await this.dataSource.query(
+      `UPDATE sos_requests
+       SET severity = $2, severity_source = $3, people_count = $4,
+           triage_answers = $5::jsonb, updated_at = NOW()
+       WHERE id = $1`,
+      [sosId, severity, severitySource, peopleCount, JSON.stringify(answers)],
+    );
+    const group = triageGroupOf(sos.type, dto.fireLocation);
+    const note = byCommander
+      ? `Nạn nhân trả lời câu hỏi phân loại (${group}) → cấp ${computed}; giữ cấp ${severity} do điều phối đã chỉnh`
+      : `Nạn nhân trả lời câu hỏi phân loại (${group}) → cấp ${severity}`;
+    await this.dataSource.query(
+      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, $3, $4)`,
+      [sosId, victim.id, 'triage', note],
+    );
+
+    const result: SosSeverityResult = {
+      sosId,
+      severity,
+      severitySource,
+      peopleCount,
+    };
+    this.emitSeverity(sos, result);
+    return result;
+  }
+
+  async setSeverity(
+    sosId: string,
+    severity: SosSeverity,
+    reason: string | undefined,
+    commander: User,
+  ): Promise<SosSeverityResult> {
+    const sos = await this.loadForSeverity(sosId);
+    const oldSeverity = sos.severity ?? defaultSeverity(sos.type);
+
+    await this.dataSource.query(
+      `UPDATE sos_requests
+       SET severity = $2, severity_source = $3, updated_at = NOW()
+       WHERE id = $1`,
+      [sosId, severity, 'commander'],
+    );
+    const lyDo = reason?.trim() ? `. Lý do: ${reason.trim()}` : '';
+    await this.dataSource.query(
+      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, $3, $4)`,
+      [
+        sosId,
+        commander.id,
+        'severity_changed',
+        `Điều phối chỉnh mức độ: cấp ${oldSeverity} → cấp ${severity}${lyDo}`,
+      ],
+    );
+
+    const result: SosSeverityResult = {
+      sosId,
+      severity,
+      severitySource: 'commander',
+      peopleCount: sos.people_count ?? null,
+    };
+    this.emitSeverity(sos, result);
+    return result;
   }
 
   async findById(sosId: string, user: User): Promise<SosDetailResult> {
