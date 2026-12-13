@@ -234,7 +234,8 @@ rescue-gis-lamdong/
 │   ├── 06-seed-demo-users.sql          07-add-location-estimated.sql
 │   ├── 08-fix-stuck-team-data.sql      09-add-dam-rong-2.sql  09-create-road-hazards.sql
 │   ├── 10-hazard-reports-and-severity.sql   11-hazard-reports-dedupe.sql
-│   └── 12-create-sos-images.sql        13-create-push-subscriptions.sql
+│   ├── 12-create-sos-images.sql        13-create-push-subscriptions.sql
+│   └── 14-add-phone-verified.sql       15-add-sos-severity.sql
 │      (KHÔNG có gis/queries.sql — SQL PostGIS viết thẳng trong các *.service.ts, có tham số)
 │
 ├── backend/src/                       ← NestJS, mỗi thư mục 1 module
@@ -344,6 +345,10 @@ users.is_flagged BOOLEAN DEFAULT false           -- gis/05: chỉ cảnh báo, K
 sos_requests.location_estimated BOOLEAN DEFAULT false  -- gis/07: GPS lỗi/kém/báo hộ ghim tay
 road_hazards.severity VARCHAR(10) DEFAULT 'blocked'    -- gis/10: 'blocked' (đỏ, tuyến né) | 'caution' (vàng)
 hazard_reports.duplicate_of UUID → hazard_reports.id   -- gis/11: gộp báo cáo trùng ≤100m
+sos_requests.severity SMALLINT 1..4 (NULL được)        -- gis/15: mức độ khẩn cấp (Mục 15.37)
+sos_requests.severity_source VARCHAR(10) DEFAULT 'default'  -- gis/15: 'default' | 'triage' | 'commander'
+sos_requests.people_count SMALLINT 1..500              -- gis/15: số người cần cứu (nạn nhân khai)
+sos_requests.triage_answers JSONB                      -- gis/15: câu trả lời phân loại của nạn nhân
 ```
 
 ### Bảng mới (2026-09 → 10)
@@ -370,7 +375,7 @@ Mọi bảng mới bật RLS và **không** có policy → chỉ backend (DATABA
 
 ## 7. API Endpoints
 
-> Cập nhật 2026-10-15 theo đúng 43 route trong code (+ `/api/tiles` 2026-11-25 = 44, + `/api/geocode/reverse` 2026-11-26 = 45). Chi tiết request/response: `docs/api-contract.md`.
+> Cập nhật 2026-10-15 theo đúng 43 route trong code (+ `/api/tiles` 2026-11-25 = 44, + `/api/geocode/reverse` 2026-11-26 = 45, + `/triage` + `/severity` 2026-12-13 = 47). Chi tiết request/response: `docs/api-contract.md`.
 > "JWT" = mọi role đã đăng nhập.
 
 ```
@@ -396,6 +401,8 @@ GET    /api/sos/mine/history             — Lịch sử SOS của tôi (victim)
 GET    /api/sos/:id                      — Chi tiết SOS + timeline (JWT, kiểm quyền theo role)
 GET    /api/sos/:id/team-route           — Đường bộ + thời gian đến của đội được giao tới nạn nhân (victim, chủ SOS — Mục 15.35)
 PATCH  /api/sos/:id/cancel               — Victim huỷ SOS (victim)
+PATCH  /api/sos/:id/triage               — Nạn nhân trả lời câu hỏi nhanh → tính mức độ 1–4 (victim, chủ SOS — Mục 15.37)
+PATCH  /api/sos/:id/severity             — Điều phối chỉnh mức độ khẩn cấp (commander — Mục 15.37)
 PATCH  /api/sos/:id/assign               — Phân công đội (commander)
 PATCH  /api/sos/:id/status               — Cập nhật tiến độ (rescuer)
 POST   /api/sos/:id/image                — Đính ảnh hiện trường (victim)
@@ -445,6 +452,8 @@ GET    /api/system/activity              — Nhật ký hoạt động (commande
 'sos:updated'          // SosUpdatedPayload — trạng thái SOS đổi (tạo/tự phân công, phân công tay,
                        //   rescuer đổi tiến độ, victim HUỶ — Mục 15.26)
 'team:location-updated'// TeamLocationPayload — GPS đội cứu hộ
+'sos:severity-updated' // SosSeverityUpdatedPayload — mức độ khẩn cấp đổi (nạn nhân trả lời / điều phối chỉnh),
+                       //   cùng phòng với sos:updated; event riêng để không hiện toast "đổi trạng thái" (Mục 15.37)
 'notification:system'  // SystemNotificationPayload — tạo/gỡ cảnh báo chặn đường
 'hazard-report:new'     // HazardReportNewPayload — báo cáo cộng đồng mới/được gộp (CHỈ province:lamdong)
 'hazard-report:reviewed'// HazardReportReviewedPayload — commander vừa duyệt/từ chối (CHỈ province:lamdong)
@@ -1844,8 +1853,42 @@ song song, chạy riêng và chạy lại cả bộ 2 lần đều xanh — nghi
 - [ ] Trình duyệt không tải được script Cloudflare (bị chặn mạng) → không đăng ký được (backend chỉ cho qua khi
   CHÍNH backend không gọi được Cloudflare).
 
+### 15.37 Phân loại mức độ khẩn cấp SOS cấp 1–4 (2026-12-13)
+
+Giảng viên yêu cầu phân tích sâu từng loại SOS theo mức độ (VD cháy, cháy rừng cấp 1–4). Nghiên cứu nguồn chính thống
++ bảng câu hỏi: `docs/phan-loai-muc-do-sos.md` (QĐ 18/2021/QĐ-TTg, NĐ 156/2018 Điều 46 cấp dự báo cháy rừng, START,
+MPDS...). Nhánh `feature/phan-loai-muc-do-sos` (cắt từ `main` `5c29c1b`, đã merge lại `main` sau PR #22 — Mục 15.36). TDD: mọi test mới viết trước, chạy đỏ rồi mới viết code.
+- **Thang 4 cấp:** 4 Nguy kịch · 3 Nghiêm trọng · 2 Trung bình · 1 Thấp. Cấp mặc định theo loại = đúng bảng cũ
+  (`sosMucDo.ts` trước đây) — SOS bỏ qua câu hỏi xếp y như trước, không ca nào bị hạ cấp.
+- **Câu hỏi hỏi SAU khi SOS đã gửi** (`SosPhanLoaiPanel.vue` trên `/map`), bỏ qua được (nhớ theo id SOS qua
+  `utils/khoLuuTru.ts`), không hiện khi SOS còn trong hàng đợi offline. Cháy hỏi "Cháy ở đâu?" trước (nhà/rừng — 2
+  bộ câu khác nhau, cháy rừng mặc định cấp 3); không thêm loại SOS mới. Có số người (≥ 3 → +1), nút gọi 114 (cháy) /
+  115 (y tế, đuối nước), sạt lở "chỉ chặn đường" gợi ý dùng báo cáo chặn đường.
+- **Backend tính cấp** (`backend/src/sos/triage/sos-triage.ts`, TS thuần): cấp cao nhất trong các câu có cấp đã chọn,
+  +1 mỗi câu "làm nặng thêm" và khi ≥ 3 người, tối đa 4. Frontend có bản sao `constants/sosPhanLoai.ts` chỉ để hiện
+  câu hỏi; `sosPhanLoai.spec.ts` import thẳng file backend — **sửa một bên mà quên bên kia là CI đỏ**.
+- **Điều phối chốt cấp** (`MucDoSosPanel.vue` trong modal Dashboard): thấy câu trả lời bằng câu chữ, chỉnh cấp + lý do.
+  Đã chỉnh tay thì nạn nhân trả lời lại cũng KHÔNG đổi cấp (vẫn lưu câu trả lời). Mọi thay đổi ghi `sos_timeline`
+  (`triage` / `severity_changed`) và phát `sos:severity-updated` (event riêng — handler `sos:updated` hiện toast).
+- **Chống bỏ quên ca cấp thấp** (chỉ hiển thị + xếp, không đổi DB): ca `pending` cấp 1 chờ ≥ 60 phút, cấp 2 chờ ≥ 30
+  phút được xếp như cấp trên, modal ghi rõ lý do. Dashboard đồng hồ 30 giây nên thứ tự tự đổi.
+- Rescuer thấy nhãn mức độ + số người trên thẻ nhiệm vụ. Nhãn `.muc-tag` chuyển lên `style.css` dùng chung.
+- **Thứ tự deploy:** chạy `gis/15-add-sos-severity.sql` trên Supabase TRƯỚC khi deploy backend. Cột `severity` cố ý
+  cho NULL để backend cũ vẫn INSERT được; frontend gặp NULL/thiếu thì lấy cấp mặc định theo loại.
+
+**Kiểm chứng:** BE 27 suite / 363 unit (`sos-triage.spec.ts` 55, `sos-severity.service.spec.ts` 13) + e2e
+`sos-severity` + `sos-socket` + `sos-team-route` 20/20 (HTTP thật, RolesGuard thật), lint/build sạch. FE 70 file /
+451 test, eslint + `vue-tsc` + build sạch. **Chưa chạy trên trình duyệt thật / DB thật** (chưa chạy `gis/15`).
+
+**Còn nợ / giới hạn:**
+- [ ] Chạy `gis/15` trên Supabase; thử trọn luồng trên điện thoại (gửi SOS → trả lời → Dashboard đổi cấp tức thì).
+- [ ] Câu trả lời do nạn nhân tự khai, có thể phóng đại — chỉ là cấp ban đầu, điều phối phải gọi xác minh.
+- [ ] Chưa dùng cấp để chọn đội theo chuyên môn (`specialties`) hay gửi push riêng cho ca cấp 4 (tài liệu mục 6.3–6.4).
+- [ ] Ngưỡng nâng cấp 60/30 phút và câu hỏi chưa được giảng viên duyệt (4 câu hỏi ở tài liệu mục 9).
+
 ---
 
+*Phiên bản: 2.27.0 — Cập nhật: 2026-12-13 (Mục 15.37 — mức độ khẩn cấp SOS cấp 1–4: câu hỏi nhanh sau khi gửi, điều phối chỉnh cấp, `PATCH /api/sos/:id/triage|severity`, socket `sos:severity-updated`, migration `gis/15`)*
 *Phiên bản: 2.26.0 — Cập nhật: 2026-12-10 (Mục 15.36 — đăng ký chỉ nhận số di động VN, CAPTCHA Turnstile, cờ `phone_verified` + nhãn "SĐT chưa xác minh" trên thẻ SOS)*
 *Phiên bản: 2.25.0 — Cập nhật: 2026-12-10 (Mục 15.35 — khi cảnh báo chặn mất lối ra: rescuer vẫn có đường bộ (cam, xuyên vùng cảnh báo) thay vì đường chim bay, auto-assign không bỏ SOS `pending`, nạn nhân thấy đường + thời gian đội tới qua `GET /api/sos/:id/team-route`)*
 *Phiên bản: 2.24.0 — Cập nhật: 2026-11-26 (merge PR #15 với main: mục của PR đổi số 15.28–15.30 → 15.32–15.34; tra tên đường chuyển qua backend `GET /api/geocode/reverse`)*

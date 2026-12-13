@@ -444,6 +444,48 @@ lên `true` khi `late_cancel_count` đạt ngưỡng 3 (`users.is_flagged`). L�
 trạng thái kết thúc (`resolved`/`cancelled`/`false_alarm`). Message trả về đổi thành
 `"Đã hủy SOS. Cảnh báo: tài khoản đã huỷ trễ nhiều lần và bị đánh dấu."` khi `accountFlagged`.
 
+### PATCH /api/sos/:id/triage
+Role: `victim`, phải là chủ SOS (`403` nếu không). 10 lần/giờ. Câu hỏi nhanh để xếp **mức độ khẩn cấp**
+(CLAUDE.md Mục 15.37, bảng câu hỏi + cách tính: `docs/phan-loai-muc-do-sos.md`). Gửi SAU `POST /api/sos` — không bao
+giờ làm chậm việc gửi SOS.
+
+**Body**
+```json
+{
+  "fireLocation": "forest",   // CHỈ cho SOS loại fire: building | forest. Loại khác gửi → 400
+  "items": ["mac_ket"],        // mã câu đã chọn (≤ 20, mỗi mã ≤ 40 ký tự); mảng rỗng = không câu nào đúng.
+                                // Mã lạ / không thuộc nhóm câu hỏi của loại SOS đó → 400
+  "peopleCount": 2             // optional, số nguyên 1..500; ≥ 3 người thì cấp +1
+}
+```
+Danh mục mã câu hỏi: `backend/src/sos/triage/sos-triage.ts` (frontend có bản sao `constants/sosPhanLoai.ts`, test
+khoá hai bên trùng khít). Cấp = cấp cao nhất trong các câu có cấp đã chọn (không chọn câu nào → cấp mặc định theo
+loại), cộng 1 cho mỗi câu “làm nặng thêm” và khi ≥ 3 người, tối đa 4.
+
+**200 OK**
+```json
+{ "success": true, "message": "Đã ghi nhận thông tin tình huống",
+  "data": { "sosId": "uuid", "severity": 4, "severitySource": "triage", "peopleCount": 2 } }
+```
+Gửi lại được (ghi đè câu trả lời cũ). Nếu điều phối đã chỉnh cấp (`severitySource = commander`) thì câu trả lời
+vẫn được lưu nhưng **cấp giữ nguyên**. SOS đã kết thúc → `400`. Ghi `sos_timeline` action `triage`, phát socket
+`sos:severity-updated`.
+
+### PATCH /api/sos/:id/severity
+Role: `commander`. Điều phối chốt mức độ sau khi gọi xác minh.
+
+**Body**
+```json
+{ "severity": 2, "note": "Đã gọi, đám cháy nhỏ" }   // severity: số nguyên 1|2|3|4; note optional ≤ 200 ký tự
+```
+**200 OK** — `data` cùng dạng `/triage`, `severitySource: "commander"`. SOS đã kết thúc → `400`. Ghi `sos_timeline`
+action `severity_changed` (`note`: “Điều phối chỉnh mức độ: cấp X → cấp Y. Lý do: …”), phát `sos:severity-updated`.
+
+**Các field mức độ trong response SOS** (`GET /api/sos`, `/:id`, `/mine/active`, `POST /api/sos`): `severity` (1–4; SOS
+tạo trước `gis/15` và backend cũ có thể `null`/thiếu → frontend lấy cấp mặc định theo loại), `severity_source`
+(`default` | `triage` | `commander`), `people_count`; chi tiết (`/:id`, `/mine/active`) thêm `triage_answers`
+(`{ fireLocation?, items, peopleCount?, answeredAt }` hoặc `null`). `sos:new` mang `severity`.
+
 ### PATCH /api/sos/:id/assign
 Role: `commander`.
 
@@ -814,6 +856,10 @@ không có error event nào bắn ra — phía frontend chỉ thấy `disconnect
 Room được tự động join theo JWT payload, **frontend không tự `emit('join', ...)`**:
 - `ward:{wardCode}` — nếu user có `wardCode`
 - `province:lamdong` — nếu `role === 'commander'`
+
+`sos:severity-updated` (CLAUDE.md Mục 15.37) — `{ sosId, severity, severitySource, peopleCount, wardCode, assignedTeamId?,
+updatedAt }`, gửi cùng các phòng với `sos:updated`. Là event RIÊNG (không gộp vào `sos:updated`) vì các handler
+`sos:updated` hiện toast “đổi trạng thái”.
 
 Danh sách event + payload: dùng đúng `SOCKET_EVENTS` từ `shared/socket-events.types.ts`,
 không tự định nghĩa lại tên event hay field (xem checklist tích hợp Phase 1/4 tại

@@ -4,6 +4,7 @@
 import type {
   SosNewPayload,
   SosUpdatedPayload,
+  SosSeverityUpdatedPayload,
   TeamLocationPayload,
   SystemNotificationPayload,
   HazardReportNewPayload,
@@ -14,6 +15,7 @@ import type {
 export interface ServerToClientEvents {
   'sos:new': (data: SosNewPayload) => void
   'sos:updated': (data: SosUpdatedPayload) => void
+  'sos:severity-updated': (data: SosSeverityUpdatedPayload) => void
   'team:location-updated': (data: TeamLocationPayload) => void
   'notification:system': (data: SystemNotificationPayload) => void
   'hazard-report:new': (data: HazardReportNewPayload) => void

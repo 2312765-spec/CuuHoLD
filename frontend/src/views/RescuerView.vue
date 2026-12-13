@@ -22,12 +22,13 @@ import { layTuyenDuongThat } from '@/services/routingService'
 import { layCanhBaoDangHoatDong } from '@/services/hazardsService'
 import { khoangCachMet, etaPhut } from '@/utils/geo'
 import { HAZARD_TYPE_LABEL } from '@/constants/hazardLabels'
+import { MUC_DO_THEO_CAP, NHAN_MUC_DO, capSos } from '@/constants/sosMucDo'
 import RescueMap from '@/components/map/RescueMap.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
 import { diemTuViTriTrinhDuyet, type DiemGps } from '@/utils/locViTri'
 import AnhHienTruong from '@/components/sos/AnhHienTruong.vue'
 import type { SosRequest, SosType, SosStatus, RescueTeam, RouteResult, Hazard } from '@/types'
-import type { SosUpdatedPayload } from '@/shared/socket-events.types'
+import type { SosSeverityUpdatedPayload, SosUpdatedPayload } from '@/shared/socket-events.types'
 
 const authStore = useAuthStore()
 const toastStore = useToastStore()
@@ -147,6 +148,14 @@ async function capNhat(sos: SosRequest): Promise<void> {
 
 // ---------- Socket.IO — cập nhật thời gian thực ----------
 const { isConnected, connect } = useSocket({
+  // Mức độ đổi (nạn nhân trả lời câu hỏi / điều phối chỉnh) — cập nhật nhãn trên thẻ nhiệm vụ (Mục 15.37).
+  onSosSeverityUpdated: (data: SosSeverityUpdatedPayload) => {
+    const sos = sosList.value.find((s) => s.id === data.sosId)
+    if (!sos) return
+    sos.severity = data.severity
+    sos.severity_source = data.severitySource
+    sos.people_count = data.peopleCount
+  },
   onSosUpdated: async (data: SosUpdatedPayload) => {
     if (!myTeamId.value) return
 
@@ -500,6 +509,9 @@ onUnmounted(() => {
           >
             <div class="sos-card-top">
               <span class="sos-badge">{{ SOS_TYPE_LABEL[sos.type] }}</span>
+              <span class="muc-tag" :class="`muc-tag--${MUC_DO_THEO_CAP[capSos(sos)]}`">
+                {{ NHAN_MUC_DO[MUC_DO_THEO_CAP[capSos(sos)]] }}<template v-if="sos.people_count"> · {{ sos.people_count }} người</template>
+              </span>
               <span class="sos-status-badge">{{ SOS_STATUS_LABEL[sos.status] }}</span>
             </div>
 
@@ -694,6 +706,10 @@ onUnmounted(() => {
   display: flex;
   justify-content: space-between;
   margin-bottom: 8px;
+}
+/* Nhãn mức độ (style.css .muc-tag) nằm ngay sau loại sự cố. */
+.sos-card-top .muc-tag {
+  margin: 0 auto 0 8px;
 }
 .sos-badge {
   font-size: 13px;

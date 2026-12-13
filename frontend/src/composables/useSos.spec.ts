@@ -15,7 +15,8 @@ vi.mock('@/services/sosService', () => ({
   huySos: vi.fn(),
   xemChiTietSos: vi.fn(),
   xemSosDangHoatDongCuaToi: vi.fn(),
-  layTuyenDoiToiNanNhan: vi.fn()
+  layTuyenDoiToiNanNhan: vi.fn(),
+  guiPhanLoaiSos: vi.fn()
 }))
 
 // useSos() gọi onUnmounted() để dọn interval polling — cần một component instance THẬT
@@ -398,5 +399,73 @@ describe('useSos', () => {
 
     expect(sosService.layTuyenDoiToiNanNhan).toHaveBeenCalledWith('sos-1')
     expect(sos.activeSos.value?.tuyenDoi).toEqual(TUYEN)
+  })
+
+  // Câu hỏi phân loại mức độ (CLAUDE.md Mục 15.37) — hỏi SAU khi gửi, mỗi SOS chỉ hỏi 1 lần.
+  describe('câu hỏi phân loại', () => {
+    beforeEach(() => localStorage.clear())
+
+    it('SOS vừa gửi: cần hỏi; gửi câu trả lời xong thì thôi hỏi', async () => {
+      vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+      vi.mocked(sosService.guiPhanLoaiSos).mockResolvedValue({
+        sosId: 'sos-1', severity: 4, severitySource: 'triage', peopleCount: 2
+      })
+      const sos = setupUseSos()
+      await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+      expect(sos.canHoiPhanLoai.value).toBe(true)
+
+      await sos.guiPhanLoai({ items: ['duoi_nuoc'], peopleCount: 2 })
+
+      expect(sosService.guiPhanLoaiSos).toHaveBeenCalledWith('sos-1', { items: ['duoi_nuoc'], peopleCount: 2 })
+      expect(sos.canHoiPhanLoai.value).toBe(false)
+    })
+
+    it('gửi câu trả lời lỗi thì vẫn hỏi lại được, không mất SOS', async () => {
+      vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+      vi.mocked(sosService.guiPhanLoaiSos).mockRejectedValue(new Error('mất mạng'))
+      const sos = setupUseSos()
+      await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+
+      await sos.guiPhanLoai({ items: [] })
+
+      expect(sos.canHoiPhanLoai.value).toBe(true)
+      expect(sos.activeSos.value?.id).toBe('sos-1')
+    })
+
+    it('bỏ qua được ghi nhớ — F5 không hỏi lại', async () => {
+      vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+      const sos = setupUseSos()
+      await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+      sos.boQuaPhanLoai()
+      expect(sos.canHoiPhanLoai.value).toBe(false)
+      wrapper?.unmount()
+
+      vi.mocked(sosService.xemSosDangHoatDongCuaToi).mockResolvedValue({ ...CHI_TIET_MAU, id: 'sos-1', triage_answers: null })
+      const sauF5 = setupUseSos()
+      await sauF5.khoiPhucSosDangHoatDong()
+      expect(sauF5.canHoiPhanLoai.value).toBe(false)
+    })
+
+    it('khôi phục sau F5: đã trả lời trên server thì không hỏi, chưa thì hỏi', async () => {
+      vi.mocked(sosService.xemSosDangHoatDongCuaToi).mockResolvedValue({
+        ...CHI_TIET_MAU,
+        triage_answers: { items: [], answeredAt: '2026-01-01T00:01:00.000Z' }
+      })
+      const daTraLoi = setupUseSos()
+      await daTraLoi.khoiPhucSosDangHoatDong()
+      expect(daTraLoi.canHoiPhanLoai.value).toBe(false)
+      wrapper?.unmount()
+
+      vi.mocked(sosService.xemSosDangHoatDongCuaToi).mockResolvedValue({ ...CHI_TIET_MAU, triage_answers: null })
+      const chuaTraLoi = setupUseSos()
+      await chuaTraLoi.khoiPhucSosDangHoatDong()
+      expect(chuaTraLoi.canHoiPhanLoai.value).toBe(true)
+    })
+
+    it('SOS còn nằm trong hàng đợi offline: chưa hỏi (chưa có id trên server)', () => {
+      const sos = setupUseSos()
+      sos.datSosChoGui({ localId: 'l1', lat: 11.9, lng: 108.4, type: 'flood', locationEstimated: false })
+      expect(sos.canHoiPhanLoai.value).toBe(false)
+    })
   })
 })

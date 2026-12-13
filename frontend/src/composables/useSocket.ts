@@ -8,6 +8,7 @@ import type { ServerToClientEvents, ClientToServerEvents } from '@/types/socket'
 import type {
   SosNewPayload,
   SosUpdatedPayload,
+  SosSeverityUpdatedPayload,
   TeamLocationPayload,
   SystemNotificationPayload,
   HazardReportNewPayload,
@@ -20,6 +21,8 @@ type AppSocket = Socket<ServerToClientEvents, ClientToServerEvents>
 interface SocketHandlers {
   onSosNew?: (data: SosNewPayload) => void
   onSosUpdated?: (data: SosUpdatedPayload) => void
+  // Mức độ SOS đổi: nạn nhân trả lời câu hỏi phân loại hoặc điều phối chỉnh tay (CLAUDE.md Mục 15.37).
+  onSosSeverityUpdated?: (data: SosSeverityUpdatedPayload) => void
   onTeamLocation?: (data: TeamLocationPayload) => void
   onSystemNotification?: (data: SystemNotificationPayload) => void
   // Chỉ commander nhận (server bắn vào phòng province:lamdong).
@@ -68,6 +71,7 @@ export function useSocket(handlers: SocketHandlers = {}) {
 
     socket.on('sos:new', (data) => handlers.onSosNew?.(data))
     socket.on('sos:updated', (data) => handlers.onSosUpdated?.(data))
+    socket.on('sos:severity-updated', (data) => handlers.onSosSeverityUpdated?.(data))
     socket.on('team:location-updated', (data) => handlers.onTeamLocation?.(data))
     socket.on('notification:system', (data) => handlers.onSystemNotification?.(data))
     socket.on('hazard-report:new', (data) => handlers.onHazardReportNew?.(data))
