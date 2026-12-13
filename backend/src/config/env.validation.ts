@@ -40,6 +40,17 @@ export const envValidationSchema = Joi.object({
   // trả 503 khi thiếu, không được chặn boot của cả server vì Quang có thể chưa đăng ký key.
   ORS_API_KEY: Joi.string().allow('').optional(),
 
+  // Bộ phát hiện ảnh do AI tạo (hazard-reports/verification/ai-detection.ts) — không bắt buộc. Để
+  // trống thì báo cáo chỉ được quét metadata, điểm AI hiện "chưa kiểm tra". URL là dịch vụ nhận
+  // POST nguyên byte ảnh và trả { "ai_probability": 0..1 }. THRESHOLD: điểm ≥ ngưỡng thì gắn cờ
+  // "nghi ảnh AI" cho quản trị viên (mặc định 0.7).
+  AI_IMAGE_DETECTOR_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .allow('')
+    .optional(),
+  AI_IMAGE_DETECTOR_KEY: Joi.string().allow('').optional(),
+  AI_IMAGE_DETECTOR_THRESHOLD: Joi.number().min(0).max(1).allow('').optional(),
+
   // Proxy tile (TilesService) — User-Agent gửi lên openstreetmap.fr. Không bắt buộc.
   TILE_PROXY_USER_AGENT: Joi.string().allow('').optional(),
   GEOCODE_USER_AGENT: Joi.string().allow('').optional(),

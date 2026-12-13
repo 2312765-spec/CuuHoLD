@@ -60,3 +60,49 @@ describe('envValidationSchema — TRUST_PROXY_HOPS', () => {
     },
   );
 });
+
+describe('envValidationSchema — bộ phát hiện ảnh AI', () => {
+  it('không cấu hình gì vẫn hợp lệ (chỉ quét metadata)', () => {
+    expect(envValidationSchema.validate(CO_BAN).error).toBeUndefined();
+  });
+
+  it('chấp nhận URL http(s), khoá và ngưỡng hợp lệ; cho phép để trống', () => {
+    const { error } = envValidationSchema.validate({
+      ...CO_BAN,
+      AI_IMAGE_DETECTOR_URL: 'https://detector.example/score',
+      AI_IMAGE_DETECTOR_KEY: 'khoa',
+      AI_IMAGE_DETECTOR_THRESHOLD: '0.8',
+    });
+    expect(error).toBeUndefined();
+    expect(
+      envValidationSchema.validate({
+        ...CO_BAN,
+        AI_IMAGE_DETECTOR_URL: '',
+        AI_IMAGE_DETECTOR_KEY: '',
+        AI_IMAGE_DETECTOR_THRESHOLD: '',
+      }).error,
+    ).toBeUndefined();
+  });
+
+  it.each(['không-phải-url', 'ftp://detector.example/score'])(
+    'từ chối AI_IMAGE_DETECTOR_URL=%p ngay lúc khởi động',
+    (v) => {
+      const { error } = envValidationSchema.validate({
+        ...CO_BAN,
+        AI_IMAGE_DETECTOR_URL: v,
+      });
+      expect(error).toBeDefined();
+    },
+  );
+
+  it.each(['1.5', '-0.1', 'cao'])(
+    'từ chối ngưỡng AI_IMAGE_DETECTOR_THRESHOLD=%p (phải là số trong 0..1)',
+    (v) => {
+      const { error } = envValidationSchema.validate({
+        ...CO_BAN,
+        AI_IMAGE_DETECTOR_THRESHOLD: v,
+      });
+      expect(error).toBeDefined();
+    },
+  );
+});
