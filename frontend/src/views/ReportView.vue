@@ -3,21 +3,26 @@
 // viên dùng điện thoại tại hiện trường:
 //  - Tự lấy GPS bằng Geolocation API (không cho tự gõ toạ độ) và lấy LẠI ngay lúc chụp ảnh, để
 //    toạ độ gắn với thời điểm chụp chứ không phải lúc mở trang.
-//  - Ảnh hiện trường BẮT BUỘC và chỉ chụp trực tiếp bằng camera (components/report/CameraCapture) —
-//    không cho chọn ảnh có sẵn, để tăng độ xác thực.
+//  - Chỉ dùng trên ĐIỆN THOẠI/máy tính bảng (utils/thietBi) — máy tính để bàn không có camera/la bàn/GPS
+//    tại hiện trường. Đây chỉ là rào chắn giao diện; server không thể kiểm chứng thiết bị.
+//  - BẮT BUỘC ≥ 4 ảnh chụp trực tiếp bằng camera, từ 4 góc khác nhau quanh hiện trường
+//    (components/report/ChupNhieuGoc) — không cho chọn ảnh có sẵn. Mỗi ảnh kèm hướng la bàn, GPS và
+//    giờ chụp để quản trị viên xác minh nhanh hơn.
 //  - Báo cáo vào trạng thái "Chờ duyệt" và báo ngay cho quản trị viên; quản trị viên xác minh xong
 //    mới hiện lên bản đồ chung. Báo cáo trùng điểm được gộp, người báo được cho biết.
 
 import { ref, shallowRef, computed, onMounted } from 'vue'
 import '@/assets/map-style.css'
-import CameraCapture from '@/components/report/CameraCapture.vue'
+import ChupNhieuGoc from '@/components/report/ChupNhieuGoc.vue'
 import { HAZARD_TYPES, HAZARD_TYPE_LABEL, REPORT_STATUS_LABEL } from '@/constants/hazardLabels'
 import { useAuthStore } from '@/stores/auth.store'
 import { useToastStore } from '@/stores/toast'
 import { layViTriChiTiet } from '@/utils/geolocation'
 import type { KetQuaViTriChiTiet } from '@/utils/geolocation'
+import { docThongTinThietBi, laThietBiDiDong } from '@/utils/thietBi'
+import { SO_ANH_TOI_DA, SO_ANH_TOI_THIEU } from '@/constants/baoCao'
 import { guiBaoCaoCongDong, layBaoCaoCuaToi } from '@/services/hazardReportsService'
-import type { HazardReport, HazardType } from '@/types'
+import type { AnhGocChup, HazardReport, HazardType } from '@/types'
 
 const authStore = useAuthStore()
 const toastStore = useToastStore()
@@ -28,6 +33,9 @@ const trangQuayLai = computed(() => {
   if (authStore.role === 'rescuer') return '/rescuer'
   return '/map'
 })
+
+// Máy tính để bàn bị chặn ngay từ đầu: không có hiện trường để chụp.
+const laDiDong = laThietBiDiDong(docThongTinThietBi())
 
 // ---------- Vị trí: tự động, KHÔNG cho nhập tay ----------
 const viTri = ref<KetQuaViTriChiTiet | null>(null)
@@ -42,8 +50,8 @@ async function layViTri(): Promise<void> {
   }
 }
 
-// Lấy lại vị trí ngay khi vừa chụp ảnh. Lần này nếu GPS thất bại thì GIỮ lần lấy trước (còn mới,
-// người dùng đang đứng tại hiện trường) — không ghi đè bằng toạ độ giả tâm tỉnh mà hàm trả về.
+// Lấy lại vị trí ngay khi vừa chụp ảnh đầu tiên. Lần này nếu GPS thất bại thì GIỮ lần lấy trước (còn
+// mới, người dùng đang đứng tại hiện trường) — không ghi đè bằng toạ độ giả tâm tỉnh mà hàm trả về.
 async function lamMoiViTriKhiChup(): Promise<void> {
   dangLayViTri.value = true
   try {
@@ -62,24 +70,39 @@ const viTriKem = computed(() => coViTriThat.value && (viTri.value?.uocLuong ?? f
 // ---------- Form ----------
 const loai = ref<HazardType>('landslide')
 const moTa = ref('')
-// shallowRef (KHÔNG phải ref): ref() bọc Blob thành Proxy reactive; FormData.append không nhận ra Proxy là
-// Blob nên biến nó thành chuỗi "[object Blob]" → server báo "property image should not exist".
-const anh = shallowRef<Blob | null>(null)
-const camera = ref<InstanceType<typeof CameraCapture> | null>(null)
+// shallowRef (KHÔNG phải ref): giữ nguyên Blob, tránh bị bọc Proxy reactive — FormData.append không
+// nhận ra Proxy là Blob.
+const anhGoc = shallowRef<AnhGocChup[]>([])
+const camera = ref<InstanceType<typeof ChupNhieuGoc> | null>(null)
 const dangGui = ref(false)
 
-async function khiCoAnh(blob: Blob | null): Promise<void> {
-  anh.value = blob
-  if (blob) await lamMoiViTriKhiChup()
+async function khiCoAnh(anh: AnhGocChup[]): Promise<void> {
+  const truoc = anhGoc.value.length
+  anhGoc.value = anh
+  if (truoc > 0 || anh.length === 0) return
+  // Ảnh đầu tiên: lấy vị trí báo cáo từ chính điểm chụp (nếu có GPS) để toạ độ gắn đúng chỗ đứng chụp.
+  const dau = anh[0]
+  if (dau.lat !== null && dau.lng !== null && dau.accuracyM !== null) {
+    viTri.value = {
+      lat: dau.lat,
+      lng: dau.lng,
+      uocLuong: dau.accuracyM > 100,
+      doChinhXacM: dau.accuracyM
+    }
+  } else {
+    await lamMoiViTriKhiChup()
+  }
 }
 
-// Phải có vị trí thật VÀ ảnh chụp thì mới gửi được.
+const thieuAnh = computed(() => Math.max(0, SO_ANH_TOI_THIEU - anhGoc.value.length))
+
+// Phải có vị trí thật VÀ đủ ảnh chụp thì mới gửi được.
 const coTheGui = computed(
-  () => coViTriThat.value && anh.value !== null && !dangGui.value && !dangLayViTri.value
+  () => coViTriThat.value && thieuAnh.value === 0 && !dangGui.value && !dangLayViTri.value
 )
 
 async function gui(): Promise<void> {
-  if (!viTri.value || !coViTriThat.value || !anh.value) return
+  if (!viTri.value || !coViTriThat.value || thieuAnh.value > 0) return
   dangGui.value = true
   try {
     const kq = await guiBaoCaoCongDong({
@@ -89,7 +112,7 @@ async function gui(): Promise<void> {
       lng: viTri.value.lng,
       accuracyMeters: viTri.value.doChinhXacM,
       locationEstimated: viTri.value.uocLuong,
-      image: anh.value
+      photos: anhGoc.value
     })
     toastStore.showToast(
       kq.merged
@@ -102,7 +125,7 @@ async function gui(): Promise<void> {
       )
     }
     moTa.value = ''
-    anh.value = null
+    anhGoc.value = []
     camera.value?.reset()
     await taiBaoCaoCuaToi()
   } catch {
@@ -132,7 +155,7 @@ function formatTime(iso: string): string {
 }
 
 onMounted(() => {
-  void layViTri()
+  if (laDiDong) void layViTri()
   void taiBaoCaoCuaToi()
 })
 </script>
@@ -146,9 +169,20 @@ onMounted(() => {
 
     <main class="report-body">
       <p class="report-intro">
-        Bạn thấy đường bị sạt lở, cây đổ hay ngập? Chụp ảnh tại chỗ và gửi ngay — quản trị viên sẽ
-        được báo tức thì, xác minh rồi mới hiện lên bản đồ chung.
+        Bạn thấy đường bị sạt lở, cây đổ hay ngập? Chụp ảnh tại chỗ từ nhiều góc và gửi ngay —
+        quản trị viên sẽ được báo tức thì, xác minh rồi mới hiện lên bản đồ chung.
       </p>
+
+      <section v-if="!laDiDong" class="report-card report-card--block">
+        <h2>Hãy dùng điện thoại tại hiện trường</h2>
+        <p class="note note--bad">
+          Báo cáo sạt lở chỉ gửi được từ <b>điện thoại hoặc máy tính bảng</b>, vì cần camera, la bàn và
+          GPS tại chỗ để chụp ảnh từ nhiều góc. Hãy mở trang này bằng điện thoại khi bạn đang ở hiện
+          trường.
+        </p>
+      </section>
+
+      <template v-else>
 
       <!-- 1. Vị trí -->
       <section class="report-card">
@@ -201,21 +235,24 @@ onMounted(() => {
 
       <!-- 3. Ảnh chụp trực tiếp (bắt buộc) -->
       <section class="report-card">
-        <h2>3. Ảnh hiện trường (chụp trực tiếp)</h2>
+        <h2>3. Ảnh hiện trường (chụp {{ SO_ANH_TOI_THIEU }}–{{ SO_ANH_TOI_DA }} góc)</h2>
         <p class="note">
-          Để báo cáo đáng tin cậy, ảnh phải được <b>chụp trực tiếp bằng camera</b> tại hiện trường —
-          không chọn ảnh có sẵn trong máy. Bạn cần cho phép trình duyệt dùng camera. Vị trí sẽ được
-          cập nhật lại ngay khi bạn chụp.
+          Để quản trị viên xác minh nhanh, hãy chụp <b>ít nhất {{ SO_ANH_TOI_THIEU }} ảnh từ
+          {{ SO_ANH_TOI_THIEU }} góc khác nhau</b> quanh hiện trường — đứng ở nơi an toàn và xoay
+          người một vòng (như quay 360°), hoặc đi quanh chỗ sạt lở. Ảnh phải
+          <b>chụp trực tiếp bằng camera</b>, không chọn ảnh có sẵn. Cần cho phép camera, la bàn và vị
+          trí; ứng dụng ghi lại hướng, vị trí và giờ của từng ảnh.
         </p>
-        <CameraCapture ref="camera" @update:photo="khiCoAnh" />
+        <ChupNhieuGoc ref="camera" @update:photos="khiCoAnh" />
       </section>
 
       <button class="btn btn-primary report-submit" :disabled="!coTheGui" @click="gui">
         {{ dangGui ? 'Đang gửi...' : 'Gửi báo cáo' }}
       </button>
-      <p v-if="!coTheGui && !dangGui && coViTriThat && !anh" class="note submit-hint">
-        Chụp ảnh hiện trường để gửi báo cáo.
+      <p v-if="!coTheGui && !dangGui && coViTriThat && thieuAnh > 0" class="note submit-hint">
+        Cần chụp thêm {{ thieuAnh }} ảnh (đủ {{ SO_ANH_TOI_THIEU }} góc khác nhau) để gửi báo cáo.
       </p>
+      </template>
 
       <!-- Báo cáo của tôi -->
       <section v-if="baoCaoCuaToi.length > 0" class="report-card mine">
@@ -227,7 +264,9 @@ onMounted(() => {
               <span class="badge" :class="`badge--${r.status}`">{{ REPORT_STATUS_LABEL[r.status] }}</span>
             </div>
             <p v-if="r.description" class="mine-desc">{{ r.description }}</p>
-            <p class="mine-meta">{{ formatTime(r.created_at) }}<template v-if="r.has_image"> · có ảnh</template></p>
+            <p class="mine-meta">
+              {{ formatTime(r.created_at) }}<template v-if="r.photo_count > 0"> · {{ r.photo_count }} ảnh</template>
+            </p>
             <p v-if="r.duplicate_of" class="mine-meta">
               Đã gộp với báo cáo của người khác ở cùng điểm — kết quả duyệt áp dụng chung.
             </p>

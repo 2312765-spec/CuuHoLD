@@ -235,6 +235,7 @@ rescue-gis-lamdong/
 │   ├── 08-fix-stuck-team-data.sql      09-add-dam-rong-2.sql  09-create-road-hazards.sql
 │   ├── 10-hazard-reports-and-severity.sql   11-hazard-reports-dedupe.sql
 │   └── 12-create-sos-images.sql        13-create-push-subscriptions.sql
+│       14-hazard-report-photos.sql   (nhiều ảnh/báo cáo + cờ xác minh — Mục 15.36)
 │      (KHÔNG có gis/queries.sql — SQL PostGIS viết thẳng trong các *.service.ts, có tham số)
 │
 ├── backend/src/                       ← NestJS, mỗi thư mục 1 module
@@ -255,7 +256,7 @@ rescue-gis-lamdong/
     ├── components/  AuthModal (đăng nhập/đăng ký dạng modal — KHÔNG có AuthView)
     │                map/ (RescueMap, MapTopBar, MapLegend, ViTriCuaToi…)
     │                sos/ (SosButton, SosConfirmDialog, SosTrackerPanel, AnhHienTruong…)
-    │                report/ (CameraCapture, ReportModerationPanel)
+    │                report/ (ChupNhieuGoc, ReportModerationPanel)
     ├── composables/ useLeafletMap · useSocket · useSos · useTheme · useThongBaoDay …
     ├── services/    http.ts (axios + interceptor) · *Service.ts mỗi nhóm API
     ├── stores/      auth.store · mapData · notifications · offlineQueue · toast · vetGps.store
@@ -360,6 +361,9 @@ reviewed_by, reviewed_at, review_note, hazard_id → road_hazards, duplicate_of,
 
 -- sos_images (gis/12): ảnh hiện trường SOS, 1 ảnh/SOS, ≤ 2MB, jpeg/png/webp
 sos_id PK → sos_requests ON DELETE CASCADE, mime_type, data BYTEA, size_bytes, created_at
+
+-- hazard_report_images (gis/14): 4–8 ảnh/báo cáo (position, data BYTEA ≤2MB, sha256, hướng la bàn, GPS, ai_signals/ai_score);
+--   hazard_reports thêm verification_level ('ok'|'warn'|'risk', NULL = báo cáo cũ) + verification_flags TEXT[]
 
 -- push_subscriptions (gis/13): thiết bị đã bật thông báo đẩy
 id, user_id → users ON DELETE CASCADE, endpoint TEXT UNIQUE, p256dh, auth, created_at, updated_at
@@ -1807,8 +1811,77 @@ SELECT) + gọi lại ORS thật, không đoán. Nhánh `fix/duong-di-khi-bi-can
   - [ ] Cảnh báo bán kính lớn đặt sát vị trí đội/nạn nhân làm ORS "không có đường tránh" — có thể nới
     `avoid_polygons` cho vùng chứa điểm đầu/cuối (chưa làm, cần quyết định nghiệp vụ).
 
+### 15.36 Báo cáo cộng đồng: chỉ chụp trên điện thoại, ≥ 4 ảnh nhiều góc, đối chiếu xác minh + cảnh báo ảnh do AI tạo (2026-12-13)
+
+Yêu cầu của người dùng: ảnh báo cáo chặn đường do 1 tấm chụp thì quá chủ quan → chỉ cho chụp trên điện thoại, **≥ 4
+ảnh ở 4 góc khác nhau** (hoặc quay 360°) để commander xác minh nhanh hơn; thêm bộ kiểm tra "ảnh có do AI tạo không" để
+**cảnh báo** commander. Nhánh `claude/festive-keller-m66jv4`.
+
+**Đã làm**
+- **Migration `gis/14-hazard-report-photos.sql` — ⚠️ cần tự chạy trên Supabase, SAU `11`** (agent không chạy migration):
+  bảng `hazard_report_images` (1 hàng/ảnh: `position` 1..8, `data` BYTEA ≤ 2MB, `sha256`, giờ chụp, hướng la bàn,
+  toạ độ + sai số, `ai_signals`, `ai_score`, `ai_provider`; xoá theo báo cáo — `ON DELETE CASCADE`; RLS bật không
+  policy) + 2 cột `hazard_reports.verification_level` (`ok|warn|risk`, `NULL` = báo cáo cũ) và `verification_flags`.
+  Báo cáo mới KHÔNG còn ghi `hazard_reports.image_data`; báo cáo cũ vẫn xem được (`photos/1` lùi về cột cũ).
+  **Chưa chạy migration thì `POST /api/hazard-reports` lỗi 500** (bảng chưa có) — chạy trước khi triển khai bản này.
+- **Backend** (`backend/src/hazard-reports/`): `POST` nhận `images` (4–8 file) + `photosMeta` (JSON); không nhận `image` cũ.
+  `verification/capture-set.ts` — hàm thuần `evaluateCaptureSet` ra cờ + mức (`ok|warn|risk`): cần ≥ 4 góc khác nhau
+  (hướng lệch ≥ 30° **hoặc** di chuyển ≥ 10 m), ảnh cách điểm báo > 300 m, giờ chụp lệch giờ server > 30 phút / các ảnh
+  cách nhau > 10 phút, ảnh trùng byte trong báo cáo (`duplicate_photo`), ảnh từng gửi ở báo cáo khác (`reused_photo`,
+  so `sha256`), User-Agent không phải di động (`desktop_device`). `verification/ai-detection.ts` — lớp 1 quét metadata
+  (IPTC `trainedAlgorithmicMedia`, tên công cụ AI, tham số Stable Diffusion/ComfyUI trong JPEG/PNG/WebP); lớp 2 cổng
+  `AiImageDetector` (`NullAiImageDetector` khi chưa cấu hình, `HttpAiImageDetector` gọi dịch vụ ngoài), chấm **nền**
+  sau khi đã trả 201 (lỗi/chậm không làm mất báo cáo; điểm ≥ ngưỡng thì thêm cờ `ai_suspected` + nâng mức lên `risk`).
+  Biến môi trường tuỳ chọn: `AI_IMAGE_DETECTOR_URL`, `AI_IMAGE_DETECTOR_KEY` (bí mật — chỉ đặt trên Render, KHÔNG
+  commit), `AI_IMAGE_DETECTOR_THRESHOLD` (0..1, mặc định 0.7). Route mới `GET /api/hazard-reports/:id/photos/:position`.
+  Chi tiết API: `docs/api-contract.md` Mục 3.
+- **Frontend**: `components/report/ChupNhieuGoc.vue` (thay `CameraCapture.vue`) — camera mở liên tục, HUD hướng la bàn +
+  `N/4`, gợi ý "xoay sang hướng Đông", **khoá nút chụp khi trùng góc và trùng chỗ với một ảnh đã chụp**, tối đa 8 ảnh,
+  xoá/chụp lại từng ảnh; `useLaBan` (`DeviceOrientation`, xin quyền iOS trong cử chỉ bấm), `useGpsLienTuc`, `utils/huongLaBan.ts`,
+  `utils/thietBi.ts`. `/report` trên máy tính chỉ hiện thẻ "hãy dùng điện thoại tại hiện trường". `ReportModerationPanel.vue`:
+  mỗi người báo có huy hiệu xác minh + danh sách cờ + lưới ảnh kèm hướng/giờ; **ảnh nghi AI viền đỏ + cảnh báo đỏ**, ảnh
+  chưa chấm ghi rõ "chưa kiểm tra AI — KHÔNG có nghĩa là ảnh thật". `SO_ANH_TOI_THIEU/TOI_DA` (frontend) có test khoá trùng
+  `MIN_PHOTOS/MAX_PHOTOS` của backend.
+
+**Giới hạn — nói thẳng, đừng để hội đồng/người dùng hiểu sai**
+- **"Chỉ trên điện thoại" KHÔNG ép được ở server** (User-Agent giả được). Chỉ là cổng giao diện + cờ tham khảo `desktop_device`.
+  Máy tính bảng iPad ở chế độ "xem như máy tính" khai UA máy tính nên bị gắn cờ `warn` ở backend (frontend cho qua nhờ
+  kiểm cảm ứng).
+- **Mọi siêu dữ liệu ảnh (hướng, giờ, GPS) do trình duyệt khai** → ai gọi thẳng API đều giả được. Kết quả xác minh chỉ là
+  **cờ tham khảo cho commander**, KHÔNG BAO GIỜ tự duyệt hay tự từ chối. Chụp 4 góc giúp commander đối chiếu nhanh hơn chứ không
+  chứng minh được cảnh có thật.
+- **Chưa có mô hình học máy nào được huấn luyện hay đóng gói kèm.** Môi trường làm việc không có GPU/bộ dữ liệu ảnh thật–giả,
+  và `huggingface.co` nằm ngoài danh sách host cho phép; tự nghĩ ra "mô hình" cho số liệu trông như thật còn tệ hơn không có. Cái
+  có thật: quét metadata + cổng cắm dịch vụ chấm điểm ngoài. **Chưa cấu hình `AI_IMAGE_DETECTOR_URL` thì điểm AI luôn `null`
+  ("chưa kiểm tra")**, ngoài lớp quét metadata.
+- Ứng dụng nén lại ảnh qua canvas nên **EXIF/C2PA của ảnh gốc bị bỏ** — lớp quét metadata chủ yếu có tác dụng với file gửi thẳng vào API;
+  ảnh AI đã được nén lại qua trình duyệt thì chỉ còn trông vào cổng chấm điểm ngoài. Các bộ phát hiện ảnh AI nói chung cũng có tỷ lệ
+  nhầm cả hai chiều — vì vậy chỉ cảnh báo.
+- **Camera 360° (tải file ảnh cầu từ thiết bị ngoài) không hỗ trợ** — mâu thuẫn quy tắc "chỉ chụp trực tiếp". Phương án thay: chụp có
+  hướng dẫn quanh người bằng la bàn (≥ 4 hướng khác nhau).
+- Nếu chọn dịch vụ bên thứ ba cho cổng chấm điểm, **ảnh hiện trường của người dân rời khỏi máy chủ của mình** và có thể tốn phí
+  theo ảnh — cần quyết định riêng (hoặc tự dựng dịch vụ HTTP nội bộ nói `{ "ai_probability": 0..1 }`).
+
+**Kiểm chứng (2026-12-13):** viết test trước, thấy đỏ rồi mới viết mã; thử đột biến (bỏ `plainToInstance`, đổi phép modulo
+hướng, bỏ validator DTO, bỏ `|| trungGoc` ở nút chụp) → test đỏ đúng chỗ. Backend: eslint + `tsc --noEmit` + `nest build` sạch,
+**413** unit (29 suite), **71** e2e HTTP thật qua supertest (15 suite; thêm 11 cho multi-file + `photosMeta` qua ValidationPipe thật).
+Frontend: eslint + `vue-tsc`/build sạch, **500** test (76 file). Trình duyệt thật (Chromium qua Playwright, giả lập Pixel 7,
+camera giả, backend giả `/api/**`): máy tính 1280×800 bị chặn bằng thẻ hướng dẫn; trên điện thoại nút chụp bị khoá khi trùng góc,
+mở khoá sau khi xoay sang 90/180/270°, 4 ảnh → "Đã đủ 4 ảnh", POST multipart có đúng `images` ×4 + `photosMeta` (hướng `[0,90,180,270]`);
+nút "Gọi khẩn cấp" nổi không che nút chụp ở khung 412×839. (Quyền cảm biến phải được cấp thì mới có hướng — bị từ chối thì ghi
+`headingDeg: null` và hiện thông báo.)
+
+**Còn nợ**
+- [ ] **Chưa thử trên điện thoại thật** (iPhone Safari, Chrome Android qua HTTPS): la bàn từng máy lệch nhiều, iOS cần cử chỉ
+  để xin quyền cảm biến, trình duyệt trong Zalo/Facebook hay chặn camera. Mới giả lập cảm biến bằng Playwright.
+- [ ] **Chọn nhà cung cấp chấm điểm AI** (dịch vụ bên thứ ba hay tự dựng HTTP service) rồi điền `AI_IMAGE_DETECTOR_*` trên Render.
+- [ ] Mở nhóm báo cáo gộp N người × tối đa 8 ảnh có thể kéo tới ~24 request ảnh cùng lúc (mỗi ảnh tải riêng bằng axios có JWT).
+- [ ] Không giới hạn tổng dung lượng ảnh lưu trong DB (mỗi ảnh ≤ 2MB × 8 ảnh/báo cáo, tối đa 5 báo cáo chờ/người) — theo dõi dung lượng Supabase.
+- [ ] Ngưỡng 30°/10 m/300 m/30 phút/10 phút là hằng số theo cảm tính hợp lý, chưa hiệu chỉnh bằng dữ liệu hiện trường.
+
 ---
 
+*Phiên bản: 2.26.0 — Cập nhật: 2026-12-13 (Mục 15.36 — báo cáo cộng đồng: chỉ chụp trên điện thoại, bắt buộc ≥ 4 ảnh nhiều góc có la bàn + GPS, đối chiếu xác minh `ok|warn|risk` cho commander, quét metadata ảnh AI + cổng cắm bộ chấm điểm ngoài; migration `gis/14-hazard-report-photos.sql`)*
 *Phiên bản: 2.25.0 — Cập nhật: 2026-12-10 (Mục 15.35 — khi cảnh báo chặn mất lối ra: rescuer vẫn có đường bộ (cam, xuyên vùng cảnh báo) thay vì đường chim bay, auto-assign không bỏ SOS `pending`, nạn nhân thấy đường + thời gian đội tới qua `GET /api/sos/:id/team-route`)*
 *Phiên bản: 2.24.0 — Cập nhật: 2026-11-26 (merge PR #15 với main: mục của PR đổi số 15.28–15.30 → 15.32–15.34; tra tên đường chuyển qua backend `GET /api/geocode/reverse`)*
 *Phiên bản: 2.23.0 — Cập nhật: 2026-11-25 (Mục 15.31 — nguồn tile chính Stadia Maps `outdoors`, openstreetmap.fr dự phòng qua cầu dao chung với proxy)*

@@ -633,32 +633,54 @@ ra qua trigger PostGIS (`ST_Contains`), không nhận từ client — null nếu
 xã/phường (vẫn tạo được, chỉ không có ward_code). Phát socket `notification:system` (level
 `warning`) tới `province:lamdong` + `ward:{code}` nếu có.
 
-### Báo cáo cộng đồng (crowdsourcing) — `/api/hazard-reports` 🔒 (CLAUDE.md Mục 15.16, 15.17)
+### Báo cáo cộng đồng (crowdsourcing) — `/api/hazard-reports` 🔒 (CLAUDE.md Mục 15.16, 15.17, 15.36)
 Người dân/tình nguyện viên báo sạt lở, cây đổ... từ hiện trường; báo cáo ở trạng thái `pending` và
 **KHÔNG hiện lên bản đồ chung, KHÔNG ảnh hưởng tuyến đường** cho tới khi commander duyệt. Commander
 đang online được báo ngay qua socket (xem "Sự kiện socket" ngay dưới bảng).
 
 | Route | Role | Ghi chú |
 |---|---|---|
-| `POST /hazard-reports` | mọi role đã đăng nhập | `multipart/form-data`: `type`, `lat`, `lng`, `image` (file) **bắt buộc**; `description`, `accuracyMeters`, `locationEstimated` tuỳ chọn. Rate limit 10/giờ/user. → 201 |
+| `POST /hazard-reports` | mọi role đã đăng nhập | `multipart/form-data`: `type`, `lat`, `lng`, **`images` (4–8 file, mỗi file ≤ 2MB)** và **`photosMeta`** (chuỗi JSON, mảng đúng bằng số ảnh theo thứ tự, mỗi phần tử `{ capturedAt, headingDeg, lat, lng, accuracyM }`, các trường có thể `null`) **bắt buộc**; `description`, `accuracyMeters`, `locationEstimated` tuỳ chọn. Field `image` (1 ảnh) của phiên bản cũ **không còn được nhận** → 400. Rate limit 10/giờ/user. → 201 |
 | `GET /hazard-reports/mine` | mọi role | 50 báo cáo mới nhất của chính mình, kèm trạng thái duyệt + ghi chú của quản trị viên |
 | `GET /hazard-reports?status=&limit=&offset=` | commander | hàng đợi (`status=pending`, mặc định) hoặc lịch sử (`approved` \| `rejected`), mới nhất trước. `limit` 1..100 (mặc định 50), `offset` ≥ 0. Không bao giờ chứa dữ liệu ảnh, chỉ cờ `has_image` |
-| `GET /hazard-reports/:id/image` | commander hoặc chính người gửi | stream ảnh (`image/jpeg` \| `png` \| `webp`, `Cache-Control: private`); người khác 403, không có ảnh 404. Thẻ `<img>` không gửi được JWT → FE tải bằng axios (blob) rồi `URL.createObjectURL` |
+| `GET /hazard-reports/:id/photos/:position` | commander hoặc chính người gửi | stream ảnh thứ `position` (1..8; ngoài khoảng → 400) — `image/jpeg` \| `png` \| `webp`, `Cache-Control: private`, `X-Content-Type-Options: nosniff`; người khác 403, báo cáo/ảnh không tồn tại 404. Báo cáo cũ (trước migration 14) chỉ có ảnh 1 |
+| `GET /hazard-reports/:id/image` | commander hoặc chính người gửi | giữ cho tương thích: = `photos/1` |
 | `PATCH /hazard-reports/:id/approve` | commander | body `{ severity: "blocked" \| "caution", radiusMeters?, note? }` → tạo cảnh báo thật (`road_hazards`), gắn `hazard_id`, áp dụng luôn cho các báo cáo đã gộp. Data: `{ report, hazard, merged_count }` |
 | `PATCH /hazard-reports/:id/reject` | commander | body `{ note? }`, áp dụng luôn cho các báo cáo đã gộp. Data: `{ report, merged_count }` |
 
 **Lỗi của `POST /hazard-reports`**
-- `400` — toạ độ nằm ngoài tỉnh Lâm Đồng; thiếu ảnh; ảnh > 2MB; file không phải JPEG/PNG/WebP (kiểm
+- `400` — toạ độ nằm ngoài tỉnh Lâm Đồng; dưới 4 hoặc trên 8 ảnh; `photosMeta` không phải JSON mảng,
+  số phần tử khác số ảnh, hoặc có trường lạ / `headingDeg` ngoài 0..359; file không phải JPEG/PNG/WebP (kiểm
   bằng magic bytes nên SVG/HTML giả danh ảnh bị chặn).
+- `413` — một ảnh > 2MB.
 - `409` — bạn đã có báo cáo **chờ duyệt** cùng loại trong bán kính 100 m (không cần báo lại); hoặc đã
   có 5 báo cáo chờ duyệt.
 - `429` — quá 10 báo cáo/giờ.
 
-**Ảnh "chụp trực tiếp" là ràng buộc của UI, không phải của server.** Form `/report`
-(`CameraCapture.vue`) chỉ dùng `getUserMedia`, không có ô chọn file; ảnh được nén JPEG và bỏ EXIF ngay
-trên trình duyệt, vị trí GPS lấy lại ngay lúc bấm chụp. Server chỉ kiểm định dạng — nó **không thể**
-biết ảnh có thật sự đến từ camera hay không, và ai gọi thẳng API vẫn gửi được ảnh bất kỳ. Vì vậy ràng
-buộc này làm tăng độ tin cậy cho người dùng bình thường, KHÔNG thay được bước commander xác minh.
+**Ảnh "chụp trực tiếp, trên điện thoại, nhiều góc" là ràng buộc của UI, không phải của server.** Form
+`/report` (`ChupNhieuGoc.vue`) chỉ dùng `getUserMedia` (không có ô chọn file), chỉ mở trên điện thoại/máy
+tính bảng, bắt chụp ≥ 4 ảnh ở các hướng khác nhau (la bàn `DeviceOrientation` + GPS; ảnh trùng góc và trùng
+chỗ bị chặn nút chụp). Ảnh được nén JPEG và bỏ EXIF trên trình duyệt. Server chỉ kiểm định dạng và **đối chiếu**
+các `photosMeta` do client khai — mọi thông tin đó giả được nếu gọi thẳng API, nên kết quả chỉ là **cờ
+tham khảo** cho commander, KHÔNG BAO GIỜ tự duyệt hay tự từ chối báo cáo.
+
+**Xác minh (`verification`).** Mỗi báo cáo mới có `verification: { level: "ok" | "warn" | "risk" | null, flags[] }`
+(`null` = báo cáo cũ chưa từng đối chiếu). Cờ: `heading_missing`, `views_not_distinct` (< 4 hướng/vị trí khác
+nhau — hướng lệch ≥ 30° hoặc di chuyển ≥ 10 m), `gps_missing`, `gps_far_from_report` (ảnh chụp cách điểm báo
+> 300 m), `time_missing`, `time_stale` (giờ chụp lệch giờ server > 30 phút), `time_spread` (các ảnh chụp cách nhau
+> 10 phút), `desktop_device` (User-Agent không phải thiết bị di động; có thể giả), và 4 cờ **`risk`**:
+`duplicate_photo` (2 ảnh trùng byte trong cùng báo cáo), `reused_photo` (ảnh từng được gửi ở báo cáo khác),
+`ai_metadata` (metadata của file khai là ảnh AI hoặc ghi tên công cụ sinh ảnh), `ai_suspected` (bộ chấm điểm AI
+cho xác suất ≥ ngưỡng `AI_IMAGE_DETECTOR_THRESHOLD`, mặc định 0.7). Có cờ `risk` → level `risk`; có cờ khác →
+`warn`; không cờ → `ok`.
+
+**Phát hiện ảnh do AI tạo** gồm 2 lớp: (1) quét metadata (IPTC `trainedAlgorithmicMedia`, tên công cụ AI,
+tham số Stable Diffusion/ComfyUI trong JPEG/PNG/WebP) chạy ngay khi nhận; (2) cổng `AiImageDetector` gọi một dịch
+vụ HTTP bên ngoài nếu cấu hình `AI_IMAGE_DETECTOR_URL` (xem `backend/.env.example`; dịch vụ nhận ảnh, trả
+`{ "ai_probability": 0..1 }`), chạy **nền** sau khi trả 201 nên lỗi/chậm không làm mất báo cáo; điểm số ghi vào
+`photos[].ai_score`. Chưa cấu hình → `ai_score = null`, nghĩa là **"chưa kiểm tra"**, không phải "ảnh thật". Lưu ý:
+ứng dụng nén lại ảnh qua canvas nên EXIF/C2PA của ảnh gốc bị bỏ; lớp quét metadata chủ yếu có tác dụng với file
+gửi thẳng vào API.
 
 **Gộp báo cáo trùng.** Báo cáo mới **cùng `type`**, cách ≤ 100 m so với báo cáo **chờ duyệt cũ nhất**
 (chưa bị gộp) sẽ tự gộp vào báo cáo đó: `duplicate_of` = id báo cáo chính, response có `merged: true`.
@@ -670,14 +692,18 @@ vừa được duyệt) vẫn hiện thành mục riêng để không bị bỏ 
 
 **Response**
 - Báo cáo (snake_case): `id, type, description, lat, lng, accuracy_m, location_estimated, has_image,
-  status, ward_code, created_at, reviewed_at, review_note, hazard_id, duplicate_of`.
+  photo_count, status, ward_code, created_at, reviewed_at, review_note, hazard_id, duplicate_of`.
 - `POST` (201) thêm: `merged` (boolean), `group_reporter_count` (số người khác nhau đã báo điểm này,
   tính cả mình), `nearby_hazard` (`{ id, type, severity, distance_m }` hoặc `null` — cảnh báo đang hoạt
   động đã phủ khu vực này, để báo cho người gửi biết).
 - `GET /hazard-reports` (commander) thêm: `reporter_id, reporter_name, reporter_phone,
   reviewed_by_name, hazard_severity, hazard_is_active` (khi đã duyệt), `duplicate_count,
-  reporter_count`, `nearby_hazard` (chỉ báo cáo chờ duyệt), `duplicates[]` (mỗi phần tử: `id,
-  reporter_id, reporter_name, reporter_phone, description, accuracy_m, has_image, created_at`).
+  reporter_count`, `nearby_hazard` (chỉ báo cáo chờ duyệt), **`verification`** (`{ level, flags[] }`), **`photos[]`**
+  (mỗi phần tử: `position, heading_deg, captured_at, accuracy_m, ai_score, ai_signals[]` — KHÔNG có byte ảnh; tải
+  từng ảnh bằng `GET /hazard-reports/:id/photos/:position`), `duplicates[]` (mỗi phần tử: `id,
+  reporter_id, reporter_name, reporter_phone, description, accuracy_m, has_image, photo_count, verification,
+  photos[], created_at`). Báo cáo cũ có `has_image` nhưng không có hàng ảnh nào thì `photos` gồm 1 phần tử tổng hợp
+  (chỉ `position: 1`).
 
 **Sự kiện socket** (kiểu dùng chung ở `shared/socket-events.types.ts`; chỉ phát vào room
 `province:lamdong` = commander, người dân/rescuer KHÔNG nhận)

@@ -222,6 +222,8 @@ export interface HazardReport {
   accuracy_m: number | null
   location_estimated: boolean
   has_image: boolean
+  // Số ảnh đính kèm (báo cáo cũ trước khi có bộ nhiều góc: 1 ảnh).
+  photo_count: number
   status: ReportStatus
   ward_code: string | null
   created_at: string
@@ -230,6 +232,55 @@ export interface HazardReport {
   hazard_id: string | null
   // Khác null = báo cáo này đã được GỘP vào báo cáo chính (cùng loại, cùng điểm trong 100 m).
   duplicate_of: string | null
+}
+
+// Một ảnh vừa chụp ở form báo cáo, kèm số đo lúc bấm chụp. Mọi số đo đều có thể null (máy không có
+// la bàn/GPS) — server gắn cờ cho người duyệt chứ không chặn gửi.
+export interface AnhGocChup {
+  blob: Blob
+  // ISO 8601, giờ máy người chụp.
+  capturedAt: string
+  // Hướng la bàn 0–359° (0 = Bắc) của camera sau.
+  headingDeg: number | null
+  lat: number | null
+  lng: number | null
+  accuracyM: number | null
+}
+
+// Cờ đối chiếu bộ ảnh (khớp VerificationFlag của backend). Chỉ commander thấy.
+export type VerificationFlag =
+  | 'heading_missing'
+  | 'views_not_distinct'
+  | 'gps_missing'
+  | 'gps_far_from_report'
+  | 'time_missing'
+  | 'time_stale'
+  | 'time_spread'
+  | 'duplicate_photo'
+  | 'reused_photo'
+  | 'desktop_device'
+  | 'ai_metadata'
+  | 'ai_suspected'
+
+export type VerificationLevel = 'ok' | 'warn' | 'risk'
+
+// Dấu hiệu "do AI tạo" tìm thấy trong metadata của một ảnh.
+export type AiSignal = 'iptc_ai_source' | 'ai_generator_name' | 'png_generation_params'
+
+// level = null: báo cáo cũ, chưa từng được đối chiếu.
+export interface ReportVerification {
+  level: VerificationLevel | null
+  flags: VerificationFlag[]
+}
+
+export interface ReportPhotoInfo {
+  position: number
+  heading_deg: number | null
+  captured_at: string | null
+  accuracy_m: number | null
+  // Xác suất do AI tạo 0..1; null = CHƯA chấm hoặc không chấm được — không có nghĩa là ảnh thật.
+  ai_score: number | null
+  ai_signals: AiSignal[]
 }
 
 // Cảnh báo đang hoạt động đã phủ khu vực của báo cáo.
@@ -257,7 +308,10 @@ export interface ReportFollower {
   description: string | null
   accuracy_m: number | null
   has_image: boolean
+  photo_count: number
   created_at: string
+  verification: ReportVerification
+  photos: ReportPhotoInfo[]
 }
 
 // Bản dành cho commander kiểm duyệt (hàng đợi + lịch sử): có thêm người báo, người duyệt, các
@@ -275,6 +329,8 @@ export interface HazardReportAdmin extends HazardReport {
   reporter_count: number
   nearby_hazard: NearbyHazard | null
   duplicates: ReportFollower[]
+  verification: ReportVerification
+  photos: ReportPhotoInfo[]
 }
 
 // Kết quả PATCH approve/reject — merged_count = số báo cáo trùng xử lý theo cùng.
