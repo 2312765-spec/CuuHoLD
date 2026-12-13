@@ -55,6 +55,11 @@ describe('UsersService', () => {
       expect(user.role).toBe('victim');
     });
 
+    it('tài khoản tự đăng ký có phoneVerified=false (chưa xác minh SĐT)', async () => {
+      const user = await service.create(dto);
+      expect(user.phoneVerified).toBe(false);
+    });
+
     it('ném ConflictException khi số điện thoại đã tồn tại (kiểm tra trước)', async () => {
       usersRepo.findOne.mockResolvedValueOnce({ id: 'existing' });
 
@@ -87,6 +92,8 @@ describe('UsersService', () => {
 
       expect(user.role).toBe('rescuer');
       expect(user.wardCode).toBe('24823');
+      // Commander tự tạo tài khoản cho người mình biết → coi như đã xác minh.
+      expect(user.phoneVerified).toBe(true);
     });
 
     it('ném ConflictException khi số điện thoại đã tồn tại', async () => {

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -13,6 +14,7 @@ import { User } from '../users/user.entity';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { LoginAttemptsService } from './login-attempts.service';
+import { CaptchaService } from './captcha.service';
 
 jest.mock('bcrypt');
 
@@ -27,6 +29,7 @@ function buildUser(overrides: Partial<User> = {}): User {
     isActive: true,
     lateCancelCount: 0,
     isFlagged: false,
+    phoneVerified: false,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
     ...overrides,
@@ -43,6 +46,7 @@ describe('AuthService', () => {
   let jwtService: { signAsync: jest.Mock; verifyAsync: jest.Mock };
   let configService: { getOrThrow: jest.Mock };
   let now: number;
+  let captcha: { verify: jest.Mock };
 
   beforeEach(() => {
     usersService = {
@@ -60,11 +64,13 @@ describe('AuthService', () => {
       ),
     };
     now = Date.UTC(2026, 10, 18, 12, 0, 0);
+    captcha = { verify: jest.fn().mockResolvedValue(undefined) };
     service = new AuthService(
       usersService as unknown as UsersService,
       jwtService as unknown as JwtService,
       configService as unknown as ConfigService,
       new LoginAttemptsService(() => now),
+      captcha as unknown as CaptchaService,
     );
     jest.mocked(bcrypt.compare).mockReset();
   });
@@ -78,13 +84,29 @@ describe('AuthService', () => {
         password: 'matkhau123',
       };
 
-      const result = await service.register(dto);
+      const result = await service.register(
+        { ...dto, captchaToken: 'tok' },
+        '1.2.3.4',
+      );
 
+      expect(captcha.verify).toHaveBeenCalledWith('tok', '1.2.3.4');
+      // captchaToken không đi xuống tầng lưu tài khoản.
       expect(usersService.create).toHaveBeenCalledWith(dto);
       expect(result.accessToken).toBe('signed-token');
       expect(result.refreshToken).toBe('signed-token');
       expect(result.expiresIn).toBe(86400);
       expect(result.user).not.toHaveProperty('passwordHash');
+    });
+
+    it('CAPTCHA sai → ném lỗi, KHÔNG tạo tài khoản', async () => {
+      captcha.verify.mockRejectedValueOnce(new BadRequestException('sai'));
+      await expect(
+        service.register(
+          { phone: '0901234567', name: 'A', password: 'matkhau123' },
+          '1.2.3.4',
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(usersService.create).not.toHaveBeenCalled();
     });
   });
 

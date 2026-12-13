@@ -57,6 +57,8 @@ export interface SosNewPayload {
   victimId: string;
   victimName: string;
   victimPhone: string;
+  // false = số điện thoại chưa xác minh (tự đăng ký, chưa có OTP) — CLAUDE.md Mục 15.36.
+  victimPhoneVerified: boolean;
   type: SosType;
   status: SosStatus;
   lat: number;

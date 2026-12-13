@@ -112,12 +112,16 @@ public nào tạo được.
 **Body**
 ```json
 {
-  "phone": "0901234567",       // bắt buộc, regex ^0\d{9,10}$
+  "phone": "0901234567",       // bắt buộc, di động VN 10 số: regex ^0[35789]\d{8}$ (từ 2026-12-10)
   "name": "Nguyễn Văn A",      // bắt buộc, 2-100 ký tự
   "password": "matkhau123",    // bắt buộc, tối thiểu 8 ký tự
-  "wardCode": "24823"          // optional — mã xã/phường (ma_xa)
+  "wardCode": "24823",         // optional — mã xã/phường (ma_xa)
+  "captchaToken": "..."        // bắt buộc KHI server có TURNSTILE_SECRET_KEY — token Cloudflare Turnstile
 }
 ```
+Đăng nhập (`POST /api/auth/login`) và tạo tài khoản của commander (`POST /api/users`) giữ regex cũ
+`^0\d{9,10}$` để tài khoản đã có vẫn dùng được. CAPTCHA kiểm TRƯỚC khi đụng DB; Cloudflare không
+gọi được thì cho qua (CLAUDE.md Mục 15.36).
 
 **201 Created**
 ```json
@@ -136,7 +140,11 @@ public nào tạo được.
   }
 }
 ```
-`user` không chứa `passwordHash`. Lỗi: `409` nếu `phone` đã tồn tại.
+`user` không chứa `passwordHash`; có `phoneVerified: false` (chưa xác minh SĐT — chưa có OTP).
+Lỗi: `400` nếu số không phải di động VN, thiếu/sai `captchaToken`; `409` nếu `phone` đã tồn tại.
+
+`GET /api/sos`, `GET /api/sos/:id` trả thêm `victim_phone_verified`; socket `sos:new` thêm
+`victimPhoneVerified` — `false` thì bảng điều phối hiện nhãn "SĐT chưa xác minh".
 
 ### POST /api/auth/login
 Public. `@HttpCode(200)` — trả **200**, không phải 201.

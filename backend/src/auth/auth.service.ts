@@ -11,6 +11,7 @@ import * as bcrypt from 'bcrypt';
 import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { RegisterDto } from './dto/register.dto';
+import { CaptchaService } from './captcha.service';
 import type { JwtPayload } from './jwt-payload.interface';
 import { User } from '../users/user.entity';
 import { UsersService } from '../users/users.service';
@@ -23,10 +24,14 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly loginAttempts: LoginAttemptsService,
+    private readonly captcha: CaptchaService,
   ) {}
 
-  async register(dto: RegisterDto) {
-    const user = await this.usersService.create(dto);
+  async register(dto: RegisterDto, ip: string) {
+    // CAPTCHA trước, rồi mới đụng DB — script đăng ký hàng loạt không dò được SĐT nào đã có.
+    await this.captcha.verify(dto.captchaToken, ip);
+    const { captchaToken: _captchaToken, ...thongTin } = dto;
+    const user = await this.usersService.create(thongTin);
     return this.createAuthResponse(user);
   }
 

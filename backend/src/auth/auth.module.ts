@@ -1,3 +1,4 @@
+import { CaptchaService } from './captcha.service';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
@@ -22,7 +23,7 @@ import { UsersModule } from '../users/users.module';
     UsersModule,
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, LoginAttemptsService],
+  providers: [AuthService, JwtStrategy, LoginAttemptsService, CaptchaService],
   exports: [AuthService, JwtModule],
 })
 export class AuthModule {}

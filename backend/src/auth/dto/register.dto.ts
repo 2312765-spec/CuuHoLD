@@ -15,8 +15,13 @@ import { ApiProperty } from '@nestjs/swagger';
 // với 400 thay vì âm thầm bỏ qua. Tài khoản rescuer/commander tạo qua gis/06-seed-demo-users.sql
 // (demo) hoặc thao tác trực tiếp trên DB — không có đường API công khai nào tạo được.
 export class RegisterDto {
+  // Chỉ số di động Việt Nam: 10 số, đầu 03/05/07/08/09. Số bàn (02x), đầu 01x cũ, 11 số đều bị
+  // từ chối. Login/AdminCreateUserDto CỐ Ý giữ regex cũ để tài khoản cũ vẫn đăng nhập được.
   @ApiProperty({ example: '0901234567' })
-  @Matches(/^0\d{9,10}$/)
+  @Matches(/^0[35789]\d{8}$/, {
+    message:
+      'Số điện thoại phải là số di động Việt Nam 10 số, bắt đầu bằng 03, 05, 07, 08 hoặc 09',
+  })
   phone: string;
 
   @ApiProperty({ example: 'Nguyễn Văn A' })
@@ -38,4 +43,14 @@ export class RegisterDto {
   @IsString()
   @IsOptional()
   wardCode?: string;
+
+  @ApiProperty({
+    required: false,
+    description:
+      'Token Cloudflare Turnstile. Bắt buộc khi server có TURNSTILE_SECRET_KEY (xem CaptchaService).',
+  })
+  @IsString()
+  @IsOptional()
+  @MaxLength(2048)
+  captchaToken?: string;
 }

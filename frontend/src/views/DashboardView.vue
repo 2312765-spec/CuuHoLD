@@ -235,7 +235,8 @@ const { isConnected, connect } = useSocket({
       lng: data.lng,
       location_estimated: data.locationEstimated,
       victim_name: data.victimName,
-      victim_phone: data.victimPhone
+      victim_phone: data.victimPhone,
+      victim_phone_verified: data.victimPhoneVerified
     }
     sosList.value = [item, ...sosList.value]
     // Đang xem bản đồ nhiệt: thêm điểm mới tại chỗ, không gọi lại API cho mỗi SOS.
@@ -882,6 +883,11 @@ async function confirmAssign(team: NearestTeam) {
               <div class="sos-victim">
                 {{ sos.victim_name }} ·
                 <a :href="`tel:${sos.victim_phone}`" class="sos-tel" @click.stop>{{ sos.victim_phone }}</a>
+                <span
+                  v-if="sos.victim_phone_verified === false"
+                  class="nhan-chua-xac-minh"
+                  title="Tài khoản tự đăng ký, chưa xác minh số này là của người gửi. Nên gọi lại xác nhận."
+                >SĐT chưa xác minh</span>
               </div>
               <div class="sos-dong">
                 <span aria-hidden="true">📍</span>
@@ -961,6 +967,7 @@ async function confirmAssign(team: NearestTeam) {
         </div>
         <p v-if="modalSos" class="modal-sub">
           {{ SOS_TYPE_LABEL[modalSos.type] }} — {{ modalSos.victim_name }} ({{ modalSos.victim_phone }})
+          <span v-if="modalSos.victim_phone_verified === false" class="nhan-chua-xac-minh">SĐT chưa xác minh — nên gọi lại xác nhận</span>
         </p>
         <p v-if="modalSos" class="modal-vi-tri">
           📍 <template v-if="tenDuong(modalSos.lat, modalSos.lng)">{{ tenDuong(modalSos.lat, modalSos.lng) }}, </template>
@@ -1524,6 +1531,18 @@ async function confirmAssign(team: NearestTeam) {
 }
 .sos-dong b {
   color: #2a2a24;
+}
+.nhan-chua-xac-minh {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #fef3c7;
+  border: 1px solid #d97706;
+  color: #78350f;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .sos-tel {
   color: #1e40af;

@@ -503,7 +503,10 @@ onUnmounted(() => {
               <span class="sos-status-badge">{{ SOS_STATUS_LABEL[sos.status] }}</span>
             </div>
 
-            <div class="sos-victim">{{ sos.victim_name }} · {{ sos.victim_phone }}</div>
+            <div class="sos-victim">
+              {{ sos.victim_name }} · {{ sos.victim_phone }}
+              <span v-if="sos.victim_phone_verified === false" class="nhan-chua-xac-minh">SĐT chưa xác minh</span>
+            </div>
 
             <p v-if="sos.location_estimated" class="sos-location-warn">
               ⚠️ Vị trí ước tính — nạn nhân không lấy được GPS chính xác, gọi điện xác nhận vị trí thật nếu có thể
@@ -707,6 +710,17 @@ onUnmounted(() => {
   font-size: 16px;
   font-weight: 500;
   margin-bottom: 6px;
+}
+.nhan-chua-xac-minh {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #fef3c7;
+  border: 1px solid #d97706;
+  color: #78350f;
+  font-size: 13px;
+  font-weight: 600;
 }
 .sos-location-warn {
   font-size: 13px;

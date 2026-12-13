@@ -27,6 +27,7 @@ function buildUser(overrides: Partial<User> = {}): User {
     isActive: true,
     lateCancelCount: 0,
     isFlagged: false,
+    phoneVerified: false,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
     ...overrides,
@@ -129,7 +130,10 @@ describe('SosService', () => {
       expect(params).toContain(true);
       expect(gateway.emitNewSos).toHaveBeenCalledWith(
         '24781',
-        expect.objectContaining({ locationEstimated: true }),
+        expect.objectContaining({
+          locationEstimated: true,
+          victimPhoneVerified: false,
+        }),
       );
     });
 
@@ -1205,6 +1209,13 @@ describe('SosService', () => {
         's.assigned_team_id IN (SELECT id FROM rescue_teams WHERE leader_id = $2)',
       );
       expect(params).toEqual(['24823', 'leader-1']);
+    });
+
+    it('trả kèm cờ SĐT nạn nhân đã xác minh chưa (victim_phone_verified)', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+      await service.findAll(rescuer, {});
+      const [sql] = dataSource.query.mock.calls[0] as [string];
+      expect(sql).toContain('u.phone_verified AS victim_phone_verified');
     });
   });
 

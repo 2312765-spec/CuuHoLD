@@ -41,7 +41,7 @@
 ### 2.2 Chi tiết và giới hạn
 
 - **TC-11:** chạy server NestJS thật trên cổng localhost, Socket.IO thật, xác thực JWT trong `handleConnection` thật. Commander nhận `sos:new` dưới 2 giây; socket không có token hoặc token sai chữ ký bị ngắt và không nhận gì. Đo trên Supabase thật ở Mục 3 (NF-PERF-01): 1,2 s.
-- **TC-12 — giới hạn:** test chứng minh backend gọi eSMS tới đúng số trung tâm **trước khi** trả 201, nội dung đủ vị trí/loại/link bản đồ, thời gian chờ eSMS tối đa 5 s (< 30 s), và eSMS lỗi không làm mất SOS. Đã gửi thử **1 tin thật** qua đầu số cố định (SmsType 8): eSMS nhận yêu cầu (mã 100) nhưng nhà mạng (Vinaphone) từ chối vì tài khoản **chưa đăng ký mẫu nội dung** cho loại 8 — tài liệu eSMS yêu cầu đăng ký mẫu với bộ phận kinh doanh. Hệ thống vì vậy đang để `SMS_DRY_RUN=true` (chỉ ghi log, không gửi).
+- **TC-12 — giới hạn:** test chứng minh backend gọi eSMS tới đúng số trung tâm **trước khi** trả 201, nội dung đủ vị trí/loại/link bản đồ, thời gian chờ eSMS tối đa 5 s (< 30 s), và eSMS lỗi không làm mất SOS. Ngày 2026-12-10 đã gửi thử **2 tin thật** tới cùng một số Vinaphone: (1) đầu số cố định (SmsType 8), nội dung chưa đăng ký mẫu; (2) Brandname thử nghiệm `Baotrixemay` của eSMS (SmsType 2), nội dung **đúng mẫu đã được duyệt** cho Vinaphone. Cả hai lần eSMS đều nhận yêu cầu (mã 100) và chuyển sang nhà mạng (`SendStatus=5`), nhưng nhà mạng từ chối (`SentResult=false`), không trừ tiền, eSMS không ghi lý do. Vì tin đúng mẫu đã duyệt cũng bị từ chối, nguyên nhân **chưa xác định được** — không chắc là do thiếu mẫu tin; nhiều khả năng nằm ở tài khoản eSMS hoặc số nhận, đang chờ eSMS trả lời. Hệ thống vì vậy đang để `SMS_DRY_RUN=true` (chỉ ghi log, không gửi).
 - **TC-13:** ngoài kiểm câu SQL không chứa payload (mọi giá trị đi qua tham số `$1, $2…`), đã chạy trên Postgres thật: mô tả `'; DROP TABLE users; --` được lưu nguyên văn, bảng `users` còn nguyên, số dòng không đổi.
 - **TC-14 — giới hạn:** chạy nguyên chuỗi thật `http.ts` → `sosService` → store hàng đợi → IndexedDB (fake-indexeddb, cùng API trình duyệt); thêm 4 tình huống (mở lại app khi đã có mạng, có mạng nhưng gửi vẫn lỗi, có mạng khi bấm gửi, SOS của người A không bị gửi dưới tên người B). Chưa chạy trên trình duyệt thật (cần Playwright) và chưa mount màn hình bản đồ — test dùng lại đúng điều kiện "lỗi mất mạng → lưu hàng đợi" của `MapView.vue`.
 - **TC-15:** SRS 1.1 ghi rõ app **không tự gia hạn** token (phiên lưu trong sessionStorage, mất khi đóng tab); test xác nhận 401 giữa phiên → đăng xuất + thông báo, còn 401 lúc đăng nhập sai không bị hiểu nhầm là hết phiên.
@@ -108,7 +108,7 @@ Backend trên Render (gói miễn phí) **ngủ sau 15 phút** không có reques
 
 ## 4. Còn lại
 
-- [ ] SMS gửi thật: đăng ký mẫu nội dung SmsType 8 với eSMS (đã soạn sẵn mẫu), rồi tắt `SMS_DRY_RUN`.
+- [ ] SMS gửi thật: hỏi eSMS vì sao 2 tin thử ngày 2026-12-10 bị nhà mạng từ chối (SMSID `c280c32025bb4ba088181e3ec6441c74151`, `26cb0cb7681146569174c1472c94ae16354`), đăng ký Brandname/mẫu nội dung theo hướng dẫn của eSMS, rồi tắt `SMS_DRY_RUN`.
 - [ ] TC-14 trên trình duyệt thật (Playwright) — hiện là test tích hợp trong jsdom.
 - [ ] Thử thủ công trên điện thoại thật: GPS, camera báo cáo sự cố, thông báo đẩy, dẫn đường bằng giọng đọc.
 - [ ] (Tuỳ chọn) LCP trang chủ: thêm font dự phòng cho Linux (`Liberation Sans/Serif/Mono`) nếu cần hạ dưới 3 s.
