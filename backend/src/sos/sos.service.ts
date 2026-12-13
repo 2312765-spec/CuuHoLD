@@ -75,6 +75,7 @@ const SOS_DETAIL_SELECT = `
          ST_Y(s.location::geometry) AS lat,
          ST_X(s.location::geometry) AS lng,
          u.name AS victim_name, u.phone AS victim_phone,
+         u.phone_verified AS victim_phone_verified,
          rt.name AS team_name, rt.status AS team_status, rt.leader_id AS team_leader_id,
          ST_Y(rt.current_location::geometry) AS team_lat,
          ST_X(rt.current_location::geometry) AS team_lng
@@ -110,6 +111,8 @@ export interface SosListRow {
   people_count: number | null;
   victim_name: string;
   victim_phone: string;
+  // false = SĐT chưa xác minh (tự đăng ký, chưa có OTP) — chỉ huy nên gọi lại xác nhận.
+  victim_phone_verified: boolean;
 }
 
 // Câu trả lời phân loại lưu trong sos_requests.triage_answers (JSONB).
@@ -186,6 +189,8 @@ interface SosDetailRow {
   team_lng: number | null;
   victim_name: string;
   victim_phone: string;
+  // false = SĐT chưa xác minh (tự đăng ký, chưa có OTP) — chỉ huy nên gọi lại xác nhận.
+  victim_phone_verified: boolean;
 }
 
 interface SosTimelineRow {
@@ -357,6 +362,7 @@ export class SosService {
       victimId: victim.id,
       victimName: victim.name,
       victimPhone: victim.phone,
+      victimPhoneVerified: victim.phoneVerified,
       type: sos.type,
       status: sos.status,
       lat: dto.lat,
@@ -522,7 +528,8 @@ export class SosService {
              s.severity, s.severity_source, s.people_count,
              ST_Y(s.location::geometry) AS lat,
              ST_X(s.location::geometry) AS lng,
-             u.name AS victim_name, u.phone AS victim_phone
+             u.name AS victim_name, u.phone AS victim_phone,
+             u.phone_verified AS victim_phone_verified
              FROM sos_requests s JOIN users u ON u.id = s.victim_id WHERE 1=1`;
     const params: unknown[] = [];
     let i = 1;

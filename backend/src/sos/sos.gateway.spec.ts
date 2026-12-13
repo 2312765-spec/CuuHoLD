@@ -119,6 +119,7 @@ describe('SosGateway — sự kiện SOS', () => {
       victimId: 'v1',
       victimName: 'A',
       victimPhone: '0900000000',
+      victimPhoneVerified: false,
       type: 'flood' as const,
       status: 'pending' as const,
       lat: 11.9,

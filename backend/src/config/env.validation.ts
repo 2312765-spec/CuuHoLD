@@ -44,6 +44,9 @@ export const envValidationSchema = Joi.object({
   TILE_PROXY_USER_AGENT: Joi.string().allow('').optional(),
   GEOCODE_USER_AGENT: Joi.string().allow('').optional(),
 
+  // Cloudflare Turnstile (CAPTCHA form đăng ký) — không bắt buộc: trống thì tắt CAPTCHA.
+  TURNSTILE_SECRET_KEY: Joi.string().allow('').optional(),
+
   // Web Push (F-PWA-05) — không bắt buộc, giống ESMS: thiếu thì PushService tắt thông báo đẩy,
   // server vẫn khởi động. Tạo cặp khoá: npx web-push generate-vapid-keys
   VAPID_PUBLIC_KEY: Joi.string().allow('').optional(),

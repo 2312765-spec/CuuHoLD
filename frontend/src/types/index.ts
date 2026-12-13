@@ -52,6 +52,8 @@ export interface SosRequest {
   team_lng?: number | null
   victim_name?: string
   victim_phone?: string
+  // false = SĐT nạn nhân chưa xác minh (CLAUDE.md Mục 15.36). Không có = backend cũ, coi như không biết.
+  victim_phone_verified?: boolean
   // Lịch sử các mốc xử lý — backend trả kèm khi GET /sos/:id.
   timeline?: SosTimelineRow[]
 }
@@ -115,6 +117,8 @@ export interface SosListItem {
   people_count?: number | null
   victim_name: string
   victim_phone: string
+  // false = SĐT chưa xác minh — chỉ huy nên gọi lại xác nhận. Không có = backend cũ.
+  victim_phone_verified?: boolean
 }
 
 // ---- Lịch sử SOS cá nhân: khớp GET /api/sos/mine/history (F-UI-02, snake_case) ----

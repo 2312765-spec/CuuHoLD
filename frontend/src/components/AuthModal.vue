@@ -4,6 +4,9 @@ import { isAxiosError } from 'axios'
 import { useAuthStore } from '@/stores/auth.store'
 import { useToastStore } from '@/stores/toast'
 import { register as apiRegister } from '@/services/auth.service'
+import { khoaTurnstile } from '@/constants/tinhNangBackend'
+import { chuanHoaSoDienThoai, laSoDiDongVN } from '@/utils/soDienThoai'
+import TurnstileWidget from './TurnstileWidget.vue'
 
 function layThongBaoLoi(err: unknown): string | null {
   if (!isAxiosError(err)) return null
@@ -27,6 +30,11 @@ const dangGui = ref(false)
 // Nút hiện/ẩn mật khẩu tự làm — trước đây chỉ có nút "con mắt" riêng của Edge, vốn tự biến mất
 // khi trình duyệt điền sẵn mật khẩu hoặc ô đã mất focus, và Chrome/Firefox/Safari không có.
 const hienMatKhau = ref(false)
+
+// CAPTCHA chỉ ở tab Đăng ký, chỉ khi có site key (CLAUDE.md Mục 15.36). Token dùng 1 lần.
+const siteKey = khoaTurnstile()
+const captchaToken = ref('')
+const oCaptcha = ref<InstanceType<typeof TurnstileWidget> | null>(null)
 
 // Modal này CỐ Ý không điều hướng sau khi đăng nhập: đăng nhập chỉ làm mỗi việc đăng
 // nhập, còn đi đâu là do người dùng bấm. Trước đây nó tự đẩy rescuer/commander sang
@@ -61,16 +69,26 @@ async function dangKy() {
     toastStore.showToast('Vui lòng điền đầy đủ thông tin.')
     return
   }
+  const so = chuanHoaSoDienThoai(phone.value)
+  if (!laSoDiDongVN(so)) {
+    toastStore.showToast('Vui lòng nhập số di động Việt Nam 10 số (bắt đầu bằng 03, 05, 07, 08 hoặc 09).')
+    return
+  }
   if (password.value.length < 8) {
     toastStore.showToast('Mật khẩu tối thiểu 8 ký tự.')
+    return
+  }
+  if (siteKey && !captchaToken.value) {
+    toastStore.showToast('Vui lòng tích vào ô "Tôi không phải người máy" trước khi tạo tài khoản.')
     return
   }
   dangGui.value = true
   try {
     const res = await apiRegister({
-      phone: phone.value,
+      phone: so,
       name: name.value,
-      password: password.value
+      password: password.value,
+      ...(siteKey ? { captchaToken: captchaToken.value } : {})
     })
     authStore.setAuth({ accessToken: res.accessToken, refreshToken: res.refreshToken, user: res.user })
     toastStore.showToast(`Tạo tài khoản thành công. Xin chào ${res.user.name}`)
@@ -78,6 +96,8 @@ async function dangKy() {
     emit('close')
   } catch (err) {
     toastStore.showToast(layThongBaoLoi(err) || 'Đăng ký thất bại. Vui lòng thử lại.')
+    // Token đã bị server dùng (hoặc hết hạn) — xin token mới cho lần thử sau.
+    oCaptcha.value?.lamMoi()
   } finally {
     dangGui.value = false
   }
@@ -139,6 +159,13 @@ function guiForm() {
           </button>
         </span>
       </label>
+      <TurnstileWidget
+        v-if="cheDo === 'register' && siteKey && props.isOpen"
+        ref="oCaptcha"
+        :site-key="siteKey"
+        @xac-minh="captchaToken = $event"
+        @het-han="captchaToken = ''"
+      />
       <button class="btn btn-primary auth-submit" :disabled="dangGui" @click="guiForm">
         {{ dangGui ? 'Đang xử lý...' : (cheDo === 'login' ? 'Đăng nhập' : 'Tạo tài khoản') }}
       </button>

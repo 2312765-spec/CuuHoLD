@@ -235,7 +235,7 @@ rescue-gis-lamdong/
 │   ├── 08-fix-stuck-team-data.sql      09-add-dam-rong-2.sql  09-create-road-hazards.sql
 │   ├── 10-hazard-reports-and-severity.sql   11-hazard-reports-dedupe.sql
 │   ├── 12-create-sos-images.sql        13-create-push-subscriptions.sql
-│   └── 15-add-sos-severity.sql         (14 nằm ở nhánh feature/han-che-dang-ky-sdt)
+│   └── 14-add-phone-verified.sql       15-add-sos-severity.sql
 │      (KHÔNG có gis/queries.sql — SQL PostGIS viết thẳng trong các *.service.ts, có tham số)
 │
 ├── backend/src/                       ← NestJS, mỗi thư mục 1 module
@@ -1816,12 +1816,48 @@ SELECT) + gọi lại ORS thật, không đoán. Nhánh `fix/duong-di-khi-bi-can
   - [ ] Cảnh báo bán kính lớn đặt sát vị trí đội/nạn nhân làm ORS "không có đường tránh" — có thể nới
     `avoid_polygons` cho vùng chứa điểm đầu/cuối (chưa làm, cần quyết định nghiệp vụ).
 
+### 15.36 Hạn chế đăng ký bằng số điện thoại bất kỳ — bước 1, chưa có OTP (2026-12-10)
+
+Trước đây `POST /api/auth/register` chỉ kiểm số dạng `0` + 9–10 chữ số → ai cũng đăng ký được bằng số
+của người khác, và script đăng ký hàng loạt chỉ vướng rate limit 3/giờ/IP. Chưa làm được OTP vì eSMS
+đang bị nhà mạng từ chối tin (docs/ket-qua-kiem-thu-va-hieu-nang.md, TC-12). Nhánh `feature/han-che-dang-ky-sdt`.
+- **Chỉ số di động Việt Nam:** `RegisterDto` regex `^0[35789]\d{8}$` (10 số, đầu 03/05/07/08/09), câu lỗi
+  tiếng Việt. Frontend `utils/soDienThoai.ts` chuẩn hoá (bỏ khoảng trắng/dấu, `+84`→`0`) và báo lỗi trước
+  khi gửi. `LoginDto`/`AdminCreateUserDto` CỐ Ý giữ regex cũ để tài khoản đã có vẫn đăng nhập được.
+- **CAPTCHA Cloudflare Turnstile** (miễn phí): `auth/captcha.service.ts` kiểm token qua `siteverify` TRƯỚC khi
+  đụng DB. Bật bằng `TURNSTILE_SECRET_KEY` (backend) + `VITE_TURNSTILE_SITE_KEY` (frontend) — phải bật CÙNG
+  LÚC; trống = tắt. Cloudflare không gọi được (mạng lỗi) → **cho qua** + log: chặn người dân tạo tài khoản lúc
+  thiên tai vì dịch vụ ngoài lỗi tệ hơn lọt vài tài khoản rác. Token dùng 1 lần — `TurnstileWidget.vue` tự xin
+  token mới sau mỗi lần gửi lỗi. CAPTCHA chỉ chặn bot, **không** chứng minh người dùng giữ số.
+- **Cờ `users.phone_verified`** (`gis/14-add-phone-verified.sql`): tự đăng ký → `false`; commander tạo ở trang
+  Người dùng → `true`; migration đặt `true` cho rescuer/commander đã có. `GET /api/sos`, `/api/sos/:id` trả
+  `victim_phone_verified`, socket `sos:new` trả `victimPhoneVerified` (sửa đủ 3 bản `socket-events.types.ts`).
+  Bảng điều phối, modal SOS, màn hình đội cứu hộ hiện nhãn vàng **"SĐT chưa xác minh"** khi cờ là `false`
+  (backend cũ không gửi cờ → không hiện). **Không chặn gửi SOS** (cùng lý do Mục 15.1 với `is_flagged`).
+- ⚠️ **Chạy `gis/14` trên Supabase TRƯỚC khi deploy backend này:** TypeORM SELECT mọi cột của entity `User`,
+  thiếu cột `phone_verified` là mọi truy vấn users lỗi 500 — đăng nhập hỏng hết.
+
+**Kiểm chứng (TDD đỏ → xanh):** BE 303 unit (thêm `captcha.service.spec.ts` 5 + đăng ký/SOS/users) + 62 e2e
+(`auth-register.e2e-spec.ts`: 4 số sai → 400, CAPTCHA sai → 400 không đụng DB), lint/build sạch. FE 434 test
+(thêm `soDienThoai.spec.ts`, 4 test `AuthModal`, 1 test nhãn ở `DashboardChiTietSos`), lint/build sạch.
+Thật: `CaptchaService` gọi Cloudflare với khoá thử `1x…AA` → qua, `2x…AA` → 400; Chrome headless + khoá thử
+site `1x00000000000000000000AA`: ô "Thành công!" hiện, số bàn `0212345678` bị chặn không gửi, `035 123 4567`
+gửi thành `0351234567` kèm token (API giả). `RescuerView.spec.ts` (đổi tiến độ) đỏ 1 lần khi chạy cả bộ
+song song, chạy riêng và chạy lại cả bộ 2 lần đều xanh — nghi chập chờn do thời gian, chưa điều tra.
+
+**Còn nợ:**
+- [ ] Chạy `gis/14` trên Supabase; tạo site Turnstile (khai báo tên miền Vercel), đặt 2 khoá trên Render + Vercel.
+- [ ] Chưa chạy với DB thật (cột chưa có trên Supabase) và chưa thử trên điện thoại thật.
+- [ ] Widget Turnstile rộng cố định 300 px — màn hình < 360 px có thể tràn modal.
+- [ ] Bước 2: OTP qua SMS/Zalo khi eSMS gửi được → `phone_verified = true`; tài khoản victim cũ vẫn `false`.
+- [ ] Trình duyệt không tải được script Cloudflare (bị chặn mạng) → không đăng ký được (backend chỉ cho qua khi
+  CHÍNH backend không gọi được Cloudflare).
+
 ### 15.37 Phân loại mức độ khẩn cấp SOS cấp 1–4 (2026-12-13)
 
 Giảng viên yêu cầu phân tích sâu từng loại SOS theo mức độ (VD cháy, cháy rừng cấp 1–4). Nghiên cứu nguồn chính thống
 + bảng câu hỏi: `docs/phan-loai-muc-do-sos.md` (QĐ 18/2021/QĐ-TTg, NĐ 156/2018 Điều 46 cấp dự báo cháy rừng, START,
-MPDS...). Nhánh `feature/phan-loai-muc-do-sos` cắt từ `main` `5c29c1b` — KHÔNG có `gis/14`/Mục 15.36 (nhánh
-`feature/han-che-dang-ky-sdt`). TDD: mọi test mới viết trước, chạy đỏ rồi mới viết code.
+MPDS...). Nhánh `feature/phan-loai-muc-do-sos` (cắt từ `main` `5c29c1b`, đã merge lại `main` sau PR #22 — Mục 15.36). TDD: mọi test mới viết trước, chạy đỏ rồi mới viết code.
 - **Thang 4 cấp:** 4 Nguy kịch · 3 Nghiêm trọng · 2 Trung bình · 1 Thấp. Cấp mặc định theo loại = đúng bảng cũ
   (`sosMucDo.ts` trước đây) — SOS bỏ qua câu hỏi xếp y như trước, không ca nào bị hạ cấp.
 - **Câu hỏi hỏi SAU khi SOS đã gửi** (`SosPhanLoaiPanel.vue` trên `/map`), bỏ qua được (nhớ theo id SOS qua
@@ -1852,7 +1888,8 @@ MPDS...). Nhánh `feature/phan-loai-muc-do-sos` cắt từ `main` `5c29c1b` — 
 
 ---
 
-*Phiên bản: 2.26.0 — Cập nhật: 2026-12-13 (Mục 15.37 — mức độ khẩn cấp SOS cấp 1–4: câu hỏi nhanh sau khi gửi, điều phối chỉnh cấp, `PATCH /api/sos/:id/triage|severity`, socket `sos:severity-updated`, migration `gis/15`)*
+*Phiên bản: 2.27.0 — Cập nhật: 2026-12-13 (Mục 15.37 — mức độ khẩn cấp SOS cấp 1–4: câu hỏi nhanh sau khi gửi, điều phối chỉnh cấp, `PATCH /api/sos/:id/triage|severity`, socket `sos:severity-updated`, migration `gis/15`)*
+*Phiên bản: 2.26.0 — Cập nhật: 2026-12-10 (Mục 15.36 — đăng ký chỉ nhận số di động VN, CAPTCHA Turnstile, cờ `phone_verified` + nhãn "SĐT chưa xác minh" trên thẻ SOS)*
 *Phiên bản: 2.25.0 — Cập nhật: 2026-12-10 (Mục 15.35 — khi cảnh báo chặn mất lối ra: rescuer vẫn có đường bộ (cam, xuyên vùng cảnh báo) thay vì đường chim bay, auto-assign không bỏ SOS `pending`, nạn nhân thấy đường + thời gian đội tới qua `GET /api/sos/:id/team-route`)*
 *Phiên bản: 2.24.0 — Cập nhật: 2026-11-26 (merge PR #15 với main: mục của PR đổi số 15.28–15.30 → 15.32–15.34; tra tên đường chuyển qua backend `GET /api/geocode/reverse`)*
 *Phiên bản: 2.23.0 — Cập nhật: 2026-11-25 (Mục 15.31 — nguồn tile chính Stadia Maps `outdoors`, openstreetmap.fr dự phòng qua cầu dao chung với proxy)*

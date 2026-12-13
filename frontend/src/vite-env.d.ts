@@ -10,4 +10,5 @@ interface ImportMetaEnv {
   readonly VITE_DUNG_PROXY_TILE?: string
   readonly VITE_TILE_STADIA?: string
   readonly VITE_STADIA_API_KEY?: string
+  readonly VITE_TURNSTILE_SITE_KEY?: string
 }

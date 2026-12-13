@@ -94,6 +94,7 @@ describe('Socket.IO thật — sos:updated / sos:new tới đúng người, đú
       victimId: 'v1',
       victimName: 'A',
       victimPhone: '0900000000',
+      victimPhoneVerified: false,
       type: 'flood',
       status: 'pending',
       lat: 11.9,
