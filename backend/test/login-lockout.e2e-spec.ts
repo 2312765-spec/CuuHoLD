@@ -12,6 +12,7 @@ import * as bcrypt from 'bcrypt';
 import { AuthController } from '../src/auth/auth.controller';
 import { AuthService } from '../src/auth/auth.service';
 import { LoginAttemptsService } from '../src/auth/login-attempts.service';
+import { CaptchaService } from '../src/auth/captcha.service';
 import { UsersService } from '../src/users/users.service';
 
 jest.mock('bcrypt');
@@ -34,6 +35,7 @@ describe('HTTP đăng nhập — khoá khi sai nhiều lần', () => {
       providers: [
         AuthService,
         LoginAttemptsService,
+        { provide: CaptchaService, useValue: { verify: jest.fn() } },
         {
           provide: UsersService,
           useValue: { findByPhone: jest.fn().mockResolvedValue(user) },
