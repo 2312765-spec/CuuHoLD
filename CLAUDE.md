@@ -1892,11 +1892,32 @@ trị một dòng, cuối file tự kiểm). **Bài học:** dán migration xong
 - [ ] Chưa dùng cấp để chọn đội theo chuyên môn (`specialties`) hay gửi push riêng cho ca cấp 4 (tài liệu mục 6.3–6.4).
 - [ ] Ngưỡng nâng cấp 60/30 phút và câu hỏi chưa được giảng viên duyệt (4 câu hỏi ở tài liệu mục 9).
 
+### 15.38 Giao diện điện thoại + bỏ marker minh hoạ, thanh thống kê và bảng chú thích ở /map (2026-12-03)
+
+Nhánh `fix/giao-dien-dien-thoai`, chỉ frontend.
+- **Bỏ dữ liệu minh hoạ**: `stores/mapData.ts` không còn 5 "điểm tiếp nhận" và 3 "báo cáo sự cố" giả — bắt đầu
+  rỗng, chỉ có đội cứu hộ thật từ API (rescuer/commander). `useLeafletMap` vẽ lại lớp đội khi danh sách tải xong
+  (trước đây lớp dựng 1 lần lúc khởi tạo, chỉ đúng nhờ có sẵn dữ liệu giả). Test `mapData.spec.ts` (đỏ → xanh).
+- **Bỏ `MapStats` (thanh "N điểm hiển thị · 124 xã…") và `MapLegend` (bảng chú thích)** khỏi `/map` ở mọi màn hình,
+  xoá luôn 2 file + CSS. Nút zoom/"Vị trí của tôi" kéo lên ngay dưới thanh trên (margin 70px). Hệ quả: 2 tab
+  "Điểm cứu trợ"/"Báo cáo sự cố" của `/map` giờ rỗng với khách/victim (chỉ rescuer/commander thấy đội).
+- **Điện thoại (≤720px), khối cuối `style.css`**: thanh trên các trang làm việc = dòng tiêu đề + 1 hàng nút vuốt
+  ngang (trước xuống 3–4 dòng, tên người dùng gãy mỗi chữ một dòng); bảng người dùng cuộn ngang trong khung;
+  ô số liệu SOS 3 cột; dòng ghi công Leaflet 1 dòng chữ 10px. `MapTopBar`: tab không còn bị đẩy ra ngoài màn hình.
+  `QuickCallBar`: chỉ còn nút tròn 📞 trên điện thoại. Máy tính (≥721px) không đổi.
+- **"Vị trí của tôi" bị bảng thông tin che (điện thoại)**: trước đây căn chấm xanh vào giữa khung, mà bảng
+  (~240px, góc trên trái) phủ đúng giữa khung. Giờ `useViTriCuaToi.canGiua` đo bảng sau `nextTick` và đặt chấm vào
+  giữa phần trống bên dưới/bên phải (`utils/diemTranhVungChe.ts`, có test); máy tính bảng không chạm giữa → như cũ.
+- Kiểm chứng: 397 test, eslint, vue-tsc sạch; ảnh chụp Chrome headless 390×844 (8 trang) và 1366×768 (/map,
+  /dashboard, /users) với API giả. Chưa thử điện thoại thật.
+
 ---
 
+*Phiên bản: 2.28.0 — Cập nhật: 2026-12-15 (Mục 15.38, merge PR #24 — đổi số từ 15.35 — giao diện điện thoại; bỏ marker minh hoạ, MapStats, MapLegend)*
 *Phiên bản: 2.27.0 — Cập nhật: 2026-12-13 (Mục 15.37 — mức độ khẩn cấp SOS cấp 1–4: câu hỏi nhanh sau khi gửi, điều phối chỉnh cấp, `PATCH /api/sos/:id/triage|severity`, socket `sos:severity-updated`, migration `gis/15`)*
 *Phiên bản: 2.26.0 — Cập nhật: 2026-12-10 (Mục 15.36 — đăng ký chỉ nhận số di động VN, CAPTCHA Turnstile, cờ `phone_verified` + nhãn "SĐT chưa xác minh" trên thẻ SOS)*
 *Phiên bản: 2.25.0 — Cập nhật: 2026-12-10 (Mục 15.35 — khi cảnh báo chặn mất lối ra: rescuer vẫn có đường bộ (cam, xuyên vùng cảnh báo) thay vì đường chim bay, auto-assign không bỏ SOS `pending`, nạn nhân thấy đường + thời gian đội tới qua `GET /api/sos/:id/team-route`)*
+
 *Phiên bản: 2.24.0 — Cập nhật: 2026-11-26 (merge PR #15 với main: mục của PR đổi số 15.28–15.30 → 15.32–15.34; tra tên đường chuyển qua backend `GET /api/geocode/reverse`)*
 *Phiên bản: 2.23.0 — Cập nhật: 2026-11-25 (Mục 15.31 — nguồn tile chính Stadia Maps `outdoors`, openstreetmap.fr dự phòng qua cầu dao chung với proxy)*
 *Phiên bản: 2.22.0 — Cập nhật: 2026-11-25 (Mục 15.30 — chia sẻ phiên đăng nhập giữa các tab qua BroadcastChannel; ghi lý do không dùng cookie httpOnly với tên miền mặc định)*

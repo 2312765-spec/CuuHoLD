@@ -116,6 +116,26 @@ const moRong = ref(false)
   font-size: 13px;
   line-height: 1.3;
 }
+/* Điện thoại: chỉ còn nút tròn biểu tượng — nút có chữ che mất nội dung trang (thẻ, bảng).
+   aria-label "Gọi khẩn cấp" vẫn có cho trình đọc màn hình. */
+@media (max-width: 720px) {
+  .qc-wrap {
+    right: 12px;
+    bottom: 16px;
+  }
+  .qc-fab {
+    width: 52px;
+    height: 52px;
+    padding: 0;
+    justify-content: center;
+  }
+  .qc-fab-icon {
+    font-size: 20px;
+  }
+  .qc-fab-text {
+    display: none;
+  }
+}
 .qc-fade-enter-active,
 .qc-fade-leave-active {
   transition: opacity 0.18s ease, transform 0.18s ease;
