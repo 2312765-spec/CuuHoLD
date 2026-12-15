@@ -235,7 +235,7 @@ rescue-gis-lamdong/
 │   ├── 08-fix-stuck-team-data.sql      09-add-dam-rong-2.sql  09-create-road-hazards.sql
 │   ├── 10-hazard-reports-and-severity.sql   11-hazard-reports-dedupe.sql
 │   ├── 12-create-sos-images.sql        13-create-push-subscriptions.sql
-│   └── 14-add-phone-verified.sql       15-add-sos-severity.sql
+│   └── 14-add-phone-verified.sql       15-add-sos-severity.sql   16-fix-severity-source-check.sql
 │      (KHÔNG có gis/queries.sql — SQL PostGIS viết thẳng trong các *.service.ts, có tham số)
 │
 ├── backend/src/                       ← NestJS, mỗi thư mục 1 module
@@ -1880,8 +1880,14 @@ MPDS...). Nhánh `feature/phan-loai-muc-do-sos` (cắt từ `main` `5c29c1b`, đ
 `sos-severity` + `sos-socket` + `sos-team-route` 20/20 (HTTP thật, RolesGuard thật), lint/build sạch. FE 70 file /
 451 test, eslint + `vue-tsc` + build sạch. **Chưa chạy trên trình duyệt thật / DB thật** (chưa chạy `gis/15`).
 
+**Lỗi thật sau khi chạy `gis/15` (2026-12-13):** bấm "Gửi thông tin" → toast "Máy chủ đang gặp sự cố". Đọc ràng buộc trên
+DB thật (chỉ SELECT): CHECK của `severity_source` lưu `E'\r\ntriage'` — dòng SQL bị ngắt NGAY TRONG chuỗi lúc dán vào
+Supabase SQL Editor, nên mọi `UPDATE ... severity_source = 'triage'` bị DB từ chối → 500. File trong repo đúng, test
+không bắt được vì không chạy migration thật. Sửa: `gis/16-fix-severity-source-check.sql` (dựng lại ràng buộc, mỗi giá
+trị một dòng, cuối file tự kiểm). **Bài học:** dán migration xong thì đọc lại `pg_get_constraintdef` của các CHECK mới.
+
 **Còn nợ / giới hạn:**
-- [ ] Chạy `gis/15` trên Supabase; thử trọn luồng trên điện thoại (gửi SOS → trả lời → Dashboard đổi cấp tức thì).
+- [ ] Chạy `gis/16` trên Supabase (gis/15 đã chạy, nhưng ràng buộc bị hỏng như trên); thử trọn luồng trên điện thoại (gửi SOS → trả lời → Dashboard đổi cấp tức thì).
 - [ ] Câu trả lời do nạn nhân tự khai, có thể phóng đại — chỉ là cấp ban đầu, điều phối phải gọi xác minh.
 - [ ] Chưa dùng cấp để chọn đội theo chuyên môn (`specialties`) hay gửi push riêng cho ca cấp 4 (tài liệu mục 6.3–6.4).
 - [ ] Ngưỡng nâng cấp 60/30 phút và câu hỏi chưa được giảng viên duyệt (4 câu hỏi ở tài liệu mục 9).

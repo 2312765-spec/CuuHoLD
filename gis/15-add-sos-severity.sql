@@ -15,7 +15,11 @@ ALTER TABLE public.sos_requests
   ADD COLUMN IF NOT EXISTS severity SMALLINT
     CHECK (severity BETWEEN 1 AND 4),
   ADD COLUMN IF NOT EXISTS severity_source VARCHAR(10) NOT NULL DEFAULT 'default'
-    CHECK (severity_source IN ('default', 'triage', 'commander')),
+    CHECK (severity_source IN (
+      'default',
+      'triage',
+      'commander'
+    )),
   ADD COLUMN IF NOT EXISTS people_count SMALLINT
     CHECK (people_count BETWEEN 1 AND 500),
   ADD COLUMN IF NOT EXISTS triage_answers JSONB;
