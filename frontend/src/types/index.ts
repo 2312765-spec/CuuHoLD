@@ -7,10 +7,14 @@ export type {
   SosStatus,
   UserRole,
   RescueTeamStatus,
-  HazardType
+  HazardType,
+  SosSeverity,
+  SosSeveritySource
 } from '@/shared/socket-events.types'
 
 import type {
+  SosSeverity,
+  SosSeveritySource,
   SosType,
   SosStatus,
   RescueTeamStatus,
@@ -30,6 +34,12 @@ export interface SosRequest {
   // true nếu toạ độ chỉ là ước tính (GPS thất bại/bị từ chối quyền) — không phải vị trí
   // thật, rescuer/commander cần biết để không hoàn toàn tin vào ghim trên bản đồ.
   location_estimated: boolean
+  // Mức độ khẩn cấp 1–4 (CLAUDE.md Mục 15.37). Backend cũ không trả → frontend lấy cấp mặc định theo loại.
+  severity?: SosSeverity | null
+  severity_source?: SosSeveritySource
+  people_count?: number | null
+  // Câu trả lời phân loại của nạn nhân (null = chưa trả lời / bỏ qua).
+  triage_answers?: TriageAnswers | null
   created_at: string
   updated_at: string
   resolved_at: string | null
@@ -42,6 +52,8 @@ export interface SosRequest {
   team_lng?: number | null
   victim_name?: string
   victim_phone?: string
+  // false = SĐT nạn nhân chưa xác minh (CLAUDE.md Mục 15.36). Không có = backend cũ, coi như không biết.
+  victim_phone_verified?: boolean
   // Lịch sử các mốc xử lý — backend trả kèm khi GET /sos/:id.
   timeline?: SosTimelineRow[]
 }
@@ -64,6 +76,30 @@ export interface CreateSosResult {
   created_at: string
   cancel_deadline: string
   location_estimated: boolean
+  severity?: SosSeverity
+}
+
+// Khớp sos_requests.triage_answers (JSONB) — xem backend TriageAnswers.
+export interface TriageAnswers {
+  fireLocation?: 'building' | 'forest'
+  items: string[]
+  peopleCount?: number
+  answeredAt: string
+}
+
+// Body PATCH /api/sos/:id/triage.
+export interface TriageSosBody {
+  fireLocation?: 'building' | 'forest'
+  items: string[]
+  peopleCount?: number
+}
+
+// Response PATCH /api/sos/:id/triage và /severity.
+export interface SosSeverityResult {
+  sosId: string
+  severity: SosSeverity
+  severitySource: SosSeveritySource
+  peopleCount: number | null
 }
 
 // ---- SOS tóm tắt: khớp response GET /api/sos (danh sách) ----
@@ -76,8 +112,13 @@ export interface SosListItem {
   lat: number
   lng: number
   location_estimated: boolean
+  severity?: SosSeverity | null
+  severity_source?: SosSeveritySource
+  people_count?: number | null
   victim_name: string
   victim_phone: string
+  // false = SĐT chưa xác minh — chỉ huy nên gọi lại xác nhận. Không có = backend cũ.
+  victim_phone_verified?: boolean
 }
 
 // ---- Lịch sử SOS cá nhân: khớp GET /api/sos/mine/history (F-UI-02, snake_case) ----
@@ -294,6 +335,11 @@ export interface RouteResult {
   // Tuyến gợi ý (nhạt hơn trên bản đồ) — cùng có hoặc cùng không với alternate_distance_meters.
   alternate_geometry?: [number, number][]
   alternate_distance_meters?: number
+  // true khi KHÔNG có đường nào tránh được các vùng cảnh báo "chặn đường" nên tuyến này đi XUYÊN qua chúng
+  // (backend thử lại không né khi ORS báo mã 2009) — vẽ màu cam + cảnh báo thay vì như tuyến bình thường.
+  crosses_hazard?: boolean
+  // Các vùng cảnh báo bị tuyến cắt vào (chỉ có khi crosses_hazard); có thể rỗng nếu backend tra DB lỗi.
+  hazards_crossed?: { id: string; type: HazardType; radius_meters: number }[]
 }
 
 // ---- Kết quả PATCH /api/sos/:id/cancel (camelCase) ----

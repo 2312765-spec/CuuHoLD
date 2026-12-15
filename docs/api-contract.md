@@ -63,7 +63,7 @@ gửi đúng field `lat`/`lng` như spec dưới**.
 `LoginAttemptsService`: **sai** 5 lần/15 phút theo IP + số điện thoại → `429` kèm câu tiếng Việt
 "thử lại sau N phút"; đăng nhập đúng không tính và xoá bộ đếm; sai lần 4–5 → `401` có "(còn N lần
 thử)" — CLAUDE.md 15.34), `POST /api/auth/register`
-(3/giờ), `POST /api/sos` (5/giờ), mọi route khác baseline 100/phút. Bucket theo `user.id`
+(3/giờ), `POST /api/sos` (5/giờ), `GET /api/sos/:id/team-route` (30/phút), mọi route khác baseline 100/phút. Bucket theo `user.id`
 khi có Bearer token hợp lệ, fallback IP cho route công khai. Xem CLAUDE.md Mục 15.1.
 (Dòng này từng ghi "CHƯA implement" — đã lỗi thời so với code, sửa lại 2026-09-06.)
 
@@ -112,12 +112,16 @@ public nào tạo được.
 **Body**
 ```json
 {
-  "phone": "0901234567",       // bắt buộc, regex ^0\d{9,10}$
+  "phone": "0901234567",       // bắt buộc, di động VN 10 số: regex ^0[35789]\d{8}$ (từ 2026-12-10)
   "name": "Nguyễn Văn A",      // bắt buộc, 2-100 ký tự
   "password": "matkhau123",    // bắt buộc, tối thiểu 8 ký tự
-  "wardCode": "24823"          // optional — mã xã/phường (ma_xa)
+  "wardCode": "24823",         // optional — mã xã/phường (ma_xa)
+  "captchaToken": "..."        // bắt buộc KHI server có TURNSTILE_SECRET_KEY — token Cloudflare Turnstile
 }
 ```
+Đăng nhập (`POST /api/auth/login`) và tạo tài khoản của commander (`POST /api/users`) giữ regex cũ
+`^0\d{9,10}$` để tài khoản đã có vẫn dùng được. CAPTCHA kiểm TRƯỚC khi đụng DB; Cloudflare không
+gọi được thì cho qua (CLAUDE.md Mục 15.36).
 
 **201 Created**
 ```json
@@ -136,7 +140,11 @@ public nào tạo được.
   }
 }
 ```
-`user` không chứa `passwordHash`. Lỗi: `409` nếu `phone` đã tồn tại.
+`user` không chứa `passwordHash`; có `phoneVerified: false` (chưa xác minh SĐT — chưa có OTP).
+Lỗi: `400` nếu số không phải di động VN, thiếu/sai `captchaToken`; `409` nếu `phone` đã tồn tại.
+
+`GET /api/sos`, `GET /api/sos/:id` trả thêm `victim_phone_verified`; socket `sos:new` thêm
+`victimPhoneVerified` — `false` thì bảng điều phối hiện nhãn "SĐT chưa xác minh".
 
 ### POST /api/auth/login
 Public. `@HttpCode(200)` — trả **200**, không phải 201.
@@ -251,15 +259,25 @@ Backend **tự suy ra `wardCode`** từ `lat/lng` qua trigger DB (`ST_Contains`)
 khác với payload Socket.io tương ứng (`SosNewPayload`) là `camelCase`. Đừng dùng chung 1
 interface cho cả 2, map riêng.
 
-**Tự động phân công đội gần nhất (từ 2026-09-06).** Ngay sau khi INSERT, backend gọi
-`GisService.findNearestTeams(lat, lng, 10000, 1)` — nếu có đội `available` trong bán kính
-10km, tự gán luôn (`status` trong `data` trả về đã là `"assigned"`, không phải `"pending"`)
-và emit thêm `sos:updated` (ngoài `sos:new`) để rescuer đội đó nhận nhiệm vụ ngay qua đúng
-luồng UI sẵn có cho phân công tay. Không có đội nào trong 10km → gọi lại với bán kính 20km
-(SRS F-GIS-01). Cả 20km cũng không có → giữ nguyên `"pending"`, commander
-phân công tay như cũ qua `PATCH /:id/assign`. `sos_timeline` ghi 1 dòng `action:"assigned"`
-với `actor_id` = chính victim (không có actor "hệ thống" tách riêng) và `note` phân biệt rõ
-đây là tự động, không phải victim tự thao tác.
+**Tự động phân công đội (từ 2026-09-06; chọn theo đường bộ từ 2026-10-05; CLAUDE.md Mục 15.14.1 + 15.35).**
+Ngay sau khi INSERT, backend lấy vài đội `available` gần nhất theo đường chim bay (tối đa 3 đội trong
+10km, nếu chưa chọn được thì tối đa 5 đội trong 20km — SRS F-GIS-01), tính thời gian đi đường bộ THẬT
+của từng đội qua OpenRouteService (đã né các vùng cảnh báo `blocked`) rồi chọn đội ĐẾN NHANH NHẤT. Đội được
+chọn tự gán luôn (`status` trong `data` trả về đã là `"assigned"`, không phải `"pending"`) và backend emit
+thêm `sos:updated` (ngoài `sos:new`) để rescuer đội đó nhận nhiệm vụ ngay qua đúng luồng UI sẵn có cho
+phân công tay. Thứ tự ưu tiên:
+1. Đội có đường tránh được vùng cảnh báo → chọn đội nhanh nhất trong tầng bán kính đó, dừng ngay.
+2. Đội chưa kết luận được (ORS lỗi/hết quota, hoặc điểm không nằm gần đường nào) → như trước: đội gần nhất theo chim bay.
+3. **Phương án cuối (từ 2026-12-10):** nếu MỌI đội ở cả 2 tầng chỉ có đường XUYÊN vùng cảnh báo chặn đường (không có
+   đường tránh), vẫn giao đội đến nhanh nhất thay vì để SOS `"pending"` im lặng. `sos_timeline` ghi rõ "KHÔNG có
+   đường tránh vùng cảnh báo chặn đường"; rescuer và nạn nhân thấy tuyến màu cam kèm cảnh báo (`crosses_hazard`,
+   xem `GET /api/routing/route` và `GET /api/sos/:id/team-route`). Đội có đường sạch ở tầng 20km vẫn được ưu tiên hơn
+   đội chỉ có đường xuyên vùng ở tầng 10km.
+
+Không có đội `available` nào trong 20km → giữ nguyên `"pending"`, commander phân công tay như cũ qua
+`PATCH /:id/assign` (route này chỉ nhận SOS `pending` — SOS đã tự giao thì commander không đổi đội được).
+`sos_timeline` ghi 1 dòng `action:"assigned"` với `actor_id` = chính victim (không có actor "hệ thống" tách riêng)
+và `note` phân biệt rõ đây là tự động, không phải victim tự thao tác.
 
 Ngay sau khi tạo, backend emit Socket.io `sos:new` vào room `ward:{wardCode}` +
 `province:lamdong`, và gọi SMS dự phòng (không block response).
@@ -380,6 +398,34 @@ rescuer/commander) áp cùng quy tắc OR này cho `rescuer`.
 }
 ```
 
+### GET /api/sos/:id/team-route
+Role: `victim`, phải là chủ SOS (`403` nếu không phải, `404` nếu không có SOS). Đường bộ + thời gian đến của đội
+cứu hộ được giao tới CHÍNH nạn nhân (kiểu Grab) — CLAUDE.md Mục 15.35. Frontend gọi trong lượt poll theo dõi 20
+giây (`useSos.ts`) và NGAY khi SOS vừa được giao đội; vẽ lên bản đồ nạn nhân (`useLeafletMap.capNhatTuyenDoiToiNanNhan`).
+Thêm vào vì `GET /api/routing/route` chỉ dành cho `rescuer`.
+
+**200 OK — có tuyến**: shape `data` giống `GET /api/routing/route` nhưng là bản nhẹ — `instructions` luôn là `[]` (nạn
+nhân không cần chỉ dẫn rẽ) và không có tuyến thay thế:
+```json
+{
+  "success": true, "message": "OK",
+  "data": {
+    "distance_meters": 3100, "duration_seconds": 228,
+    "geometry": [[11.9559, 108.4466], [11.9669, 108.4531]],   // [lat, lng]
+    "instructions": [],
+    "crosses_hazard": true,     // optional — chỉ khi đội buộc phải đi xuyên vùng cảnh báo chặn đường
+    "hazards_crossed": [{ "id": "uuid", "type": "landslide", "radius_meters": 200 }]   // optional, đi kèm crosses_hazard
+  }
+}
+```
+**200 OK — chưa có tuyến để vẽ**: `{ "success": true, "data": null, "message": "Chưa có tuyến đường của đội cứu hộ" }`
+(ngoại lệ `data:null` như `mine/active`, xem Mục 0). Xảy ra khi SOS chưa giao đội (`pending`), đội chưa gửi GPS lần nào,
+đội đã tới nơi (`arrived`) hoặc SOS đã kết thúc, hoặc OpenRouteService lỗi/hết quota/mất mạng — backend nuốt lỗi vì đây
+chỉ là thông tin phụ, không được làm hỏng màn theo dõi SOS (vẫn còn trạng thái + chấm vị trí đội).
+
+Backend cache kết quả thành công trong RAM 25 giây theo SOS (nên số liệu có thể trễ ~25 giây + chu kỳ gửi GPS 30 giây
+của đội; lần lỗi không được cache). Mỗi lượt không cache tốn 1 lượt OpenRouteService (2 lượt khi bị cảnh báo chặn).
+
 ### PATCH /api/sos/:id/cancel
 Role: `victim`, phải là chủ SOS (`403` nếu không phải).
 
@@ -397,6 +443,48 @@ Role: `victim`, phải là chủ SOS (`403` nếu không phải).
 lên `true` khi `late_cancel_count` đạt ngưỡng 3 (`users.is_flagged`). Lỗi `400` nếu SOS đã ở
 trạng thái kết thúc (`resolved`/`cancelled`/`false_alarm`). Message trả về đổi thành
 `"Đã hủy SOS. Cảnh báo: tài khoản đã huỷ trễ nhiều lần và bị đánh dấu."` khi `accountFlagged`.
+
+### PATCH /api/sos/:id/triage
+Role: `victim`, phải là chủ SOS (`403` nếu không). 10 lần/giờ. Câu hỏi nhanh để xếp **mức độ khẩn cấp**
+(CLAUDE.md Mục 15.37, bảng câu hỏi + cách tính: `docs/phan-loai-muc-do-sos.md`). Gửi SAU `POST /api/sos` — không bao
+giờ làm chậm việc gửi SOS.
+
+**Body**
+```json
+{
+  "fireLocation": "forest",   // CHỈ cho SOS loại fire: building | forest. Loại khác gửi → 400
+  "items": ["mac_ket"],        // mã câu đã chọn (≤ 20, mỗi mã ≤ 40 ký tự); mảng rỗng = không câu nào đúng.
+                                // Mã lạ / không thuộc nhóm câu hỏi của loại SOS đó → 400
+  "peopleCount": 2             // optional, số nguyên 1..500; ≥ 3 người thì cấp +1
+}
+```
+Danh mục mã câu hỏi: `backend/src/sos/triage/sos-triage.ts` (frontend có bản sao `constants/sosPhanLoai.ts`, test
+khoá hai bên trùng khít). Cấp = cấp cao nhất trong các câu có cấp đã chọn (không chọn câu nào → cấp mặc định theo
+loại), cộng 1 cho mỗi câu “làm nặng thêm” và khi ≥ 3 người, tối đa 4.
+
+**200 OK**
+```json
+{ "success": true, "message": "Đã ghi nhận thông tin tình huống",
+  "data": { "sosId": "uuid", "severity": 4, "severitySource": "triage", "peopleCount": 2 } }
+```
+Gửi lại được (ghi đè câu trả lời cũ). Nếu điều phối đã chỉnh cấp (`severitySource = commander`) thì câu trả lời
+vẫn được lưu nhưng **cấp giữ nguyên**. SOS đã kết thúc → `400`. Ghi `sos_timeline` action `triage`, phát socket
+`sos:severity-updated`.
+
+### PATCH /api/sos/:id/severity
+Role: `commander`. Điều phối chốt mức độ sau khi gọi xác minh.
+
+**Body**
+```json
+{ "severity": 2, "note": "Đã gọi, đám cháy nhỏ" }   // severity: số nguyên 1|2|3|4; note optional ≤ 200 ký tự
+```
+**200 OK** — `data` cùng dạng `/triage`, `severitySource: "commander"`. SOS đã kết thúc → `400`. Ghi `sos_timeline`
+action `severity_changed` (`note`: “Điều phối chỉnh mức độ: cấp X → cấp Y. Lý do: …”), phát `sos:severity-updated`.
+
+**Các field mức độ trong response SOS** (`GET /api/sos`, `/:id`, `/mine/active`, `POST /api/sos`): `severity` (1–4; SOS
+tạo trước `gis/15` và backend cũ có thể `null`/thiếu → frontend lấy cấp mặc định theo loại), `severity_source`
+(`default` | `triage` | `commander`), `people_count`; chi tiết (`/:id`, `/mine/active`) thêm `triage_answers`
+(`{ fireLocation?, items, peopleCount?, answeredAt }` hoặc `null`). `sos:new` mang `severity`.
 
 ### PATCH /api/sos/:id/assign
 Role: `commander`.
@@ -519,7 +607,9 @@ Role: `rescuer`. Tuyến đường bộ THẬT từ vị trí rescuer tới nạ
     "distance_meters": 1626,
     "duration_seconds": 145,
     "geometry": [[11.94, 108.44], [11.941, 108.441]],
-    "instructions": [{ "text": "Rẽ phải vào Trần Phú", "distance_meters": 500 }]
+    "instructions": [{ "text": "Rẽ phải vào Trần Phú", "distance_meters": 500 }],
+    "crosses_hazard": true,   // optional — CHỈ có khi không có đường nào tránh được vùng cảnh báo chặn đường (xem dưới)
+    "hazards_crossed": [{ "id": "uuid", "type": "landslide", "radius_meters": 200 }]   // optional, đi kèm crosses_hazard
   }
 }
 ```
@@ -537,11 +627,19 @@ lỗi hệ thống — frontend tự lùi về đường chim bay (`utils/geo.ts
 `routingService.ts`/`http.ts` cờ `khongHienToastLoi`). Cả lỗi 400 lẫn 503 đều bị nuốt ở
 `routingService.ts` phía frontend — không phân biệt 2 trạng thái này, cùng lùi về chim bay.
 
-Khi có cảnh báo/chặn đường đang active (xem `/api/hazards` bên dưới), request gửi ORS kèm
+Khi có cảnh báo đỏ (`blocked`) đang active (xem `/api/hazards` bên dưới), request gửi ORS kèm
 thêm `options.avoid_polygons` (MultiPolygon, buffer PostGIS quanh mỗi cảnh báo theo bán kính
-mét thật) — thuật toán tự tránh vùng đó. **⚠️ Tham số này chưa được xác nhận trực tiếp với ORS
-thật** (ORS không kết nối được lúc viết tính năng, xem CLAUDE.md Mục 15.14) — nếu ORS từ chối
-vì lý do bất kỳ, response vẫn rơi vào đúng nhánh 503 ở trên, không có mã lỗi riêng.
+mét thật) — thuật toán tự tránh vùng đó (đã xác nhận với ORS thật, CLAUDE.md Mục 15.14). Cảnh báo
+vàng (`caution`) không vào `avoid_polygons`.
+
+**Không có đường nào tránh được vùng cảnh báo (từ 2026-12-10, CLAUDE.md Mục 15.35).** `avoid_polygons`
+là ràng buộc CỨNG: nếu các vùng chặn cắt hết lối ra/vào của điểm đầu hoặc điểm cuối, ORS trả `404` mã
+`2009` "Route could not be found". Trước đây backend gộp lỗi này vào `503` nên màn hình rescuer chỉ còn
+đường chim bay nét đứt. Nay backend thử lại MỘT lần KHÔNG né vùng cảnh báo rồi trả tuyến đó kèm
+`crosses_hazard: true` + `hazards_crossed` (các cảnh báo đỏ mà đường đi cắt vào, tra bằng PostGIS
+`ST_DWithin` theo bán kính từng cảnh báo; có thể rỗng nếu tra DB lỗi). Frontend vẽ cam nét đứt thay vì
+xanh liền, không vẽ tuyến thay thế (cũng không né vùng đó) và ghi rõ "xuyên vùng cảnh báo" ở chú thích bản
+đồ + thẻ nhiệm vụ. `503` giờ chỉ còn khi chính lần thử không né cũng không có tuyến.
 
 ### GET /api/hazards
 Cảnh báo/chặn đường đang hoạt động (sạt lở, cây đổ, ngập lụt, nguy hiểm khác). Mọi role đã
@@ -758,6 +856,10 @@ không có error event nào bắn ra — phía frontend chỉ thấy `disconnect
 Room được tự động join theo JWT payload, **frontend không tự `emit('join', ...)`**:
 - `ward:{wardCode}` — nếu user có `wardCode`
 - `province:lamdong` — nếu `role === 'commander'`
+
+`sos:severity-updated` (CLAUDE.md Mục 15.37) — `{ sosId, severity, severitySource, peopleCount, wardCode, assignedTeamId?,
+updatedAt }`, gửi cùng các phòng với `sos:updated`. Là event RIÊNG (không gộp vào `sos:updated`) vì các handler
+`sos:updated` hiện toast “đổi trạng thái”.
 
 Danh sách event + payload: dùng đúng `SOCKET_EVENTS` từ `shared/socket-events.types.ts`,
 không tự định nghĩa lại tên event hay field (xem checklist tích hợp Phase 1/4 tại

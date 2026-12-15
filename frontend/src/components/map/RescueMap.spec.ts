@@ -352,3 +352,72 @@ describe('RescueMap — lớp của main vẫn hiện cùng gom cụm/bản đ�
     vong.mockRestore()
   })
 })
+
+// Tuyến đường bộ thật (OpenRouteService) của đội cứu hộ. Khi KHÔNG có đường tránh vùng cảnh báo chặn đường,
+// backend trả tuyến đi xuyên vùng kèm crosses_hazard — phải vẽ khác tuyến bình thường (cam, nét đứt) để người
+// đi biết mà thận trọng, chứ không lẫn với đường xanh an toàn.
+describe('RescueMap — tuyến đường bộ của đội cứu hộ', () => {
+  const ROUTE = { from: { lat: 11.9559, lng: 108.4466 }, to: { lat: 11.9669, lng: 108.4531 } }
+  const TUYEN = {
+    distance_meters: 3100,
+    duration_seconds: 228,
+    geometry: [
+      [11.9559, 108.4466],
+      [11.9615, 108.45],
+      [11.9669, 108.4531]
+    ] as [number, number][],
+    instructions: [],
+    alternate_geometry: [
+      [11.9559, 108.4466],
+      [11.96, 108.44],
+      [11.9669, 108.4531]
+    ] as [number, number][],
+    alternate_distance_meters: 3500
+  }
+  const kieuCacDuong = (spy: { mock: { calls: readonly unknown[][] } }) =>
+    spy.mock.calls.map((c) => c[1] as L.PolylineOptions)
+
+  function veTuyen(routeThat: typeof TUYEN & { crosses_hazard?: boolean; hazards_crossed?: unknown[] }) {
+    const polyline = vi.spyOn(L, 'polyline')
+    wrapper = mount(RescueMap, {
+      props: {
+        sosList: [sos('a', 'assigned', 11.9669, 108.4531)],
+        teams: [],
+        route: ROUTE,
+        routeThat: routeThat as never
+      },
+      attachTo: document.body
+    })
+    return polyline
+  }
+
+  afterEach(async () => {
+    // Leaflet vẽ lại canvas ở khung hình kế tiếp (requestAnimationFrame ≈ 16 ms trong jsdom). Phải chờ nó chạy XONG
+    // trước khi gỡ bản đồ: gỡ trước thì khung hình đó chạy trên canvas đã mất ngữ cảnh và ném "Cannot read properties
+    // of undefined" ở timer — vitest báo "Unhandled Errors" và cả lần chạy đỏ dù mọi test đều qua.
+    await new Promise((r) => setTimeout(r, 40))
+    vi.restoreAllMocks()
+  })
+
+  it('tuyến bình thường → xanh liền nét + tuyến thay thế xanh nhạt', () => {
+    const kieu = kieuCacDuong(veTuyen(TUYEN))
+
+    expect(kieu.some((k) => k.color === '#2563eb' && !k.dashArray)).toBe(true)
+    expect(kieu.some((k) => k.color === '#93c5fd')).toBe(true)
+    expect(kieu.some((k) => k.color === '#f59e0b')).toBe(false)
+  })
+
+  it('tuyến xuyên vùng cảnh báo → cam nét đứt, KHÔNG vẽ tuyến thay thế (cũng không tránh được vùng đó)', () => {
+    const kieu = kieuCacDuong(
+      veTuyen({
+        ...TUYEN,
+        crosses_hazard: true,
+        hazards_crossed: [{ id: 'h1', type: 'landslide', radius_meters: 200 }]
+      })
+    )
+
+    expect(kieu.some((k) => k.color === '#f59e0b' && !!k.dashArray)).toBe(true)
+    expect(kieu.some((k) => k.color === '#2563eb')).toBe(false)
+    expect(kieu.some((k) => k.color === '#93c5fd')).toBe(false)
+  })
+})

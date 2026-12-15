@@ -234,7 +234,8 @@ rescue-gis-lamdong/
 │   ├── 06-seed-demo-users.sql          07-add-location-estimated.sql
 │   ├── 08-fix-stuck-team-data.sql      09-add-dam-rong-2.sql  09-create-road-hazards.sql
 │   ├── 10-hazard-reports-and-severity.sql   11-hazard-reports-dedupe.sql
-│   └── 12-create-sos-images.sql        13-create-push-subscriptions.sql
+│   ├── 12-create-sos-images.sql        13-create-push-subscriptions.sql
+│   └── 14-add-phone-verified.sql       15-add-sos-severity.sql
 │      (KHÔNG có gis/queries.sql — SQL PostGIS viết thẳng trong các *.service.ts, có tham số)
 │
 ├── backend/src/                       ← NestJS, mỗi thư mục 1 module
@@ -344,6 +345,10 @@ users.is_flagged BOOLEAN DEFAULT false           -- gis/05: chỉ cảnh báo, K
 sos_requests.location_estimated BOOLEAN DEFAULT false  -- gis/07: GPS lỗi/kém/báo hộ ghim tay
 road_hazards.severity VARCHAR(10) DEFAULT 'blocked'    -- gis/10: 'blocked' (đỏ, tuyến né) | 'caution' (vàng)
 hazard_reports.duplicate_of UUID → hazard_reports.id   -- gis/11: gộp báo cáo trùng ≤100m
+sos_requests.severity SMALLINT 1..4 (NULL được)        -- gis/15: mức độ khẩn cấp (Mục 15.37)
+sos_requests.severity_source VARCHAR(10) DEFAULT 'default'  -- gis/15: 'default' | 'triage' | 'commander'
+sos_requests.people_count SMALLINT 1..500              -- gis/15: số người cần cứu (nạn nhân khai)
+sos_requests.triage_answers JSONB                      -- gis/15: câu trả lời phân loại của nạn nhân
 ```
 
 ### Bảng mới (2026-09 → 10)
@@ -370,7 +375,7 @@ Mọi bảng mới bật RLS và **không** có policy → chỉ backend (DATABA
 
 ## 7. API Endpoints
 
-> Cập nhật 2026-10-15 theo đúng 43 route trong code (+ `/api/tiles` 2026-11-25 = 44, + `/api/geocode/reverse` 2026-11-26 = 45). Chi tiết request/response: `docs/api-contract.md`.
+> Cập nhật 2026-10-15 theo đúng 43 route trong code (+ `/api/tiles` 2026-11-25 = 44, + `/api/geocode/reverse` 2026-11-26 = 45, + `/triage` + `/severity` 2026-12-13 = 47). Chi tiết request/response: `docs/api-contract.md`.
 > "JWT" = mọi role đã đăng nhập.
 
 ```
@@ -394,7 +399,10 @@ GET    /api/sos                          — Danh sách SOS (rescuer/commander)
 GET    /api/sos/mine/active              — SOS đang hoạt động của tôi (victim, khôi phục UI sau F5)
 GET    /api/sos/mine/history             — Lịch sử SOS của tôi (victim)
 GET    /api/sos/:id                      — Chi tiết SOS + timeline (JWT, kiểm quyền theo role)
+GET    /api/sos/:id/team-route           — Đường bộ + thời gian đến của đội được giao tới nạn nhân (victim, chủ SOS — Mục 15.35)
 PATCH  /api/sos/:id/cancel               — Victim huỷ SOS (victim)
+PATCH  /api/sos/:id/triage               — Nạn nhân trả lời câu hỏi nhanh → tính mức độ 1–4 (victim, chủ SOS — Mục 15.37)
+PATCH  /api/sos/:id/severity             — Điều phối chỉnh mức độ khẩn cấp (commander — Mục 15.37)
 PATCH  /api/sos/:id/assign               — Phân công đội (commander)
 PATCH  /api/sos/:id/status               — Cập nhật tiến độ (rescuer)
 POST   /api/sos/:id/image                — Đính ảnh hiện trường (victim)
@@ -410,7 +418,7 @@ GET    /api/rescue-teams                 — Danh sách đội (rescuer/commande
 PATCH  /api/rescue-teams/:id/location    — Cập nhật GPS đội, mỗi 30 giây (rescuer)
 PATCH  /api/rescue-teams/:id/status      — Cập nhật trạng thái đội (rescuer)
 
-GET    /api/routing/route                — Tuyến đường bộ OpenRouteService, né cảnh báo đỏ (rescuer)
+GET    /api/routing/route                — Tuyến đường bộ OpenRouteService, né cảnh báo đỏ; không né được thì đi xuyên + cờ crosses_hazard (rescuer — Mục 15.35)
 
 GET    /api/hazards                      — Cảnh báo đang hoạt động (JWT)
 GET    /api/hazards/all                  — Mọi cảnh báo, gồm đã gỡ (commander)
@@ -444,6 +452,8 @@ GET    /api/system/activity              — Nhật ký hoạt động (commande
 'sos:updated'          // SosUpdatedPayload — trạng thái SOS đổi (tạo/tự phân công, phân công tay,
                        //   rescuer đổi tiến độ, victim HUỶ — Mục 15.26)
 'team:location-updated'// TeamLocationPayload — GPS đội cứu hộ
+'sos:severity-updated' // SosSeverityUpdatedPayload — mức độ khẩn cấp đổi (nạn nhân trả lời / điều phối chỉnh),
+                       //   cùng phòng với sos:updated; event riêng để không hiện toast "đổi trạng thái" (Mục 15.37)
 'notification:system'  // SystemNotificationPayload — tạo/gỡ cảnh báo chặn đường
 'hazard-report:new'     // HazardReportNewPayload — báo cáo cộng đồng mới/được gộp (CHỈ province:lamdong)
 'hazard-report:reviewed'// HazardReportReviewedPayload — commander vừa duyệt/từ chối (CHỈ province:lamdong)
@@ -1130,6 +1140,9 @@ có thể bị sạt lở chặn mà vẫn được tự động phân công; ch
   vẫn không có đường → không liên quan cảnh báo, giữ đội gần nhất chim bay (không bỏ rơi SOS).
 - ORS lỗi/hết quota → lùi về đội gần nhất chim bay. Mọi đội đều bị chặn ở cả 2 tầng → SOS giữ `pending`
   (log cảnh báo), commander phân công tay.
+  ⚠️ **Cập nhật 2026-12-10 (Mục 15.35):** đội chỉ có đường XUYÊN vùng cảnh báo không còn bị loại hẳn — hết cả 2
+  tầng mà không đội nào có đường sạch thì giao đội xuyên nhanh nhất (ghi rõ trong timeline) thay vì để `pending`.
+  Dòng trên giữ làm lịch sử audit.
 - Module: có vòng Sos → Routing → Hazards → Sos nên 3 module dùng `forwardRef`.
 
 **Kiểm chứng:** 90 test BE (thêm 9: 6 cho `pickBestTeamByRoad`, 3 cho auto-assign) + lint/build sạch. Test thật với
@@ -1168,7 +1181,8 @@ không phải sang Google Maps không? Rà lại code thật thì cả hai đề
   cách/thời gian. Bản đồ rescuer chỉ hiện khi đang có nhiệm vụ.
 - **Phía nạn nhân** (Mục 15.11 Fix #2): chấm xanh dương "Đội cứu hộ được phân công" ngay trên bản đồ `/map`, cập nhật
   bằng poll 20 giây nên trễ tối đa ~50 giây; chỉ có vị trí, không có đường/thời gian đến. Không dùng Google Maps ở
-  bất kỳ chỗ nào của phía nạn nhân.
+  bất kỳ chỗ nào của phía nạn nhân. ⚠️ **Cập nhật 2026-12-10 (Mục 15.35):** nạn nhân nay cũng thấy đường bộ +
+  thời gian đến của đội (`GET /api/sos/:id/team-route`).
 - **Kiểm chứng**: `RescuerView.spec.ts` mới (7 test, viết trước, đỏ 7/7 rồi xanh; FE tổng 62 test), eslint + vue-tsc +
   build sạch. Trên app thật, dùng một nhiệm vụ thử chèn bằng SQL trực tiếp (KHÔNG qua API nên không gọi eSMS, không phát
   socket; đã xoá ngay sau đó, DB về 0 SOS đang hoạt động): ORS hoạt động → 0 link, đường liền `#2563eb` + tuyến thay thế
@@ -1460,8 +1474,8 @@ build sạch; boot thật `node dist/main.js` → 6 route mới được map, g�
   hình chính, iOS ≥ 16.4). Mới có unit + e2e với `web-push` giả lập.
 - [ ] Chưa báo trưởng đội khi nạn nhân **huỷ** SOS đang được giao (socket đã báo nếu đang mở app).
 - [ ] Không giới hạn số thiết bị/người trong `push_subscriptions`.
-- [ ] `npm audit` báo 10 lỗ hổng (axios, multer, express...) — **có sẵn từ trước**, không cái nào
-  từ `web-push`.
+- [x] `npm audit` báo 10 lỗ hổng (axios, multer, express...) — **có sẵn từ trước**, không cái nào
+  từ `web-push`. — **Kiểm lại 2026-12-03:** `npm audit --omit=dev` (chỉ phần chạy production) còn đúng 1 lỗ hổng: `ws` < 8.22.3 (cao, DoS cạn bộ nhớ qua gói pong — server Socket.IO dùng). Đã vá bằng `npm audit fix` (không `--force`) → backend production 0 lỗ hổng. Còn lại chỉ ở công cụ dev/test (jest, minimatch, glob, tinypool trong vitest; muốn vá phải nâng major `@nestjs/cli`/vitest) — không chạy trên production. Frontend: `ws` chỉ là phụ thuộc Node của `socket.io-client`, không vào bản build trình duyệt; KHÔNG làm theo gợi ý hạ xuống `socket.io-client@4.2.0`.
 
 ### 15.25 Công tắc tắt SMS khi chạy thử — `SMS_DRY_RUN` (2026-10-15)
 
@@ -1730,7 +1744,149 @@ Cùng nhánh `feature/ui-chi-huy-sos-canh-bao`. **Có sửa backend (auth, users
 - Còn nợ: [ ] chưa thử trên điện thoại thật (kéo bản đồ sát biên); [ ] bộ đếm sai mật khẩu chưa dùng chung khi
   chạy nhiều instance backend.
 
-### 15.35 Giao diện điện thoại + bỏ marker minh hoạ, thanh thống kê và bảng chú thích ở /map (2026-12-03)
+### 15.35 Bug thật đã sửa (2026-12-10) — nạn nhân không thấy đường đi, SOS kẹt `pending`, rescuer chỉ còn đường chim bay khi cảnh báo chặn mất lối ra
+
+Báo từ bản deploy (Vercel + Render + Supabase): đăng ký tài khoản, gọi cứu trợ → bản đồ nạn nhân không hiện đường
+đi kiểu Google Maps/Grab; ảnh chụp màn hình rescuer chỉ có đường thẳng nét đứt. Điều tra bằng đọc DB thật (chỉ
+SELECT) + gọi lại ORS thật, không đoán. Nhánh `fix/duong-di-khi-bi-canh-bao-chan` cắt từ `main` `4bfea59`.
+- **Nguyên nhân (4 mắt xích, đều có số đo):**
+  1. 3 cảnh báo đỏ đang hoạt động (2 sạt lở + 1 cây đổ, bán kính 200 m, do tài khoản commander thử tạo 18–25/11)
+     làm `avoid_polygons` của ORS thành ràng buộc CỨNG không thoả được: ORS trả `404` mã `2009` "Route could not
+     be found" cho tuyến đội Lâm Viên 1 → SOS. Chỉ cần sạt lở `7263fe0b` là đủ hỏng (đường tới nạn nhân phải đi
+     qua vùng này); bỏ riêng nó thì 2 vùng còn lại ORS né được (3,10 km, ~4 phút).
+  2. `RoutingService.findRoute` nuốt lỗi đó thành `503` → `RescuerView` lùi về đường thẳng nét đứt.
+  3. Auto-assign: `pickBestTeamByRoad` coi đội duy nhất còn rảnh là "bị chặn" và loại (Mục 15.14.1 từng chủ ý "loại
+     đội bị chặn") → một SOS `fire` gửi 14:29 ngày 26/11 kẹt `pending` suốt, không đội nào được giao.
+  4. Phía nạn nhân vốn chỉ có ghim SOS + chấm đội, KHÔNG có đường/thời gian đến (`/api/routing/route` chỉ role
+     `rescuer`) — dù ORS tốt, nạn nhân cũng không thấy đường.
+- **Phát hiện kèm theo:** 2 đội (Xuân Hương 1 và 2) kẹt `busy` mà không có SOS nào đang chạy (từ 08/11 và 06/10 lúc
+  10:16 giờ VN) nên cũng không nhận được SOS. Nguyên nhân chưa chứng minh được — khả năng cao là dữ liệu thử bị xoá
+  bằng SQL: `cancel()` mới nhả đội, xoá SOS bằng SQL thì KHÔNG (cùng phút với lần thử giao diện ở Mục 15.18, nơi
+  chèn rồi xoá SOS thử bằng SQL). **Dọn dữ liệu thử bằng SQL phải tự `UPDATE rescue_teams SET status='available'`.**
+- **Đã sửa — 3 việc** (`docs/api-contract.md` Mục 2 + 3 cập nhật theo):
+  1. **Không có đường tránh → vẫn có đường, nói rõ là xuyên vùng cảnh báo.** `RoutingService.findRoute`: ORS
+     `404`/`2009` khi có `avoid_polygons` → thử lại MỘT lần KHÔNG né, trả tuyến kèm `crosses_hazard: true` +
+     `hazards_crossed` (`HazardsService.findCrossedBy`: cảnh báo đỏ mà đường đi cắt vào, PostGIS `ST_DWithin` theo
+     bán kính từng cảnh báo; tra DB lỗi → mảng rỗng). `503` giờ chỉ còn khi chính lần không né cũng không có tuyến.
+     FE: `RescueMap` vẽ cam nét đứt (không vẽ tuyến thay thế — nó cũng không né), `RescuerView` ghi "⚠ xuyên vùng
+     cảnh báo chặn đường" ở thẻ nhiệm vụ + chú thích bản đồ nêu loại cảnh báo (VD "Sạt lở"). Cam = "có đường
+     nhưng thận trọng", xanh liền = đã né hết, xám nét đứt = không có đường bộ nào.
+  2. **Auto-assign không bỏ SOS `pending` chỉ vì cảnh báo.** `pickBestTeamByRoad` thêm mode `through_hazard`. Thứ tự
+     ưu tiên: đường tránh được cảnh báo > đội chưa kết luận được (ORS lỗi/điểm không gần đường — giữ hành vi cũ) >
+     đường xuyên vùng cảnh báo nhanh nhất. Đội xuyên chỉ dùng khi hết CẢ 2 tầng (10/20 km) mà không có đội đường sạch
+     — đội đường sạch ở tầng 20 km thắng đội xuyên ở tầng 10 km, vì xuyên sạt lở có thể không đi nổi. `sos_timeline`
+     ghi "KHÔNG có đường tránh vùng cảnh báo chặn đường — tuyến đi xuyên vùng cảnh báo, cần thận trọng". SOS giờ chỉ
+     còn `pending` khi không có đội `available` nào trong 20 km. **Đánh đổi có chủ đích:** SOS đã tự giao thì
+     commander KHÔNG đổi đội được (`PATCH /:id/assign` chỉ nhận `pending`) — xem "Còn nợ".
+  3. **Nạn nhân thấy đường + thời gian đội đang tới (kiểu Grab).** Endpoint mới `GET /api/sos/:id/team-route` (role
+     `victim`, chỉ chủ SOS, 30/phút): tuyến từ vị trí GPS gần nhất của đội tới nạn nhân, bản nhẹ
+     (`findRoute(..., { detailed: false })` — không chỉ dẫn rẽ/tuyến thay thế/`language`), cache RAM 25 giây theo SOS
+     (chỉ cache lần thành công), `data:null` khi chưa có đội/đội chưa gửi GPS/đã `arrived`/SOS kết thúc/ORS lỗi.
+     FE `useSos`: lấy tuyến NGAY khi SOS vừa được giao đội (kết quả tạo SOS đã `assigned`, socket báo vừa giao đội,
+     khôi phục sau F5) thay vì chờ lượt poll 20 giây; lần tải lỗi thì GIỮ tuyến cũ (không để đường biến mất rồi hiện
+     lại). `useLeafletMap.capNhatTuyenDoiToiNanNhan` vẽ xanh liền / cam nét đứt và tự thu khung nhìn đúng MỘT lần
+     (các lượt poll sau không giật bản đồ khi người dùng đang xem chỗ khác); `SosTrackerPanel` ghi "Theo đường bộ
+     còn ~3,1 km · dự kiến đến sau ~4 phút" + cảnh báo khi xuyên vùng. Thay thế câu "chỉ có vị trí, không có
+     đường/thời gian đến" ở Mục 15.18.
+- **Dữ liệu thật đã đổi (DB dùng chung — người dùng duyệt từng việc, 2026-12-10 ~19:52 giờ VN, 1 transaction):** gỡ
+  cảnh báo sạt lở `7263fe0b` (`is_active=false`, `resolved_at`); đặt Xuân Hương 1 và 2 về `available` (điều kiện bảo
+  vệ: đang `busy` VÀ không có SOS nào đang chạy). Ghi bằng SQL nên KHÔNG phát socket — màn hình đang mở cần F5.
+- **Kiểm chứng:** test viết trước, đỏ → xanh. BE: `npm test` 25 suite / 295 test, eslint (không `--fix`) + `nest build`
+  sạch; e2e mới `test/sos-team-route.e2e-spec.ts` (4 test, đỏ trước khi có endpoint). FE: 67 file / 427 test, eslint +
+  `npm run build` (có `vue-tsc`) sạch. Với ORS THẬT + DB THẬT (chỉ đọc): `findCrossedBy` đúng SQL; tuyến Lâm Viên 1 →
+  SOS y tế với cả 3 vùng chặn = 3,10 km / ~4 phút kèm `crosses_hazard`; `detailed:false` không có chỉ dẫn/tuyến thay
+  thế; `pickBestTeamByRoad` trả `through_hazard` (~7,6 phút); bỏ `7263fe0b` → tuyến thường, không cờ. Giao diện
+  (frontend từ nhánh + backend GIẢ dùng `RoutingService` thật và ORS thật, không đụng DB): nạn nhân desktop + điện
+  thoại 375×812, rescuer — có vùng chặn: cam nét đứt + cảnh báo; bỏ vùng chặn: xanh liền và tuyến tự đổi ở lượt poll
+  mà không giật khung nhìn; không còn link Google Maps; console không lỗi.
+- **Lỗi chỉ lộ khi thử ORS thật:** với `instructions:false`, ORS BỎ HẲN `properties.segments` → `findRoute` ném
+  "Cannot read properties of undefined (reading 'flatMap')". Mock trong test lúc đầu có `segments` nên test xanh giả;
+  sửa mock cho khớp ORS thật (đỏ) rồi mới sửa mã (`segments?`). Cùng bài học Mục 15.11: **mock phải khớp response THẬT.**
+- **Còn nợ / giới hạn:**
+  - [ ] Chưa thử trên điện thoại thật và trên bản deploy Vercel/Render (mới thử trình duyệt giả lập); cần deploy sau
+    khi merge. SOS đã kẹt `pending` từ trước không tự được giao lại (mã mới chỉ chạy lúc tạo SOS) — commander phân
+    công tay hoặc nạn nhân huỷ/gửi lại.
+  - [ ] **Quota ORS:** mỗi SOS đang có đội tốn ≤1 lượt tuyến/25 giây (+1 lượt "thử lại không né" khi bị chặn), cộng
+    lượt của rescuer (30 giây) và lúc tạo SOS (tới 3+5 đội) — free tier có hạn mức theo ngày/phút: đủ demo, chưa đủ
+    cho nhiều SOS đồng thời. Cache nằm trong RAM từng instance backend.
+  - [ ] **Commander chưa đổi được đội của SOS đã giao** — với SOS giao qua tuyến xuyên vùng cảnh báo mà người điều
+    phối thấy không đi nổi, chưa có cách giao lại.
+  - [ ] Đầu tuyến ORS là điểm trên đường gần đội nhất (ORS "snap", mặc định tới 350 m) nên có thể lệch chấm đội vài
+    chục–vài trăm mét; trên điện thoại, thẻ theo dõi (cao thêm do dòng cảnh báo) có thể che chấm đội — kéo bản đồ là thấy.
+  - [ ] Cảnh báo bán kính lớn đặt sát vị trí đội/nạn nhân làm ORS "không có đường tránh" — có thể nới
+    `avoid_polygons` cho vùng chứa điểm đầu/cuối (chưa làm, cần quyết định nghiệp vụ).
+
+### 15.36 Hạn chế đăng ký bằng số điện thoại bất kỳ — bước 1, chưa có OTP (2026-12-10)
+
+Trước đây `POST /api/auth/register` chỉ kiểm số dạng `0` + 9–10 chữ số → ai cũng đăng ký được bằng số
+của người khác, và script đăng ký hàng loạt chỉ vướng rate limit 3/giờ/IP. Chưa làm được OTP vì eSMS
+đang bị nhà mạng từ chối tin (docs/ket-qua-kiem-thu-va-hieu-nang.md, TC-12). Nhánh `feature/han-che-dang-ky-sdt`.
+- **Chỉ số di động Việt Nam:** `RegisterDto` regex `^0[35789]\d{8}$` (10 số, đầu 03/05/07/08/09), câu lỗi
+  tiếng Việt. Frontend `utils/soDienThoai.ts` chuẩn hoá (bỏ khoảng trắng/dấu, `+84`→`0`) và báo lỗi trước
+  khi gửi. `LoginDto`/`AdminCreateUserDto` CỐ Ý giữ regex cũ để tài khoản đã có vẫn đăng nhập được.
+- **CAPTCHA Cloudflare Turnstile** (miễn phí): `auth/captcha.service.ts` kiểm token qua `siteverify` TRƯỚC khi
+  đụng DB. Bật bằng `TURNSTILE_SECRET_KEY` (backend) + `VITE_TURNSTILE_SITE_KEY` (frontend) — phải bật CÙNG
+  LÚC; trống = tắt. Cloudflare không gọi được (mạng lỗi) → **cho qua** + log: chặn người dân tạo tài khoản lúc
+  thiên tai vì dịch vụ ngoài lỗi tệ hơn lọt vài tài khoản rác. Token dùng 1 lần — `TurnstileWidget.vue` tự xin
+  token mới sau mỗi lần gửi lỗi. CAPTCHA chỉ chặn bot, **không** chứng minh người dùng giữ số.
+- **Cờ `users.phone_verified`** (`gis/14-add-phone-verified.sql`): tự đăng ký → `false`; commander tạo ở trang
+  Người dùng → `true`; migration đặt `true` cho rescuer/commander đã có. `GET /api/sos`, `/api/sos/:id` trả
+  `victim_phone_verified`, socket `sos:new` trả `victimPhoneVerified` (sửa đủ 3 bản `socket-events.types.ts`).
+  Bảng điều phối, modal SOS, màn hình đội cứu hộ hiện nhãn vàng **"SĐT chưa xác minh"** khi cờ là `false`
+  (backend cũ không gửi cờ → không hiện). **Không chặn gửi SOS** (cùng lý do Mục 15.1 với `is_flagged`).
+- ⚠️ **Chạy `gis/14` trên Supabase TRƯỚC khi deploy backend này:** TypeORM SELECT mọi cột của entity `User`,
+  thiếu cột `phone_verified` là mọi truy vấn users lỗi 500 — đăng nhập hỏng hết.
+
+**Kiểm chứng (TDD đỏ → xanh):** BE 303 unit (thêm `captcha.service.spec.ts` 5 + đăng ký/SOS/users) + 62 e2e
+(`auth-register.e2e-spec.ts`: 4 số sai → 400, CAPTCHA sai → 400 không đụng DB), lint/build sạch. FE 434 test
+(thêm `soDienThoai.spec.ts`, 4 test `AuthModal`, 1 test nhãn ở `DashboardChiTietSos`), lint/build sạch.
+Thật: `CaptchaService` gọi Cloudflare với khoá thử `1x…AA` → qua, `2x…AA` → 400; Chrome headless + khoá thử
+site `1x00000000000000000000AA`: ô "Thành công!" hiện, số bàn `0212345678` bị chặn không gửi, `035 123 4567`
+gửi thành `0351234567` kèm token (API giả). `RescuerView.spec.ts` (đổi tiến độ) đỏ 1 lần khi chạy cả bộ
+song song, chạy riêng và chạy lại cả bộ 2 lần đều xanh — nghi chập chờn do thời gian, chưa điều tra.
+
+**Còn nợ:**
+- [ ] Chạy `gis/14` trên Supabase; tạo site Turnstile (khai báo tên miền Vercel), đặt 2 khoá trên Render + Vercel.
+- [ ] Chưa chạy với DB thật (cột chưa có trên Supabase) và chưa thử trên điện thoại thật.
+- [ ] Widget Turnstile rộng cố định 300 px — màn hình < 360 px có thể tràn modal.
+- [ ] Bước 2: OTP qua SMS/Zalo khi eSMS gửi được → `phone_verified = true`; tài khoản victim cũ vẫn `false`.
+- [ ] Trình duyệt không tải được script Cloudflare (bị chặn mạng) → không đăng ký được (backend chỉ cho qua khi
+  CHÍNH backend không gọi được Cloudflare).
+
+### 15.37 Phân loại mức độ khẩn cấp SOS cấp 1–4 (2026-12-13)
+
+Giảng viên yêu cầu phân tích sâu từng loại SOS theo mức độ (VD cháy, cháy rừng cấp 1–4). Nghiên cứu nguồn chính thống
++ bảng câu hỏi: `docs/phan-loai-muc-do-sos.md` (QĐ 18/2021/QĐ-TTg, NĐ 156/2018 Điều 46 cấp dự báo cháy rừng, START,
+MPDS...). Nhánh `feature/phan-loai-muc-do-sos` (cắt từ `main` `5c29c1b`, đã merge lại `main` sau PR #22 — Mục 15.36). TDD: mọi test mới viết trước, chạy đỏ rồi mới viết code.
+- **Thang 4 cấp:** 4 Nguy kịch · 3 Nghiêm trọng · 2 Trung bình · 1 Thấp. Cấp mặc định theo loại = đúng bảng cũ
+  (`sosMucDo.ts` trước đây) — SOS bỏ qua câu hỏi xếp y như trước, không ca nào bị hạ cấp.
+- **Câu hỏi hỏi SAU khi SOS đã gửi** (`SosPhanLoaiPanel.vue` trên `/map`), bỏ qua được (nhớ theo id SOS qua
+  `utils/khoLuuTru.ts`), không hiện khi SOS còn trong hàng đợi offline. Cháy hỏi "Cháy ở đâu?" trước (nhà/rừng — 2
+  bộ câu khác nhau, cháy rừng mặc định cấp 3); không thêm loại SOS mới. Có số người (≥ 3 → +1), nút gọi 114 (cháy) /
+  115 (y tế, đuối nước), sạt lở "chỉ chặn đường" gợi ý dùng báo cáo chặn đường.
+- **Backend tính cấp** (`backend/src/sos/triage/sos-triage.ts`, TS thuần): cấp cao nhất trong các câu có cấp đã chọn,
+  +1 mỗi câu "làm nặng thêm" và khi ≥ 3 người, tối đa 4. Frontend có bản sao `constants/sosPhanLoai.ts` chỉ để hiện
+  câu hỏi; `sosPhanLoai.spec.ts` import thẳng file backend — **sửa một bên mà quên bên kia là CI đỏ**.
+- **Điều phối chốt cấp** (`MucDoSosPanel.vue` trong modal Dashboard): thấy câu trả lời bằng câu chữ, chỉnh cấp + lý do.
+  Đã chỉnh tay thì nạn nhân trả lời lại cũng KHÔNG đổi cấp (vẫn lưu câu trả lời). Mọi thay đổi ghi `sos_timeline`
+  (`triage` / `severity_changed`) và phát `sos:severity-updated` (event riêng — handler `sos:updated` hiện toast).
+- **Chống bỏ quên ca cấp thấp** (chỉ hiển thị + xếp, không đổi DB): ca `pending` cấp 1 chờ ≥ 60 phút, cấp 2 chờ ≥ 30
+  phút được xếp như cấp trên, modal ghi rõ lý do. Dashboard đồng hồ 30 giây nên thứ tự tự đổi.
+- Rescuer thấy nhãn mức độ + số người trên thẻ nhiệm vụ. Nhãn `.muc-tag` chuyển lên `style.css` dùng chung.
+- **Thứ tự deploy:** chạy `gis/15-add-sos-severity.sql` trên Supabase TRƯỚC khi deploy backend. Cột `severity` cố ý
+  cho NULL để backend cũ vẫn INSERT được; frontend gặp NULL/thiếu thì lấy cấp mặc định theo loại.
+
+**Kiểm chứng:** BE 27 suite / 363 unit (`sos-triage.spec.ts` 55, `sos-severity.service.spec.ts` 13) + e2e
+`sos-severity` + `sos-socket` + `sos-team-route` 20/20 (HTTP thật, RolesGuard thật), lint/build sạch. FE 70 file /
+451 test, eslint + `vue-tsc` + build sạch. **Chưa chạy trên trình duyệt thật / DB thật** (chưa chạy `gis/15`).
+
+**Còn nợ / giới hạn:**
+- [ ] Chạy `gis/15` trên Supabase; thử trọn luồng trên điện thoại (gửi SOS → trả lời → Dashboard đổi cấp tức thì).
+- [ ] Câu trả lời do nạn nhân tự khai, có thể phóng đại — chỉ là cấp ban đầu, điều phối phải gọi xác minh.
+- [ ] Chưa dùng cấp để chọn đội theo chuyên môn (`specialties`) hay gửi push riêng cho ca cấp 4 (tài liệu mục 6.3–6.4).
+- [ ] Ngưỡng nâng cấp 60/30 phút và câu hỏi chưa được giảng viên duyệt (4 câu hỏi ở tài liệu mục 9).
+
+### 15.38 Giao diện điện thoại + bỏ marker minh hoạ, thanh thống kê và bảng chú thích ở /map (2026-12-03)
 
 Nhánh `fix/giao-dien-dien-thoai`, chỉ frontend.
 - **Bỏ dữ liệu minh hoạ**: `stores/mapData.ts` không còn 5 "điểm tiếp nhận" và 3 "báo cáo sự cố" giả — bắt đầu
@@ -1751,7 +1907,11 @@ Nhánh `fix/giao-dien-dien-thoai`, chỉ frontend.
 
 ---
 
-*Phiên bản: 2.25.0 — Cập nhật: 2026-12-03 (Mục 15.35 — giao diện điện thoại; bỏ marker minh hoạ, MapStats, MapLegend)*
+*Phiên bản: 2.28.0 — Cập nhật: 2026-12-15 (Mục 15.38, merge PR #24 — đổi số từ 15.35 — giao diện điện thoại; bỏ marker minh hoạ, MapStats, MapLegend)*
+*Phiên bản: 2.27.0 — Cập nhật: 2026-12-13 (Mục 15.37 — mức độ khẩn cấp SOS cấp 1–4: câu hỏi nhanh sau khi gửi, điều phối chỉnh cấp, `PATCH /api/sos/:id/triage|severity`, socket `sos:severity-updated`, migration `gis/15`)*
+*Phiên bản: 2.26.0 — Cập nhật: 2026-12-10 (Mục 15.36 — đăng ký chỉ nhận số di động VN, CAPTCHA Turnstile, cờ `phone_verified` + nhãn "SĐT chưa xác minh" trên thẻ SOS)*
+*Phiên bản: 2.25.0 — Cập nhật: 2026-12-10 (Mục 15.35 — khi cảnh báo chặn mất lối ra: rescuer vẫn có đường bộ (cam, xuyên vùng cảnh báo) thay vì đường chim bay, auto-assign không bỏ SOS `pending`, nạn nhân thấy đường + thời gian đội tới qua `GET /api/sos/:id/team-route`)*
+
 *Phiên bản: 2.24.0 — Cập nhật: 2026-11-26 (merge PR #15 với main: mục của PR đổi số 15.28–15.30 → 15.32–15.34; tra tên đường chuyển qua backend `GET /api/geocode/reverse`)*
 *Phiên bản: 2.23.0 — Cập nhật: 2026-11-25 (Mục 15.31 — nguồn tile chính Stadia Maps `outdoors`, openstreetmap.fr dự phòng qua cầu dao chung với proxy)*
 *Phiên bản: 2.22.0 — Cập nhật: 2026-11-25 (Mục 15.30 — chia sẻ phiên đăng nhập giữa các tab qua BroadcastChannel; ghi lý do không dùng cookie httpOnly với tên miền mặc định)*

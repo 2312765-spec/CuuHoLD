@@ -4,17 +4,19 @@
 // offline (gửi tạm → thay bằng dữ liệu thật khi có mạng).
 
 import { defineComponent, h } from 'vue'
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useSos } from './useSos'
 import * as sosService from '@/services/sosService'
-import type { CreateSosResult, CancelSosResult, SosRequest } from '@/types'
+import type { CreateSosResult, CancelSosResult, SosRequest, RouteResult } from '@/types'
 
 vi.mock('@/services/sosService', () => ({
   guiSos: vi.fn(),
   huySos: vi.fn(),
   xemChiTietSos: vi.fn(),
-  xemSosDangHoatDongCuaToi: vi.fn()
+  xemSosDangHoatDongCuaToi: vi.fn(),
+  layTuyenDoiToiNanNhan: vi.fn(),
+  guiPhanLoaiSos: vi.fn()
 }))
 
 // useSos() gọi onUnmounted() để dọn interval polling — cần một component instance THẬT
@@ -232,5 +234,238 @@ describe('useSos', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  // ---- Đường đội cứu hộ đang tới (kiểu Grab) + làm mới NGAY khi vừa được giao đội ----
+  // Bản deploy 11/2026: nạn nhân vừa gửi SOS (đã được tự động giao đội ngay lúc tạo) phải chờ tới 20 giây mới
+  // thấy đội — nhìn như "không hiện gì". Giờ làm mới ngay, và kèm luôn đường đi + thời gian đến.
+  const TUYEN: RouteResult = {
+    distance_meters: 3100,
+    duration_seconds: 228,
+    geometry: [
+      [11.95, 108.45],
+      [11.9, 108.4]
+    ],
+    instructions: []
+  }
+
+  it('lượt poll: đã có đội + vị trí đội → tải tuyến đội → nạn nhân và lưu vào activeSos.tuyenDoi', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU) // pending
+      vi.mocked(sosService.xemChiTietSos).mockResolvedValue(CHI_TIET_MAU)
+      vi.mocked(sosService.layTuyenDoiToiNanNhan).mockResolvedValue(TUYEN)
+      const sos = setupUseSos()
+      await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+      expect(sos.activeSos.value?.tuyenDoi).toBeUndefined()
+
+      await vi.advanceTimersByTimeAsync(20000)
+
+      expect(sosService.layTuyenDoiToiNanNhan).toHaveBeenCalledWith('sos-1')
+      expect(sos.activeSos.value?.tuyenDoi).toEqual(TUYEN)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('SOS vừa gửi ĐÃ được tự động giao đội → làm mới ngay (không chờ 20 giây): thấy vị trí đội + tuyến', async () => {
+    vi.mocked(sosService.guiSos).mockResolvedValue({ ...KET_QUA_MAU, status: 'assigned' })
+    vi.mocked(sosService.xemChiTietSos).mockResolvedValue(CHI_TIET_MAU)
+    vi.mocked(sosService.layTuyenDoiToiNanNhan).mockResolvedValue(TUYEN)
+    const sos = setupUseSos()
+
+    await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+    await flushPromises()
+
+    expect(sos.activeSos.value).toMatchObject({
+      teamLat: 11.95,
+      teamLng: 108.45,
+      assignedTeamId: 'team-1',
+      tuyenDoi: TUYEN
+    })
+  })
+
+  it('SOS vẫn pending (chưa có đội) → không hỏi server hay tải tuyến ngay lúc gửi', async () => {
+    vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+    const sos = setupUseSos()
+
+    await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+    await flushPromises()
+
+    expect(sosService.xemChiTietSos).not.toHaveBeenCalled()
+    expect(sosService.layTuyenDoiToiNanNhan).not.toHaveBeenCalled()
+  })
+
+  it('socket báo vừa được giao đội (commander phân công tay) → làm mới ngay, không chờ lượt poll', async () => {
+    vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+    vi.mocked(sosService.xemChiTietSos).mockResolvedValue(CHI_TIET_MAU)
+    vi.mocked(sosService.layTuyenDoiToiNanNhan).mockResolvedValue(TUYEN)
+    const sos = setupUseSos()
+    await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+
+    sos.capNhatTuSocket({
+      sosId: 'sos-1',
+      status: 'assigned',
+      wardCode: '24781',
+      assignedTeamId: 'team-1',
+      updatedAt: '2026-01-01T00:01:00.000Z'
+    })
+    await flushPromises()
+
+    expect(sos.activeSos.value).toMatchObject({ teamLat: 11.95, tuyenDoi: TUYEN })
+  })
+
+  it('lần tải tuyến sau thất bại (null do ORS chập chờn) → GIỮ tuyến cũ, không để đường biến mất', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+      vi.mocked(sosService.xemChiTietSos).mockResolvedValue(CHI_TIET_MAU)
+      vi.mocked(sosService.layTuyenDoiToiNanNhan)
+        .mockResolvedValueOnce(TUYEN)
+        .mockResolvedValueOnce(null)
+      const sos = setupUseSos()
+      await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+
+      await vi.advanceTimersByTimeAsync(20000) // lượt 1: có tuyến
+      await vi.advanceTimersByTimeAsync(20000) // lượt 2: null
+
+      expect(sosService.layTuyenDoiToiNanNhan).toHaveBeenCalledTimes(2)
+      expect(sos.activeSos.value?.tuyenDoi).toEqual(TUYEN)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('đội chưa gửi GPS (không có vị trí đội) → không tải tuyến', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+      vi.mocked(sosService.xemChiTietSos).mockResolvedValue({
+        ...CHI_TIET_MAU,
+        team_lat: null,
+        team_lng: null
+      })
+      const sos = setupUseSos()
+      await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+
+      await vi.advanceTimersByTimeAsync(20000)
+
+      expect(sosService.layTuyenDoiToiNanNhan).not.toHaveBeenCalled()
+      expect(sos.activeSos.value?.tuyenDoi ?? null).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('đội đã tới nơi (arrived) hoặc SOS kết thúc → xoá tuyến, không còn đường để vẽ', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+      vi.mocked(sosService.xemChiTietSos).mockResolvedValueOnce(CHI_TIET_MAU)
+      vi.mocked(sosService.layTuyenDoiToiNanNhan).mockResolvedValue(TUYEN)
+      const sos = setupUseSos()
+      await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(sos.activeSos.value?.tuyenDoi).toEqual(TUYEN)
+
+      vi.mocked(sosService.xemChiTietSos).mockResolvedValueOnce({
+        ...CHI_TIET_MAU,
+        status: 'arrived'
+      })
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(sos.activeSos.value?.tuyenDoi ?? null).toBeNull()
+
+      // đã kết thúc → dừng poll luôn
+      vi.mocked(sosService.xemChiTietSos).mockResolvedValueOnce({
+        ...CHI_TIET_MAU,
+        status: 'resolved'
+      })
+      await vi.advanceTimersByTimeAsync(20000)
+      const soLanHoi = vi.mocked(sosService.xemChiTietSos).mock.calls.length
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(vi.mocked(sosService.xemChiTietSos).mock.calls.length).toBe(soLanHoi)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('khoiPhucSosDangHoatDong() (sau F5) cũng tải tuyến ngay, không đợi lượt poll', async () => {
+    vi.mocked(sosService.xemSosDangHoatDongCuaToi).mockResolvedValue(CHI_TIET_MAU)
+    vi.mocked(sosService.layTuyenDoiToiNanNhan).mockResolvedValue(TUYEN)
+    const sos = setupUseSos()
+
+    await sos.khoiPhucSosDangHoatDong()
+    await flushPromises()
+
+    expect(sosService.layTuyenDoiToiNanNhan).toHaveBeenCalledWith('sos-1')
+    expect(sos.activeSos.value?.tuyenDoi).toEqual(TUYEN)
+  })
+
+  // Câu hỏi phân loại mức độ (CLAUDE.md Mục 15.37) — hỏi SAU khi gửi, mỗi SOS chỉ hỏi 1 lần.
+  describe('câu hỏi phân loại', () => {
+    beforeEach(() => localStorage.clear())
+
+    it('SOS vừa gửi: cần hỏi; gửi câu trả lời xong thì thôi hỏi', async () => {
+      vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+      vi.mocked(sosService.guiPhanLoaiSos).mockResolvedValue({
+        sosId: 'sos-1', severity: 4, severitySource: 'triage', peopleCount: 2
+      })
+      const sos = setupUseSos()
+      await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+      expect(sos.canHoiPhanLoai.value).toBe(true)
+
+      await sos.guiPhanLoai({ items: ['duoi_nuoc'], peopleCount: 2 })
+
+      expect(sosService.guiPhanLoaiSos).toHaveBeenCalledWith('sos-1', { items: ['duoi_nuoc'], peopleCount: 2 })
+      expect(sos.canHoiPhanLoai.value).toBe(false)
+    })
+
+    it('gửi câu trả lời lỗi thì vẫn hỏi lại được, không mất SOS', async () => {
+      vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+      vi.mocked(sosService.guiPhanLoaiSos).mockRejectedValue(new Error('mất mạng'))
+      const sos = setupUseSos()
+      await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+
+      await sos.guiPhanLoai({ items: [] })
+
+      expect(sos.canHoiPhanLoai.value).toBe(true)
+      expect(sos.activeSos.value?.id).toBe('sos-1')
+    })
+
+    it('bỏ qua được ghi nhớ — F5 không hỏi lại', async () => {
+      vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+      const sos = setupUseSos()
+      await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+      sos.boQuaPhanLoai()
+      expect(sos.canHoiPhanLoai.value).toBe(false)
+      wrapper?.unmount()
+
+      vi.mocked(sosService.xemSosDangHoatDongCuaToi).mockResolvedValue({ ...CHI_TIET_MAU, id: 'sos-1', triage_answers: null })
+      const sauF5 = setupUseSos()
+      await sauF5.khoiPhucSosDangHoatDong()
+      expect(sauF5.canHoiPhanLoai.value).toBe(false)
+    })
+
+    it('khôi phục sau F5: đã trả lời trên server thì không hỏi, chưa thì hỏi', async () => {
+      vi.mocked(sosService.xemSosDangHoatDongCuaToi).mockResolvedValue({
+        ...CHI_TIET_MAU,
+        triage_answers: { items: [], answeredAt: '2026-01-01T00:01:00.000Z' }
+      })
+      const daTraLoi = setupUseSos()
+      await daTraLoi.khoiPhucSosDangHoatDong()
+      expect(daTraLoi.canHoiPhanLoai.value).toBe(false)
+      wrapper?.unmount()
+
+      vi.mocked(sosService.xemSosDangHoatDongCuaToi).mockResolvedValue({ ...CHI_TIET_MAU, triage_answers: null })
+      const chuaTraLoi = setupUseSos()
+      await chuaTraLoi.khoiPhucSosDangHoatDong()
+      expect(chuaTraLoi.canHoiPhanLoai.value).toBe(true)
+    })
+
+    it('SOS còn nằm trong hàng đợi offline: chưa hỏi (chưa có id trên server)', () => {
+      const sos = setupUseSos()
+      sos.datSosChoGui({ localId: 'l1', lat: 11.9, lng: 108.4, type: 'flood', locationEstimated: false })
+      expect(sos.canHoiPhanLoai.value).toBe(false)
+    })
   })
 })

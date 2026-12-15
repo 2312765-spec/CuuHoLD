@@ -65,6 +65,21 @@ describe('Bảng điều phối — thẻ SOS chi tiết', () => {
     expect(the.text()).toContain('Vị trí ước tính')
   })
 
+  it('SĐT chưa xác minh → nhãn cảnh báo cạnh số; đã xác minh hoặc backend cũ không gửi cờ → không có', async () => {
+    const w = await gan([
+      { ...sos('a', 'medical', 28), victim_phone_verified: false },
+      { ...sos('b', 'medical', 27), victim_phone_verified: true },
+      sos('c', 'medical', 26)
+    ])
+    const the = w.findAll('.sos-item')
+    expect(the).toHaveLength(3)
+    const nhan = the.map((t) => t.find('.nhan-chua-xac-minh'))
+    expect(nhan[0].exists()).toBe(true)
+    expect(nhan[0].text()).toContain('SĐT chưa xác minh')
+    expect(nhan[1].exists()).toBe(false)
+    expect(nhan[2].exists()).toBe(false)
+  })
+
   it('ca nguy kịch lên đầu dù gửi trước, có nhãn mức độ; tab SOS đếm ca gấp', async () => {
     const w = await gan([sos('khac', 'other', 50), sos('chay', 'fire', 10)])
     const the = w.findAll('.sos-item')

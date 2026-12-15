@@ -3,7 +3,7 @@
 // locationEstimated PHẢI bay theo (CLAUDE.md Mục 15.6 P0 — từng âm thầm gửi toạ độ giả).
 // Mount MapView thật, mock Leaflet/socket/IndexedDB (jsdom không dựng được bản đồ) và mock
 // service ở tầng HTTP cao nhất để kiểm đúng payload gửi lên.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { AxiosError } from 'axios'
@@ -21,6 +21,7 @@ vi.mock('@/composables/useLeafletMap', async () => {
       themMarkerBaoCao: vi.fn(),
       capNhatMarkerSosCuaMinh: vi.fn(),
       capNhatMarkerDoiCuuHo: vi.fn(),
+      capNhatTuyenDoiToiNanNhan: capNhatTuyen,
       // Thêm từ main khi merge PR #5: tự zoom tới SOS (15.19) + vẽ cảnh báo đường (15.14).
       phongToToiSosCuaMinh: vi.fn(),
       capNhatCanhBaoDuong: vi.fn(),
@@ -58,18 +59,22 @@ vi.mock('@/services/sosService', () => ({
   huySos: vi.fn(),
   xemChiTietSos: vi.fn(),
   xemSosDangHoatDongCuaToi: vi.fn(async () => null),
-  dinhKemAnhSos: vi.fn()
+  dinhKemAnhSos: vi.fn(),
+  layTuyenDoiToiNanNhan: vi.fn(async () => null)
 }))
 
 import { useAuthStore } from '@/stores/auth.store'
 import { useToastStore } from '@/stores/toast'
 import { layViTriHienTai } from '@/utils/geolocation'
-import { guiSos } from '@/services/sosService'
+import { guiSos, xemChiTietSos, layTuyenDoiToiNanNhan } from '@/services/sosService'
 import MapView from './MapView.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
 
 // vi.mock được kéo lên đầu file nên biến dùng trong factory phải khai báo bằng vi.hoisted.
-const { themSosVaoHangDoi } = vi.hoisted(() => ({ themSosVaoHangDoi: vi.fn() }))
+const { themSosVaoHangDoi, capNhatTuyen } = vi.hoisted(() => ({
+  themSosVaoHangDoi: vi.fn(),
+  capNhatTuyen: vi.fn()
+}))
 
 const KET_QUA_SOS = {
   id: 'sos-1', type: 'flood', status: 'pending', location_estimated: false,
@@ -146,5 +151,65 @@ describe('MapView — nút Vị trí của tôi', () => {
     const nut = w.findComponent(ViTriCuaToi)
     expect(nut.exists()).toBe(true)
     expect(nut.props('nguonNgoai')).toBeUndefined()
+  })
+})
+
+// Nạn nhân xem đường đội đang tới: nối useSos (tuyến từ server) → MapView → bản đồ.
+describe('MapView — đường đội cứu hộ đang tới (kiểu Grab)', () => {
+  const TUYEN = {
+    distance_meters: 3100,
+    duration_seconds: 228,
+    geometry: [
+      [11.9559, 108.4466],
+      [11.9669, 108.4531]
+    ] as [number, number][],
+    instructions: []
+  }
+  const CHI_TIET = {
+    ...KET_QUA_SOS,
+    status: 'assigned',
+    assigned_team_id: 'team-1',
+    lat: 11.9669,
+    lng: 108.4531,
+    team_lat: 11.9559,
+    team_lng: 108.4466
+  }
+
+  afterEach(() => {
+    vi.mocked(xemChiTietSos).mockReset()
+    vi.mocked(layTuyenDoiToiNanNhan).mockReset()
+  })
+
+  it('SOS vừa được tự động giao đội → vẽ đường đội → nạn nhân ngay, không chờ lượt poll 20 giây', async () => {
+    vi.mocked(layViTriHienTai).mockResolvedValue({ lat: 11.9669, lng: 108.4531, uocLuong: false })
+    vi.mocked(guiSos).mockResolvedValue({ ...KET_QUA_SOS, status: 'assigned' } as never)
+    vi.mocked(xemChiTietSos).mockResolvedValue(CHI_TIET as never)
+    vi.mocked(layTuyenDoiToiNanNhan).mockResolvedValue(TUYEN)
+
+    await moVaGui('flood')
+    await flushPromises()
+
+    expect(capNhatTuyen).toHaveBeenLastCalledWith({ geometry: TUYEN.geometry, crossesHazard: false })
+  })
+
+  it('tuyến buộc đi xuyên vùng cảnh báo → báo cho bản đồ vẽ kiểu cảnh báo (cam nét đứt)', async () => {
+    vi.mocked(layViTriHienTai).mockResolvedValue({ lat: 11.9669, lng: 108.4531, uocLuong: false })
+    vi.mocked(guiSos).mockResolvedValue({ ...KET_QUA_SOS, status: 'assigned' } as never)
+    vi.mocked(xemChiTietSos).mockResolvedValue(CHI_TIET as never)
+    vi.mocked(layTuyenDoiToiNanNhan).mockResolvedValue({ ...TUYEN, crosses_hazard: true })
+
+    await moVaGui('flood')
+    await flushPromises()
+
+    expect(capNhatTuyen).toHaveBeenLastCalledWith({ geometry: TUYEN.geometry, crossesHazard: true })
+  })
+
+  it('SOS chưa có đội (pending) → bản đồ không có tuyến nào', async () => {
+    vi.mocked(layViTriHienTai).mockResolvedValue({ lat: 11.9669, lng: 108.4531, uocLuong: false })
+
+    await moVaGui('flood')
+    await flushPromises()
+
+    expect(capNhatTuyen).not.toHaveBeenCalledWith(expect.objectContaining({ geometry: expect.anything() }))
   })
 })

@@ -16,6 +16,7 @@ import type {
   UserRole,
   SosNewPayload,
   SosUpdatedPayload,
+  SosSeverityUpdatedPayload,
   TeamLocationPayload,
   TeamUpdateLocationPayload,
   SystemNotificationPayload,
@@ -117,6 +118,19 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
     this.server
       .to(this.phongSos(wardCode, ...them))
       .emit(SOCKET_EVENTS.SOS_UPDATED, data);
+  }
+
+  // Mức độ SOS đổi — cùng phòng với sos:updated (commander toàn tỉnh, nạn nhân, xã, đội được giao).
+  emitSosSeverityUpdated(
+    sosId: string,
+    wardCode: string,
+    data: SosSeverityUpdatedPayload,
+  ): void {
+    const them = [`sos:${sosId}`];
+    if (data.assignedTeamId) them.push(`team:${data.assignedTeamId}`);
+    this.server
+      .to(this.phongSos(wardCode, ...them))
+      .emit(SOCKET_EVENTS.SOS_SEVERITY_UPDATED, data);
   }
 
   emitTeamLocationUpdated(wardCode: string, data: TeamLocationPayload): void {

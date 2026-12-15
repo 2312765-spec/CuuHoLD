@@ -17,11 +17,24 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { GisService } from '../gis/gis.service';
 import { RoutingService } from '../routing/routing.service';
 import { PushService } from '../push/push.service';
-import type { TravelEstimate } from '../routing/routing.service';
+import type { RouteResult, TravelEstimate } from '../routing/routing.service';
 import type {
   SosNewPayload,
+  SosSeverityUpdatedPayload,
   SosUpdatedPayload,
 } from '../common/socket-events.types';
+import {
+  computeSeverity,
+  defaultSeverity,
+  triageGroupOf,
+  unknownTriageItems,
+} from './triage/sos-triage';
+import type {
+  FireLocation,
+  SeveritySource,
+  SosSeverity,
+} from './triage/sos-triage';
+import type { TriageSosDto } from './dto/triage-sos.dto';
 import type { RescueTeamStatus } from '../rescue-teams/rescue-team.entity';
 
 // assigned → in_progress → arrived → resolved — thứ tự chuyển trạng thái duy nhất hợp lệ
@@ -42,6 +55,13 @@ const AUTO_ASSIGN_TIERS = [
   { radiusM: 20000, candidates: 5 },
 ] as const;
 
+// Tuyến đường đội → nạn nhân (nạn nhân xem đội đang tới, kiểu Grab): chỉ có nghĩa khi đội đang trên đường.
+// 'arrived' = đội đã tới nơi, không còn tuyến để vẽ.
+const TEAM_ROUTE_STATUSES: readonly SosStatus[] = ['assigned', 'in_progress'];
+// Nhớ kết quả này trong bộ nhớ: nạn nhân poll mỗi ~20 s (và có thể nhiều tab) nhưng vị trí đội chỉ cập nhật
+// mỗi 30 s, nên tính lại mỗi lượt chỉ phí quota ORS free (40 lượt/phút, 2000 lượt/ngày) mà không mới hơn.
+const TEAM_ROUTE_CACHE_MS = 25_000;
+
 type RoutableNearestTeam = Awaited<
   ReturnType<GisService['findNearestTeams']>
 >[number];
@@ -50,10 +70,12 @@ type RoutableNearestTeam = Awaited<
 const SOS_DETAIL_SELECT = `
   SELECT s.id, s.victim_id, s.type, s.status, s.description, s.image_url,
          s.ward_code, s.false_alarm_count, s.cancel_deadline, s.location_estimated,
+         s.severity, s.severity_source, s.people_count, s.triage_answers,
          s.created_at, s.updated_at, s.resolved_at, s.assigned_team_id,
          ST_Y(s.location::geometry) AS lat,
          ST_X(s.location::geometry) AS lng,
          u.name AS victim_name, u.phone AS victim_phone,
+         u.phone_verified AS victim_phone_verified,
          rt.name AS team_name, rt.status AS team_status, rt.leader_id AS team_leader_id,
          ST_Y(rt.current_location::geometry) AS team_lat,
          ST_X(rt.current_location::geometry) AS team_lng
@@ -70,6 +92,8 @@ export interface CreateSosResult {
   created_at: Date;
   cancel_deadline: Date;
   location_estimated: boolean;
+  severity: SosSeverity;
+  severity_source: SeveritySource;
 }
 
 export interface SosListRow {
@@ -81,8 +105,41 @@ export interface SosListRow {
   lat: number;
   lng: number;
   location_estimated: boolean;
+  // NULL với SOS tạo trước gis/15 mà chưa được backfill — frontend lấy cấp mặc định theo loại.
+  severity: SosSeverity | null;
+  severity_source: SeveritySource;
+  people_count: number | null;
   victim_name: string;
   victim_phone: string;
+  // false = SĐT chưa xác minh (tự đăng ký, chưa có OTP) — chỉ huy nên gọi lại xác nhận.
+  victim_phone_verified: boolean;
+}
+
+// Câu trả lời phân loại lưu trong sos_requests.triage_answers (JSONB).
+export interface TriageAnswers {
+  fireLocation?: FireLocation;
+  items: string[];
+  peopleCount?: number;
+  answeredAt: string;
+}
+
+export interface SosSeverityResult {
+  sosId: string;
+  severity: SosSeverity;
+  severitySource: SeveritySource;
+  peopleCount: number | null;
+}
+
+interface SosSeverityRow {
+  id: string;
+  victim_id: string;
+  type: SosType;
+  status: SosStatus;
+  ward_code: string | null;
+  assigned_team_id: string | null;
+  severity: SosSeverity | null;
+  severity_source: SeveritySource;
+  people_count?: number | null;
 }
 
 interface SosRequestRow {
@@ -111,6 +168,10 @@ interface SosDetailRow {
   false_alarm_count: number;
   cancel_deadline: Date;
   location_estimated: boolean;
+  severity: SosSeverity | null;
+  severity_source: SeveritySource;
+  people_count: number | null;
+  triage_answers: TriageAnswers | null;
   created_at: Date;
   updated_at: Date;
   resolved_at: Date | null;
@@ -128,6 +189,8 @@ interface SosDetailRow {
   team_lng: number | null;
   victim_name: string;
   victim_phone: string;
+  // false = SĐT chưa xác minh (tự đăng ký, chưa có OTP) — chỉ huy nên gọi lại xác nhận.
+  victim_phone_verified: boolean;
 }
 
 interface SosTimelineRow {
@@ -201,6 +264,11 @@ const LATE_CANCEL_FLAG_THRESHOLD = 3;
 @Injectable()
 export class SosService {
   private readonly logger = new Logger(SosService.name);
+  // sosId → tuyến đội → nạn nhân vừa tính (xem TEAM_ROUTE_CACHE_MS).
+  private readonly teamRouteCache = new Map<
+    string,
+    { at: number; route: RouteResult }
+  >();
 
   constructor(
     @InjectRepository(SosRequest) private sosRepo: Repository<SosRequest>,
@@ -255,10 +323,11 @@ export class SosService {
       `
       INSERT INTO sos_requests
         (victim_id, location, type, status, description,
-         image_url, cancel_deadline, location_estimated)
+         image_url, cancel_deadline, location_estimated, severity, severity_source)
       VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326),
-              $4, 'pending', $5, $6, $7, $8)
-      RETURNING id, type, status, ward_code, created_at, cancel_deadline, location_estimated
+              $4, 'pending', $5, $6, $7, $8, $9, 'default')
+      RETURNING id, type, status, ward_code, created_at, cancel_deadline, location_estimated,
+                severity, severity_source
     `,
       [
         victim.id,
@@ -269,6 +338,8 @@ export class SosService {
         dto.imageUrl || null,
         cancelDeadline,
         dto.locationEstimated ?? false,
+        // Cấp mặc định theo loại; nạn nhân trả lời câu hỏi phân loại SAU khi gửi (PATCH /:id/triage).
+        defaultSeverity(dto.type),
       ],
     );
     const sos = result[0];
@@ -291,11 +362,13 @@ export class SosService {
       victimId: victim.id,
       victimName: victim.name,
       victimPhone: victim.phone,
+      victimPhoneVerified: victim.phoneVerified,
       type: sos.type,
       status: sos.status,
       lat: dto.lat,
       lng: dto.lng,
       locationEstimated: sos.location_estimated,
+      severity: sos.severity,
       wardCode: sos.ward_code ?? '',
       createdAt: sos.created_at.toISOString(),
       cancelDeadline: sos.cancel_deadline.toISOString(),
@@ -353,6 +426,14 @@ export class SosService {
     let chosen: RoutableNearestTeam | null = null;
     let travel: TravelEstimate | null = null;
     let closerSkipped = 0;
+    // Đội chỉ có đường XUYÊN vùng cảnh báo chặn đường (không có đường tránh). Chỉ dùng làm phương án CUỐI: nếu
+    // ở bán kính xa hơn có đội đi đường sạch thì ưu tiên đội đó (xuyên sạt lở có thể không đi nổi); hết cả 2 tầng
+    // mà vẫn không có đội đường sạch thì GIAO đội xuyên nhanh nhất thay vì để SOS 'pending' im lặng.
+    let throughHazard: {
+      team: RoutableNearestTeam;
+      travel: TravelEstimate;
+      closerSkipped: number;
+    } | null = null;
 
     for (const tier of AUTO_ASSIGN_TIERS) {
       const found = await this.gisService.findNearestTeams(
@@ -370,6 +451,22 @@ export class SosService {
         lat,
         lng,
       );
+      if (pick.mode === 'through_hazard') {
+        if (
+          !throughHazard ||
+          pick.travel.duration_seconds < throughHazard.travel.duration_seconds
+        ) {
+          throughHazard = {
+            team: pick.team,
+            travel: pick.travel,
+            closerSkipped: pick.closerSkipped,
+          };
+        }
+        this.logger.warn(
+          `SOS ${sosId}: ${candidates.length} đội trong ${tier.radiusM / 1000}km không có đường tránh vùng cảnh báo chặn đường`,
+        );
+        continue;
+      }
       if (pick.team) {
         chosen = pick.team;
         travel = pick.travel;
@@ -378,6 +475,16 @@ export class SosService {
       }
       this.logger.warn(
         `SOS ${sosId}: ${candidates.length} đội trong ${tier.radiusM / 1000}km đều bị cảnh báo chặn đường tới nạn nhân`,
+      );
+    }
+    let crossesHazard = false;
+    if (!chosen && throughHazard) {
+      chosen = throughHazard.team;
+      travel = throughHazard.travel;
+      closerSkipped = throughHazard.closerSkipped;
+      crossesHazard = true;
+      this.logger.warn(
+        `SOS ${sosId}: không đội nào có đường tránh vùng cảnh báo — giao đội ${chosen.name}, tuyến đi xuyên vùng cảnh báo`,
       );
     }
     if (!chosen) return null;
@@ -393,13 +500,18 @@ export class SosService {
     // actor_id gán cho chính victim — không có "commander" nào thao tác ở bước tự động
     // này, nhưng actor_id tham chiếu users.id nên không gán được giá trị hệ thống/null;
     // note phân biệt rõ đây là hành động tự động, không phải victim tự bấm.
-    const note = travel
-      ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${Math.max(1, Math.round(travel.duration_seconds / 60))} phút, đã tránh vùng cảnh báo${
-          closerSkipped > 0
-            ? `; bỏ qua ${closerSkipped} đội gần hơn vì đường bị chặn hoặc đi lâu hơn`
-            : ''
-        })`
-      : `Tự động phân công đội gần nhất: ${chosen.name}`;
+    const phut = travel
+      ? Math.max(1, Math.round(travel.duration_seconds / 60))
+      : 0;
+    const boQua =
+      closerSkipped > 0
+        ? `; bỏ qua ${closerSkipped} đội gần hơn vì đường bị chặn hoặc đi lâu hơn`
+        : '';
+    const note = crossesHazard
+      ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, KHÔNG có đường tránh vùng cảnh báo chặn đường — tuyến đi xuyên vùng cảnh báo, cần thận trọng${boQua})`
+      : travel
+        ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, đã tránh vùng cảnh báo${boQua})`
+        : `Tự động phân công đội gần nhất: ${chosen.name}`;
     await this.dataSource.query(
       `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'assigned', $3)`,
       [sosId, victim.id, note],
@@ -413,9 +525,11 @@ export class SosService {
     filters: { status?: string } = {},
   ): Promise<SosListRow[]> {
     let q = `SELECT s.id, s.type, s.status, s.ward_code, s.created_at, s.location_estimated,
+             s.severity, s.severity_source, s.people_count,
              ST_Y(s.location::geometry) AS lat,
              ST_X(s.location::geometry) AS lng,
-             u.name AS victim_name, u.phone AS victim_phone
+             u.name AS victim_name, u.phone AS victim_phone,
+             u.phone_verified AS victim_phone_verified
              FROM sos_requests s JOIN users u ON u.id = s.victim_id WHERE 1=1`;
     const params: unknown[] = [];
     let i = 1;
@@ -512,6 +626,131 @@ export class SosService {
     return { sosId, status: 'cancelled', penaltyApplied, accountFlagged };
   }
 
+  // Mức độ khẩn cấp (docs/phan-loai-muc-do-sos.md, CLAUDE.md Mục 15.37). Câu hỏi hiện SAU khi SOS đã
+  // gửi nên không bao giờ làm chậm tín hiệu cứu hộ; bỏ qua thì giữ cấp mặc định theo loại.
+  private async loadForSeverity(sosId: string): Promise<SosSeverityRow> {
+    const rows = await this.dataSource.query<SosSeverityRow[]>(
+      `SELECT id, victim_id, type, status, ward_code, assigned_team_id,
+              severity, severity_source, people_count
+       FROM sos_requests WHERE id = $1`,
+      [sosId],
+    );
+    if (!rows[0]) throw new NotFoundException('Không tìm thấy SOS');
+    if (SOS_TERMINAL_STATUSES.includes(rows[0].status))
+      throw new BadRequestException('SOS đã kết thúc');
+    return rows[0];
+  }
+
+  private emitSeverity(sos: SosSeverityRow, result: SosSeverityResult): void {
+    const wardCode = sos.ward_code ?? '';
+    const payload: SosSeverityUpdatedPayload = {
+      ...result,
+      wardCode,
+      updatedAt: new Date().toISOString(),
+    };
+    if (sos.assigned_team_id) payload.assignedTeamId = sos.assigned_team_id;
+    this.sosGateway.emitSosSeverityUpdated(sos.id, wardCode, payload);
+  }
+
+  async submitTriage(
+    sosId: string,
+    dto: TriageSosDto,
+    victim: User,
+  ): Promise<SosSeverityResult> {
+    const sos = await this.loadForSeverity(sosId);
+    if (sos.victim_id !== victim.id)
+      throw new ForbiddenException('Không có quyền');
+    if (dto.fireLocation && sos.type !== 'fire')
+      throw new BadRequestException('Chỉ SOS loại cháy mới chọn nơi cháy');
+    const items = [...new Set(dto.items)];
+    const unknown = unknownTriageItems(sos.type, dto.fireLocation, items);
+    if (unknown.length > 0)
+      throw new BadRequestException(
+        `Câu hỏi không thuộc loại sự cố này: ${unknown.join(', ')}`,
+      );
+
+    const computed = computeSeverity({
+      type: sos.type,
+      fireLocation: dto.fireLocation,
+      items,
+      peopleCount: dto.peopleCount,
+    });
+    // Điều phối đã gọi xác minh và chỉnh tay → cấp của điều phối thắng; vẫn lưu câu trả lời để xem lại.
+    const byCommander = sos.severity_source === 'commander';
+    const severity: SosSeverity = byCommander
+      ? (sos.severity ?? defaultSeverity(sos.type))
+      : computed;
+    const severitySource: SeveritySource = byCommander ? 'commander' : 'triage';
+    const peopleCount = dto.peopleCount ?? null;
+    const answers: TriageAnswers = {
+      items,
+      answeredAt: new Date().toISOString(),
+    };
+    if (dto.fireLocation) answers.fireLocation = dto.fireLocation;
+    if (dto.peopleCount) answers.peopleCount = dto.peopleCount;
+
+    await this.dataSource.query(
+      `UPDATE sos_requests
+       SET severity = $2, severity_source = $3, people_count = $4,
+           triage_answers = $5::jsonb, updated_at = NOW()
+       WHERE id = $1`,
+      [sosId, severity, severitySource, peopleCount, JSON.stringify(answers)],
+    );
+    const group = triageGroupOf(sos.type, dto.fireLocation);
+    const note = byCommander
+      ? `Nạn nhân trả lời câu hỏi phân loại (${group}) → cấp ${computed}; giữ cấp ${severity} do điều phối đã chỉnh`
+      : `Nạn nhân trả lời câu hỏi phân loại (${group}) → cấp ${severity}`;
+    await this.dataSource.query(
+      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, $3, $4)`,
+      [sosId, victim.id, 'triage', note],
+    );
+
+    const result: SosSeverityResult = {
+      sosId,
+      severity,
+      severitySource,
+      peopleCount,
+    };
+    this.emitSeverity(sos, result);
+    return result;
+  }
+
+  async setSeverity(
+    sosId: string,
+    severity: SosSeverity,
+    reason: string | undefined,
+    commander: User,
+  ): Promise<SosSeverityResult> {
+    const sos = await this.loadForSeverity(sosId);
+    const oldSeverity = sos.severity ?? defaultSeverity(sos.type);
+
+    await this.dataSource.query(
+      `UPDATE sos_requests
+       SET severity = $2, severity_source = $3, updated_at = NOW()
+       WHERE id = $1`,
+      [sosId, severity, 'commander'],
+    );
+    const lyDo = reason?.trim() ? `. Lý do: ${reason.trim()}` : '';
+    await this.dataSource.query(
+      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, $3, $4)`,
+      [
+        sosId,
+        commander.id,
+        'severity_changed',
+        `Điều phối chỉnh mức độ: cấp ${oldSeverity} → cấp ${severity}${lyDo}`,
+      ],
+    );
+
+    const result: SosSeverityResult = {
+      sosId,
+      severity,
+      severitySource: 'commander',
+      peopleCount: sos.people_count ?? null,
+    };
+    this.emitSeverity(sos, result);
+    return result;
+  }
+
   async findById(sosId: string, user: User): Promise<SosDetailResult> {
     const rows = await this.dataSource.query<SosDetailRow[]>(
       `${SOS_DETAIL_SELECT} WHERE s.id = $1`,
@@ -559,6 +798,68 @@ export class SosService {
   // kèm tên/SĐT (chính người gọi) và KHÔNG kèm toạ độ hiện tại của đội cứu hộ (với SOS đã kết
   // thúc, đội đó đang làm nhiệm vụ khác — lộ vị trí đội là thừa). Timeline từng SOS xem qua
   // GET /api/sos/:id như cũ, không nhồi vào danh sách.
+  // Nạn nhân xem đường đi + thời gian đến của đội được giao (kiểu Grab/Google Maps). Cùng tuyến RescuerView của
+  // đội đang đi, nên cũng né vùng cảnh báo (hoặc đi xuyên có đánh dấu crosses_hazard) — xem RoutingService.findRoute.
+  //
+  // Trả null (KHÔNG ném lỗi) khi chưa có tuyến để vẽ: chưa giao đội, đội chưa gửi GPS, đội đã tới nơi, SOS đã kết
+  // thúc, hoặc ORS lỗi/thiếu key. Đây chỉ là thông tin PHỤ — màn hình theo dõi SOS của nạn nhân (trạng thái + chấm
+  // vị trí đội) vẫn phải chạy bình thường, không được toast lỗi hay vỡ chỉ vì không tính được tuyến.
+  async findTeamRoute(
+    sosId: string,
+    victim: User,
+  ): Promise<RouteResult | null> {
+    const rows = await this.dataSource.query<SosDetailRow[]>(
+      `${SOS_DETAIL_SELECT} WHERE s.id = $1`,
+      [sosId],
+    );
+    const sos = rows[0];
+    if (!sos) throw new NotFoundException('Không tìm thấy SOS');
+    // Vị trí đội là dữ liệu nhạy cảm với người ngoài — chỉ chính nạn nhân của SOS này được xem.
+    if (sos.victim_id !== victim.id) {
+      throw new ForbiddenException('Không có quyền');
+    }
+    if (
+      !TEAM_ROUTE_STATUSES.includes(sos.status) ||
+      sos.team_lat === null ||
+      sos.team_lng === null
+    ) {
+      this.teamRouteCache.delete(sosId);
+      return null;
+    }
+
+    const now = Date.now();
+    const cached = this.teamRouteCache.get(sosId);
+    if (cached && now - cached.at < TEAM_ROUTE_CACHE_MS) return cached.route;
+
+    try {
+      const route = await this.routingService.findRoute(
+        sos.team_lat,
+        sos.team_lng,
+        sos.lat,
+        sos.lng,
+        { detailed: false },
+      );
+      this.teamRouteCache.set(sosId, { at: now, route });
+      this.pruneTeamRouteCache(now);
+      return route;
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.warn(
+        `Không tính được tuyến đội → nạn nhân cho SOS ${sosId}: ${message}`,
+      );
+      return null;
+    }
+  }
+
+  // Dọn các SOS cũ khỏi bộ nhớ (SOS kết thúc thì findTeamRoute không còn được gọi để tự xoá).
+  private pruneTeamRouteCache(now: number): void {
+    for (const [id, entry] of this.teamRouteCache) {
+      if (now - entry.at > TEAM_ROUTE_CACHE_MS * 4) {
+        this.teamRouteCache.delete(id);
+      }
+    }
+  }
+
   async findMyHistory(
     victim: User,
     page: number,

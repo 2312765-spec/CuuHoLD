@@ -24,7 +24,7 @@ import {
   ApiConsumes,
   ApiBody,
 } from '@nestjs/swagger';
-import { Throttle, hours } from '@nestjs/throttler';
+import { Throttle, hours, minutes } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -39,13 +39,17 @@ import type {
   AssignSosResult,
   UpdateSosStatusResult,
   SosHistoryPage,
+  SosSeverityResult,
 } from './sos.service';
 import { CreateSosDto } from './dto/create-sos.dto';
 import { CancelSosDto } from './dto/cancel-sos.dto';
 import { SosHistoryQueryDto } from './dto/sos-history-query.dto';
 import { AssignSosDto } from './dto/assign-sos.dto';
 import { UpdateSosStatusDto } from './dto/update-sos-status.dto';
+import { TriageSosDto } from './dto/triage-sos.dto';
+import { SetSeverityDto } from './dto/set-severity.dto';
 import type { User } from '../users/user.entity';
+import type { RouteResult } from '../routing/routing.service';
 
 interface AuthenticatedRequest extends Request {
   user: User;
@@ -200,6 +204,29 @@ export class SosController {
     });
   }
 
+  // Nạn nhân xem đường đi + thời gian đến của đội được giao (kiểu Grab). Đặt TRƯỚC @Get(':id') cho rõ ràng,
+  // cùng lý do ở mine/active. data:null (200) = chưa có tuyến để vẽ (chưa giao đội, đội chưa gửi GPS, đã tới
+  // nơi, ORS lỗi...) — trạng thái bình thường, không ép về lỗi để frontend khỏi toast.
+  @Get(':id/team-route')
+  @Roles('victim')
+  // 30/phút/user: frontend gọi ~3 lần/phút; còn lại nhớ 25 giây ở service nên không dội quota ORS.
+  @Throttle({ default: { limit: 30, ttl: minutes(1) } })
+  @ApiOperation({
+    summary:
+      'Đường đi + thời gian đến của đội cứu hộ được giao tới nạn nhân (chỉ chủ SOS; data:null nếu chưa có tuyến)',
+  })
+  async findTeamRoute(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ApiResponse<RouteResult | null>> {
+    const data = await this.sosService.findTeamRoute(id, req.user);
+    return {
+      success: true,
+      data,
+      message: data ? 'OK' : 'Chưa có tuyến đường của đội cứu hộ',
+    };
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Chi tiết SOS + timeline' })
   async findById(
@@ -208,6 +235,40 @@ export class SosController {
   ): Promise<ApiResponse<SosDetailResult>> {
     const data = await this.sosService.findById(id, req.user);
     return { success: true, data, message: 'OK' };
+  }
+
+  // Mức độ khẩn cấp (docs/phan-loai-muc-do-sos.md, CLAUDE.md Mục 15.37).
+  @Patch(':id/triage')
+  @Roles('victim')
+  @Throttle({ default: { limit: 10, ttl: hours(1) } })
+  @ApiOperation({
+    summary:
+      'Nạn nhân trả lời câu hỏi phân loại mức độ (sau khi đã gửi SOS) → hệ thống tính cấp 1–4',
+  })
+  async submitTriage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: TriageSosDto,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ApiResponse<SosSeverityResult>> {
+    const data = await this.sosService.submitTriage(id, dto, req.user);
+    return { success: true, data, message: 'Đã ghi nhận thông tin tình huống' };
+  }
+
+  @Patch(':id/severity')
+  @Roles('commander')
+  @ApiOperation({ summary: 'Điều phối chỉnh mức độ khẩn cấp của SOS' })
+  async setSeverity(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SetSeverityDto,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ApiResponse<SosSeverityResult>> {
+    const data = await this.sosService.setSeverity(
+      id,
+      dto.severity,
+      dto.note,
+      req.user,
+    );
+    return { success: true, data, message: 'Đã cập nhật mức độ khẩn cấp' };
   }
 
   @Patch(':id/assign')

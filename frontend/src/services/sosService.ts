@@ -12,7 +12,11 @@ import type {
   CancelSosResult,
   AssignSosResult,
   UpdateSosStatusResult,
-  TrangLichSuSos
+  TrangLichSuSos,
+  TriageSosBody,
+  SosSeverityResult,
+  SosSeverity,
+  RouteResult
 } from '@/types'
 
 // POST /api/sos (role victim). KHÔNG gửi wardCode — backend tự suy từ lat/lng.
@@ -80,6 +84,21 @@ export async function xemSosDangHoatDongCuaToi(): Promise<SosRequest | null> {
   return data.data as SosRequest | null
 }
 
+// GET /api/sos/:id/team-route (role victim, chủ SOS) — đường đi + thời gian đến của đội được giao tới MÌNH
+// (kiểu Grab). Nuốt lỗi, trả null thay vì throw: đây chỉ là thông tin PHỤ — chưa có tuyến / ORS lỗi / mất mạng
+// đều không được làm hỏng màn theo dõi SOS (vẫn còn trạng thái + chấm vị trí đội), và không toast lỗi cho việc
+// này (khongHienToastLoi, cùng pattern routingService.ts). data:null là kết quả hợp lệ (chưa có tuyến để vẽ).
+export async function layTuyenDoiToiNanNhan(id: string): Promise<RouteResult | null> {
+  try {
+    const { data } = await http.get(`${CONFIG.endpoints.sos}/${id}/team-route`, {
+      khongHienToastLoi: true
+    })
+    return (data.data as RouteResult | null) ?? null
+  } catch {
+    return null
+  }
+}
+
 // PATCH /api/sos/:id/cancel (role victim, chủ SOS). Body reason bắt buộc.
 export async function huySos(
   id: string,
@@ -90,6 +109,17 @@ export async function huySos(
 }
 
 // PATCH /api/sos/:id/assign (role commander). Response data camelCase — khác create/findAll.
+// Mức độ khẩn cấp (CLAUDE.md Mục 15.37). Nạn nhân trả lời câu hỏi phân loại SAU khi SOS đã gửi.
+export async function guiPhanLoaiSos(id: string, body: TriageSosBody): Promise<SosSeverityResult> {
+  const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/triage`, body)
+  return data.data
+}
+
+export async function chinhMucDoSos(id: string, severity: SosSeverity, note?: string): Promise<SosSeverityResult> {
+  const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/severity`, { severity, note })
+  return data.data
+}
+
 export async function phanCongDoi(id: string, teamId: string): Promise<AssignSosResult> {
   const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/assign`, { teamId })
   return data.data as AssignSosResult

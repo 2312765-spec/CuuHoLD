@@ -67,6 +67,8 @@ export class UsersService {
       // khai không được phép tạo tài khoản rescuer/commander.
       role: 'victim',
       wardCode: dto.wardCode,
+      // Chưa có OTP nên không biết người đăng ký có giữ số này không.
+      phoneVerified: false,
     });
     try {
       return await this.usersRepo.save(user);
@@ -114,6 +116,8 @@ export class UsersService {
       passwordHash,
       role: dto.role,
       wardCode: dto.wardCode ?? null,
+      // Commander tự tạo tài khoản cho người mình biết (thường là đội cứu hộ) → coi như đã xác minh.
+      phoneVerified: true,
     });
     try {
       return await this.usersRepo.save(user);

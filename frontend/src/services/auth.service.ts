@@ -14,6 +14,8 @@ export async function register(payload: {
   phone: string
   name: string
   password: string
+  // Token Cloudflare Turnstile — chỉ gửi khi frontend có VITE_TURNSTILE_SITE_KEY.
+  captchaToken?: string
 }): Promise<AuthData> {
   const { data } = await http.post(CONFIG.endpoints.auth + '/register', payload)
   return data.data as AuthData

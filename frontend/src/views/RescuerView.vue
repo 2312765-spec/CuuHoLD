@@ -21,12 +21,14 @@ import { fetchRescueTeams, capNhatViTriDoi } from '@/services/rescueTeamsService
 import { layTuyenDuongThat } from '@/services/routingService'
 import { layCanhBaoDangHoatDong } from '@/services/hazardsService'
 import { khoangCachMet, etaPhut } from '@/utils/geo'
+import { HAZARD_TYPE_LABEL } from '@/constants/hazardLabels'
+import { MUC_DO_THEO_CAP, NHAN_MUC_DO, capSos } from '@/constants/sosMucDo'
 import RescueMap from '@/components/map/RescueMap.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
 import { diemTuViTriTrinhDuyet, type DiemGps } from '@/utils/locViTri'
 import AnhHienTruong from '@/components/sos/AnhHienTruong.vue'
 import type { SosRequest, SosType, SosStatus, RescueTeam, RouteResult, Hazard } from '@/types'
-import type { SosUpdatedPayload } from '@/shared/socket-events.types'
+import type { SosSeverityUpdatedPayload, SosUpdatedPayload } from '@/shared/socket-events.types'
 
 const authStore = useAuthStore()
 const toastStore = useToastStore()
@@ -146,6 +148,14 @@ async function capNhat(sos: SosRequest): Promise<void> {
 
 // ---------- Socket.IO — cập nhật thời gian thực ----------
 const { isConnected, connect } = useSocket({
+  // Mức độ đổi (nạn nhân trả lời câu hỏi / điều phối chỉnh) — cập nhật nhãn trên thẻ nhiệm vụ (Mục 15.37).
+  onSosSeverityUpdated: (data: SosSeverityUpdatedPayload) => {
+    const sos = sosList.value.find((s) => s.id === data.sosId)
+    if (!sos) return
+    sos.severity = data.severity
+    sos.severity_source = data.severitySource
+    sos.people_count = data.peopleCount
+  },
   onSosUpdated: async (data: SosUpdatedPayload) => {
     if (!myTeamId.value) return
 
@@ -390,7 +400,8 @@ function quangDuong(sos: SosRequest): string | null {
   if (sos.id === selectedSos.value?.id && routeThat.value) {
     const km = (routeThat.value.distance_meters / 1000).toFixed(1)
     const phut = Math.max(1, Math.round(routeThat.value.duration_seconds / 60))
-    return `≈ ${km} km theo đường bộ · ~${phut} phút`
+    const xuyen = routeThat.value.crosses_hazard === true ? ' · ⚠ xuyên vùng cảnh báo chặn đường' : ''
+    return `≈ ${km} km theo đường bộ · ~${phut} phút${xuyen}`
   }
   if (!lastPosition.value) return null
   const met = khoangCachMet(lastPosition.value, sos)
@@ -402,6 +413,14 @@ function hintBanDo(): string {
     return gpsLoi.value
       ? 'Không lấy được vị trí GPS của bạn — hãy bật định vị cho trang này. Tạm thời có thể mở Google Maps (dự phòng) ở thẻ nhiệm vụ bên dưới.'
       : 'Đang chờ vị trí GPS của bạn để vẽ đường tới nạn nhân...'
+  }
+  if (routeThat.value?.crosses_hazard) {
+    // Không có đường tránh cảnh báo chặn đường (bản deploy 12/2026: 1 cảnh báo sạt lở nằm ngay trên đường ra của
+    // đội khiến ORS báo "không có đường") → vẫn dẫn đường, nhưng nói THẲNG là đang đi xuyên vùng cảnh báo.
+    const loai = [
+      ...new Set((routeThat.value.hazards_crossed ?? []).map((h) => HAZARD_TYPE_LABEL[h.type]))
+    ]
+    return `Đường cam đi xuyên vùng cảnh báo chặn đường${loai.length ? ' (' + loai.join(', ') + ')' : ''} vì không có đường tránh — hãy thận trọng và báo chỉ huy nếu không đi qua được. Hướng dẫn rẽ vẫn tự đọc to khi bạn tới gần.`
   }
   if (routeThat.value)
     return 'Đường liền là tuyến đường bộ thật — hướng dẫn rẽ sẽ tự đọc to khi bạn tới gần.'
@@ -490,10 +509,16 @@ onUnmounted(() => {
           >
             <div class="sos-card-top">
               <span class="sos-badge">{{ SOS_TYPE_LABEL[sos.type] }}</span>
+              <span class="muc-tag" :class="`muc-tag--${MUC_DO_THEO_CAP[capSos(sos)]}`">
+                {{ NHAN_MUC_DO[MUC_DO_THEO_CAP[capSos(sos)]] }}<template v-if="sos.people_count"> · {{ sos.people_count }} người</template>
+              </span>
               <span class="sos-status-badge">{{ SOS_STATUS_LABEL[sos.status] }}</span>
             </div>
 
-            <div class="sos-victim">{{ sos.victim_name }} · {{ sos.victim_phone }}</div>
+            <div class="sos-victim">
+              {{ sos.victim_name }} · {{ sos.victim_phone }}
+              <span v-if="sos.victim_phone_verified === false" class="nhan-chua-xac-minh">SĐT chưa xác minh</span>
+            </div>
 
             <p v-if="sos.location_estimated" class="sos-location-warn">
               ⚠️ Vị trí ước tính — nạn nhân không lấy được GPS chính xác, gọi điện xác nhận vị trí thật nếu có thể
@@ -682,6 +707,10 @@ onUnmounted(() => {
   justify-content: space-between;
   margin-bottom: 8px;
 }
+/* Nhãn mức độ (style.css .muc-tag) nằm ngay sau loại sự cố. */
+.sos-card-top .muc-tag {
+  margin: 0 auto 0 8px;
+}
 .sos-badge {
   font-size: 13px;
   font-weight: 600;
@@ -697,6 +726,17 @@ onUnmounted(() => {
   font-size: 16px;
   font-weight: 500;
   margin-bottom: 6px;
+}
+.nhan-chua-xac-minh {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #fef3c7;
+  border: 1px solid #d97706;
+  color: #78350f;
+  font-size: 13px;
+  font-weight: 600;
 }
 .sos-location-warn {
   font-size: 13px;

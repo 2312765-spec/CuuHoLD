@@ -6,7 +6,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('./http', () => ({ http: { post: vi.fn(), get: vi.fn() } }))
 
 import { http } from './http'
-import { dinhKemAnhSos, taiAnhSos, layLichSuSosCuaToi } from './sosService'
+import {
+  dinhKemAnhSos,
+  taiAnhSos,
+  layLichSuSosCuaToi,
+  layTuyenDoiToiNanNhan
+} from './sosService'
 
 const post = vi.mocked(http.post)
 const get = vi.mocked(http.get)
@@ -50,5 +55,39 @@ describe('sosService — lịch sử SOS (F-UI-02)', () => {
     expect(await layLichSuSosCuaToi(2, 10)).toEqual(trang)
     expect(get.mock.calls[0][0]).toBe('/sos/mine/history')
     expect(get.mock.calls[0][1]?.params).toEqual({ page: 2, limit: 10 })
+  })
+})
+
+// Nạn nhân xem đường đội đang tới (kiểu Grab). Chỉ là thông tin PHỤ: chưa có tuyến / ORS lỗi / mất mạng đều
+// phải ra null — màn theo dõi SOS vẫn còn trạng thái + chấm vị trí đội, không được toast lỗi cho việc này.
+describe('sosService — đường đội cứu hộ đang tới (nạn nhân)', () => {
+  const TUYEN = {
+    distance_meters: 3100,
+    duration_seconds: 228,
+    geometry: [
+      [11.9559, 108.4466],
+      [11.9669, 108.4531]
+    ],
+    instructions: []
+  }
+
+  it('gọi GET /sos/:id/team-route, tắt toast lỗi, trả tuyến', async () => {
+    get.mockResolvedValueOnce({ data: { data: TUYEN } })
+
+    expect(await layTuyenDoiToiNanNhan('abc')).toEqual(TUYEN)
+    expect(get.mock.calls[0][0]).toBe('/sos/abc/team-route')
+    expect(get.mock.calls[0][1]).toMatchObject({ khongHienToastLoi: true })
+  })
+
+  it('server trả data:null (chưa có tuyến để vẽ) → null', async () => {
+    get.mockResolvedValueOnce({ data: { data: null } })
+
+    expect(await layTuyenDoiToiNanNhan('abc')).toBeNull()
+  })
+
+  it('lỗi mạng/ORS → nuốt lỗi và trả null, không ném', async () => {
+    get.mockRejectedValueOnce(new Error('Network Error'))
+
+    await expect(layTuyenDoiToiNanNhan('abc')).resolves.toBeNull()
   })
 })

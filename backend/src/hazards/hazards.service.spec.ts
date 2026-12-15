@@ -209,4 +209,64 @@ describe('HazardsService', () => {
       expect(params[6]).toBe('caution');
     });
   });
+
+  // Tuyến buộc phải đi xuyên vùng cảnh báo (không có đường tránh) cần biết xuyên qua cái nào để báo người đi.
+  describe('findCrossedBy', () => {
+    it('gửi tuyến sang PostGIS dạng GeoJSON LineString với toạ độ [lng, lat] (đảo từ [lat, lng])', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+
+      await service.findCrossedBy([
+        [11.94, 108.44],
+        [11.95, 108.45],
+      ]);
+
+      const [sql, params] = dataSource.query.mock.calls[0] as [
+        string,
+        string[],
+      ];
+      // PHẢI là tham số ($1), không nối chuỗi vào SQL
+      expect(sql).toContain('ST_GeomFromGeoJSON($1)');
+      expect(JSON.parse(params[0])).toEqual({
+        type: 'LineString',
+        coordinates: [
+          [108.44, 11.94],
+          [108.45, 11.95],
+        ],
+      });
+    });
+
+    it('chỉ xét cảnh báo ĐANG HOẠT ĐỘNG và là ĐỎ (chặn đường), tính khoảng cách theo mét thật', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+
+      await service.findCrossedBy([
+        [11.94, 108.44],
+        [11.95, 108.45],
+      ]);
+
+      const [sql] = dataSource.query.mock.calls[0] as [string];
+      expect(sql).toContain('h.is_active = true');
+      expect(sql).toContain("h.severity = 'blocked'");
+      expect(sql).toContain('ST_DWithin(');
+      expect(sql).toContain('::geography');
+      expect(sql).toContain('h.radius_meters');
+    });
+
+    it('trả đúng danh sách vùng bị cắt mà truy vấn trả về', async () => {
+      const crossed = [{ id: 'h1', type: 'landslide', radius_meters: 200 }];
+      dataSource.query.mockResolvedValueOnce(crossed);
+
+      const result = await service.findCrossedBy([
+        [11.94, 108.44],
+        [11.95, 108.45],
+      ]);
+
+      expect(result).toEqual(crossed);
+    });
+
+    it('tuyến chưa đủ 2 điểm → trả rỗng, không truy vấn DB', async () => {
+      expect(await service.findCrossedBy([])).toEqual([]);
+      expect(await service.findCrossedBy([[11.94, 108.44]])).toEqual([]);
+      expect(dataSource.query).not.toHaveBeenCalled();
+    });
+  });
 });

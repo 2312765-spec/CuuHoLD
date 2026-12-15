@@ -9,7 +9,9 @@ import { sapXepSos, type CachSapXepSos } from '@/constants/sosMucDo'
 export function useSosDashboard(
   sosList: Ref<SosListItem[]>,
   nhanLoai: Record<SosType, string>,
-  nhanTrangThai: Record<SosStatus, string>
+  nhanTrangThai: Record<SosStatus, string>,
+  // Đồng hồ của trang: ca chưa có đội chờ lâu được nâng ưu tiên (sosMucDo.ts) nên thứ tự đổi theo thời gian.
+  bayGio: Ref<number> = ref(Date.now())
 ) {
   const locLoai = ref<SosType | 'all'>('all')
   const locTrangThai = ref<SosStatus | 'all'>('all')
@@ -32,7 +34,7 @@ export function useSosDashboard(
       }
       return true
     })
-    return sapXepSos(loc, sapXep.value)
+    return sapXepSos(loc, sapXep.value, bayGio.value)
   })
 
   const dangLoc = computed(

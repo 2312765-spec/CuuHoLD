@@ -19,6 +19,7 @@ import ChonXaPhuong from '@/components/map/ChonXaPhuong.vue'
 import SosButton from '@/components/sos/SosButton.vue'
 import SosConfirmDialog from '@/components/sos/SosConfirmDialog.vue'
 import SosTrackerPanel from '@/components/sos/SosTrackerPanel.vue'
+import SosPhanLoaiPanel from '@/components/sos/SosPhanLoaiPanel.vue'
 import AuthModal from '@/components/AuthModal.vue'
 import { useAuthStore } from '@/stores/auth.store'
 import { useSos } from '@/composables/useSos'
@@ -252,6 +253,7 @@ const {
   themMarkerBaoCao,
   capNhatMarkerSosCuaMinh,
   capNhatMarkerDoiCuuHo,
+  capNhatTuyenDoiToiNanNhan,
   phongToToiSosCuaMinh,
   capNhatCanhBaoDuong,
   layKhungTinh,
@@ -289,6 +291,13 @@ function apDungMarkerSos(): void {
   capNhatMarkerDoiCuuHo(
     sos.dangHoatDong.value && teamLat != null && teamLng != null
       ? { lat: teamLat, lng: teamLng }
+      : null
+  )
+  // Đường đội → nạn nhân (kiểu Grab): chỉ khi SOS còn đang chạy, cùng điều kiện với chấm đội ở trên.
+  const tuyen = active?.tuyenDoi
+  capNhatTuyenDoiToiNanNhan(
+    sos.dangHoatDong.value && tuyen
+      ? { geometry: tuyen.geometry, crossesHazard: tuyen.crosses_hazard === true }
       : null
   )
 }
@@ -516,6 +525,14 @@ watch(activeLayer, (layer) => {
       :dang-huy="sos.dangHuy.value"
       @huy="moCancelDialog"
       @dong="sos.dongTheoDoi"
+    />
+    <!-- Câu hỏi nhanh để xếp mức độ khẩn cấp — chỉ hiện SAU khi SOS đã tới server (CLAUDE.md Mục 15.37). -->
+    <SosPhanLoaiPanel
+      v-if="sos.activeSos.value && sos.canHoiPhanLoai.value"
+      :type="sos.activeSos.value.type"
+      :dang-gui="sos.dangGuiPhanLoai.value"
+      @gui="sos.guiPhanLoai"
+      @bo-qua="sos.boQuaPhanLoai"
     />
 
     <!-- Dialog chọn lý do huỷ -->

@@ -38,3 +38,9 @@ export function coDungStadia(): boolean {
 export function khoaStadia(): string {
   return import.meta.env.VITE_STADIA_API_KEY?.trim() ?? ''
 }
+
+// Cloudflare Turnstile (CAPTCHA form đăng ký, CLAUDE.md Mục 15.36). Site key công khai (nằm trong
+// bundle là bình thường); khoá bí mật chỉ ở backend (TURNSTILE_SECRET_KEY). Trống = không hiện CAPTCHA.
+export function khoaTurnstile(): string {
+  return import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() ?? ''
+}
