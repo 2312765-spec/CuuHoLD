@@ -3,14 +3,15 @@
 // sẽ tự đổi FormData thành JSON → file biến mất mà KHÔNG báo lỗi. Nên phải ghi rõ multipart.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-vi.mock('./http', () => ({ http: { post: vi.fn(), get: vi.fn() } }))
+vi.mock('./http', () => ({ http: { post: vi.fn(), get: vi.fn(), patch: vi.fn() } }))
 
 import { http } from './http'
 import {
   dinhKemAnhSos,
   taiAnhSos,
   layLichSuSosCuaToi,
-  layTuyenDoiToiNanNhan
+  layTuyenDoiToiNanNhan,
+  doiDoiCuuHo
 } from './sosService'
 
 const post = vi.mocked(http.post)
@@ -89,5 +90,20 @@ describe('sosService — đường đội cứu hộ đang tới (nạn nhân)',
     get.mockRejectedValueOnce(new Error('Network Error'))
 
     await expect(layTuyenDoiToiNanNhan('abc')).resolves.toBeNull()
+  })
+})
+
+describe('sosService — đổi đội (Mục 15.40)', () => {
+  it('PATCH /sos/:id/reassign với teamId + lý do (bỏ khoảng trắng); lý do trống thì không gửi', async () => {
+    const patch = vi.mocked(http.patch)
+    patch.mockResolvedValue({ data: { data: { sosId: 's1', teamId: 't2', previousTeamId: 't1', status: 'assigned' } } })
+
+    const kq = await doiDoiCuuHo('s1', 't2', '  Đường sạt lở  ')
+    expect(kq).toMatchObject({ teamId: 't2', previousTeamId: 't1' })
+    expect(patch.mock.calls[0][0]).toBe('/sos/s1/reassign')
+    expect(patch.mock.calls[0][1]).toEqual({ teamId: 't2', reason: 'Đường sạt lở' })
+
+    await doiDoiCuuHo('s1', 't2', '   ')
+    expect(patch.mock.calls[1][1]).toEqual({ teamId: 't2' })
   })
 })

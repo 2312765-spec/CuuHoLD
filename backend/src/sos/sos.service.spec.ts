@@ -1081,6 +1081,193 @@ describe('SosService', () => {
     });
   });
 
+  // Đổi đội cho SOS đã giao (Mục 15.40): đội đang trên đường bị chặn, hỏng xe... Trước đây
+  // assign() chỉ nhận SOS 'pending' nên SOS đã tự phân công thì commander không làm gì được.
+  describe('reassign', () => {
+    const commander = buildUser({ id: 'commander-1', role: 'commander' });
+    // mock.calls của jest.Mock không có kiểu → ép một lần ở đây cho lint.
+    const cacLanGoiSql = (): [string, unknown[]][] =>
+      (dataSource.query.mock.calls as unknown[][]).map((c) => [
+        String(c[0]),
+        c[1] as unknown[],
+      ]);
+    const sosDangGiao = {
+      status: 'in_progress',
+      ward_code: '24781',
+      assigned_team_id: 'team-cu',
+      type: 'flood',
+      old_team_name: 'Đội A',
+    };
+
+    it('không tìm thấy SOS → NotFoundException', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+      await expect(
+        service.reassign('sos-1', 'team-moi', null, commander),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it.each(['pending', 'arrived', 'resolved', 'cancelled'])(
+      'SOS đang "%s" → BadRequestException (chỉ đổi được khi assigned/in_progress)',
+      async (status) => {
+        dataSource.query.mockResolvedValueOnce([{ ...sosDangGiao, status }]);
+        await expect(
+          service.reassign('sos-1', 'team-moi', null, commander),
+        ).rejects.toThrow(BadRequestException);
+      },
+    );
+
+    it('chọn lại đúng đội đang giao → BadRequestException', async () => {
+      dataSource.query.mockResolvedValueOnce([sosDangGiao]);
+      await expect(
+        service.reassign('sos-1', 'team-cu', null, commander),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('đội mới không tồn tại → NotFoundException; đội mới đang bận → BadRequestException', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([]);
+      await expect(
+        service.reassign('sos-1', 'team-moi', null, commander),
+      ).rejects.toThrow(NotFoundException);
+
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([{ status: 'busy', name: 'Đội B' }]);
+      await expect(
+        service.reassign('sos-1', 'team-moi', null, commander),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('SOS vừa đổi trạng thái/đội ở request khác (UPDATE không khớp dòng nào) → ConflictException, không đụng đội', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([{ status: 'available', name: 'Đội B' }])
+        .mockResolvedValueOnce([[], 0]);
+      await expect(
+        service.reassign('sos-1', 'team-moi', null, commander),
+      ).rejects.toThrow(ConflictException);
+      const sqls = cacLanGoiSql().map(([q]) => q);
+      expect(sqls.some((q) => /UPDATE rescue_teams/.test(q))).toBe(false);
+      expect(gateway.emitSosUpdated).not.toHaveBeenCalled();
+    });
+
+    it('thành công: SOS về assigned cho đội mới, đội mới busy, đội cũ được trả về, timeline có lý do, socket báo cả đội cũ', async () => {
+      const updatedAt = new Date('2026-12-16T05:00:00Z');
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([{ status: 'available', name: 'Đội B' }])
+        .mockResolvedValueOnce([[{ updated_at: updatedAt }], 1])
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined);
+
+      const kq = await service.reassign(
+        'sos-1',
+        'team-moi',
+        '  Đường bị sạt lở chặn  ',
+        commander,
+      );
+
+      expect(kq).toEqual({
+        sosId: 'sos-1',
+        teamId: 'team-moi',
+        previousTeamId: 'team-cu',
+        status: 'assigned',
+        wardCode: '24781',
+        updatedAt: updatedAt.toISOString(),
+      });
+
+      const calls = cacLanGoiSql();
+      // UPDATE SOS chỉ khớp khi SOS VẪN đang giao cho đội cũ (chống 2 người đổi cùng lúc).
+      const capNhatSos = calls.find(([q]) => /UPDATE sos_requests/.test(q));
+      expect(capNhatSos?.[0]).toMatch(/assigned_team_id\s*=\s*\$3/);
+      expect(capNhatSos?.[1]).toEqual(['sos-1', 'team-moi', 'team-cu']);
+      const capNhatDoi = calls.filter(([q]) => /UPDATE rescue_teams/.test(q));
+      expect(capNhatDoi.find(([q]) => /'busy'/.test(q))?.[1]).toEqual([
+        'team-moi',
+      ]);
+      const traDoiCu = capNhatDoi.find(([q]) => /'available'/.test(q));
+      expect(traDoiCu?.[1]).toEqual(['team-cu']);
+      // Đội cũ chỉ được trả về rảnh nếu không còn SOS nào khác đang giao cho nó.
+      expect(traDoiCu?.[0]).toMatch(/NOT EXISTS/);
+      const timeline = calls.find(([q]) => /INSERT INTO sos_timeline/.test(q));
+      expect(timeline?.[0]).toMatch(/'reassigned'/);
+      expect(timeline?.[1]).toEqual([
+        'sos-1',
+        'commander-1',
+        'Đổi đội: Đội A → Đội B. Lý do: Đường bị sạt lở chặn',
+      ]);
+
+      expect(gateway.emitSosUpdated).toHaveBeenCalledWith(
+        'sos-1',
+        '24781',
+        expect.objectContaining({
+          status: 'assigned',
+          assignedTeamId: 'team-moi',
+          previousTeamId: 'team-cu',
+        }),
+      );
+      expect(push.baoDoiDuocGiao).toHaveBeenCalledWith(
+        'sos-1',
+        'team-moi',
+        'flood',
+      );
+    });
+
+    it('đổi đội xong → nạn nhân không còn thấy tuyến cũ trong cache (tính lại từ đội mới ngay)', async () => {
+      const nanNhan = buildUser({ id: 'victim-1' });
+      const sosRow = (teamLat: number) => ({
+        id: 'sos-1',
+        victim_id: 'victim-1',
+        type: 'flood',
+        status: 'assigned',
+        lat: 11.9669,
+        lng: 108.4531,
+        assigned_team_id: 'team-cu',
+        team_lat: teamLat,
+        team_lng: 108.4466,
+      });
+      routingService.findRoute.mockResolvedValue({
+        distance_meters: 1,
+        duration_seconds: 1,
+        geometry: [],
+        instructions: [],
+      });
+      dataSource.query.mockResolvedValueOnce([sosRow(11.9559)]);
+      await service.findTeamRoute('sos-1', nanNhan);
+
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([{ status: 'available', name: 'Đội B' }])
+        .mockResolvedValueOnce([[{ updated_at: new Date() }], 1])
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined);
+      await service.reassign('sos-1', 'team-moi', null, commander);
+
+      dataSource.query.mockResolvedValueOnce([sosRow(11.9)]);
+      await service.findTeamRoute('sos-1', nanNhan);
+      expect(routingService.findRoute).toHaveBeenCalledTimes(2);
+      expect((routingService.findRoute.mock.calls as unknown[][])[1][0]).toBe(
+        11.9,
+      );
+    });
+
+    it('không ghi lý do → timeline chỉ ghi đổi đội', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([{ status: 'available', name: 'Đội B' }])
+        .mockResolvedValueOnce([[{ updated_at: new Date() }], 1])
+        .mockResolvedValue(undefined);
+      await service.reassign('sos-1', 'team-moi', '   ', commander);
+      const timeline = cacLanGoiSql().find(([q]) =>
+        /INSERT INTO sos_timeline/.test(q),
+      );
+      expect(timeline?.[1][2]).toBe('Đổi đội: Đội A → Đội B');
+    });
+  });
+
   describe('updateStatus', () => {
     const rescuer = buildUser({ id: 'rescuer-1', role: 'rescuer' });
 

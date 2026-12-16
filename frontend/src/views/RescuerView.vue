@@ -160,6 +160,14 @@ const { isConnected, connect } = useSocket({
     if (!myTeamId.value) return
 
     const existing = sosList.value.find((s) => s.id === data.sosId)
+    // Điều phối đổi SOS sang đội khác (Mục 15.40) — đội cũ phải biết để dừng di chuyển.
+    if (existing && data.assignedTeamId && data.assignedTeamId !== myTeamId.value) {
+      boSosKhoiDanhSach(data.sosId)
+      toastStore.showToast(
+        `Nhiệm vụ ${SOS_TYPE_LABEL[existing.type]} (${existing.victim_name ?? 'nạn nhân'}) đã được điều phối chuyển cho đội khác. Đội có thể dừng di chuyển tới điểm này.`
+      )
+      return
+    }
     if (existing) {
       if (!ACTIVE_STATUSES.includes(data.status)) {
         boSosKhoiDanhSach(data.sosId)

@@ -37,6 +37,7 @@ import type {
   CancelSosResult,
   SosDetailResult,
   AssignSosResult,
+  ReassignSosResult,
   UpdateSosStatusResult,
   SosHistoryPage,
   SosSeverityResult,
@@ -45,6 +46,7 @@ import { CreateSosDto } from './dto/create-sos.dto';
 import { CancelSosDto } from './dto/cancel-sos.dto';
 import { SosHistoryQueryDto } from './dto/sos-history-query.dto';
 import { AssignSosDto } from './dto/assign-sos.dto';
+import { ReassignSosDto } from './dto/reassign-sos.dto';
 import { UpdateSosStatusDto } from './dto/update-sos-status.dto';
 import { TriageSosDto } from './dto/triage-sos.dto';
 import { SetSeverityDto } from './dto/set-severity.dto';
@@ -281,6 +283,26 @@ export class SosController {
   ): Promise<ApiResponse<AssignSosResult>> {
     const data = await this.sosService.assign(id, dto.teamId, req.user);
     return { success: true, data, message: 'Đã phân công đội cứu hộ' };
+  }
+
+  @Patch(':id/reassign')
+  @Roles('commander')
+  @ApiOperation({
+    summary:
+      'Commander đổi đội cho SOS đã giao (đội cũ chưa tới nơi) — đội cũ trả về rảnh',
+  })
+  async reassign(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReassignSosDto,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ApiResponse<ReassignSosResult>> {
+    const data = await this.sosService.reassign(
+      id,
+      dto.teamId,
+      dto.reason ?? null,
+      req.user,
+    );
+    return { success: true, data, message: 'Đã đổi đội cứu hộ' };
   }
 
   @Patch(':id/status')

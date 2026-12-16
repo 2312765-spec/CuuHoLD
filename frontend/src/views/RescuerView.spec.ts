@@ -7,14 +7,22 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
 
+// Giữ lại các handler màn hình đăng ký để test phát sự kiện socket giả.
+const socket = vi.hoisted(() => ({
+  handlers: {} as { onSosUpdated?: (d: SosUpdatedPayload) => unknown }
+}))
 vi.mock('@/composables/useSocket', () => ({
-  useSocket: () => ({ connect: vi.fn(), disconnect: vi.fn(), isConnected: { value: true } })
+  useSocket: (h: typeof socket.handlers) => {
+    socket.handlers = h
+    return { connect: vi.fn(), disconnect: vi.fn(), isConnected: { value: true } }
+  }
 }))
 
 import { http } from '@/services/http'
 import { useAuthStore } from '@/stores/auth.store'
 import { useToastStore } from '@/stores/toast'
 import RescuerView from './RescuerView.vue'
+import type { SosUpdatedPayload } from '@/shared/socket-events.types'
 
 const USER_ID = 'user-leader'
 const TEAM_ID = 'team-1'
@@ -130,6 +138,24 @@ describe('RescuerView — danh sách nhiệm vụ', () => {
     // Chỉ hỏi các trạng thái đang hoạt động — không kéo SOS đã kết thúc về.
     const hoi = cuocGoi.find((c) => c.url === '/sos')
     expect(hoi).toBeDefined()
+  })
+
+  // Mục 15.40: điều phối đổi SOS sang đội khác → máy đội cũ bỏ nhiệm vụ + báo rõ, không im lặng.
+  it('SOS bị chuyển sang đội khác → thẻ biến khỏi đội cũ, có thông báo dừng di chuyển', async () => {
+    const w = await gan({ a: 'in_progress', b: 'assigned' })
+    expect(w.findAll('.sos-card')).toHaveLength(2)
+    const baoToast = vi.spyOn(useToastStore(), 'showToast')
+
+    await socket.handlers.onSosUpdated?.({
+      sosId: 'a', status: 'assigned', wardCode: '24778', assignedTeamId: 'team-khac',
+      previousTeamId: TEAM_ID, updatedAt: '2026-12-16T05:00:00Z'
+    })
+    await flushPromises()
+
+    const the = w.findAll('.sos-card')
+    expect(the).toHaveLength(1)
+    expect(the[0].text()).toContain('Nạn nhân b')
+    expect(baoToast.mock.calls.map((c) => String(c[0])).join(' | ')).toContain('chuyển cho đội khác')
   })
 
   it('không có nhiệm vụ → báo rõ, không có thẻ nào', async () => {

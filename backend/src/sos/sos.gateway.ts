@@ -115,6 +115,8 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
   ): void {
     const them = [`sos:${sosId}`];
     if (data.assignedTeamId) them.push(`team:${data.assignedTeamId}`);
+    // Đổi đội: đội cũ cũng phải nhận để bỏ nhiệm vụ khỏi máy họ.
+    if (data.previousTeamId) them.push(`team:${data.previousTeamId}`);
     this.server
       .to(this.phongSos(wardCode, ...them))
       .emit(SOCKET_EVENTS.SOS_UPDATED, data);

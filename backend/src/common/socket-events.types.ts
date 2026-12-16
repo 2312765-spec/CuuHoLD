@@ -83,6 +83,8 @@ export interface SosUpdatedPayload {
   status: SosStatus;
   wardCode: string;
   assignedTeamId?: string;
+  // Commander vừa đổi đội (PATCH /api/sos/:id/reassign): đội cũ — để máy đội cũ bỏ nhiệm vụ này.
+  previousTeamId?: string;
   penaltyApplied?: boolean;
   updatedAt: string;
 }

@@ -18,7 +18,7 @@ import { useAuthStore } from '@/stores/auth.store'
 import { useToastStore } from '@/stores/toast'
 import { useSocket } from '@/composables/useSocket'
 import { CONFIG } from '@/config'
-import { layDanhSachSos, phanCongDoi, xemChiTietSos } from '@/services/sosService'
+import { layDanhSachSos, phanCongDoi, xemChiTietSos, doiDoiCuuHo } from '@/services/sosService'
 import { timDoiGanNhat, layThongKeSosTheoXa, layHeatmapSos } from '@/services/gisService'
 import { fetchRescueTeams } from '@/services/rescueTeamsService'
 import { layTatCaCanhBao, taoCanhBao, giaiQuyetCanhBao } from '@/services/hazardsService'
@@ -291,12 +291,19 @@ const assigningTeamId = ref<string | null>(null)
 // Trước đây SOS nào cũng mở "Phân công đội" rồi tìm đội: đội được giao đang bận nên luôn ra
 // "Không có đội nào sẵn sàng" ngay cạnh nhãn "Đã phân công" — rất dễ hiểu nhầm.
 const coTheGiaoDoi = computed(() => modalSos.value?.status === 'pending')
+// Đổi đội (Mục 15.40): SOS đã giao mà đội chưa tới nơi — đường bị chặn, hỏng xe, hoặc tự phân
+// công chọn tuyến xuyên vùng cảnh báo không đi nổi. Trước đây không có cách nào giao lại.
+const coTheDoiDoi = computed(() => modalSos.value?.status === 'assigned' || modalSos.value?.status === 'in_progress')
+const dangDoiDoi = ref(false)
+const lyDoDoiDoi = ref('')
 
 async function openAssignModal(sos: SosListItem) {
   selectedSosId.value = sos.id
   modalSos.value = sos
   modalChiTiet.value = null
   modalTeams.value = []
+  dangDoiDoi.value = false
+  lyDoDoiDoi.value = ''
   modalOpen.value = true
   modalLoading.value = true
   // Không chờ: danh sách đội gần nhất là việc chính của modal, mô tả/ảnh tải song song.
@@ -639,6 +646,36 @@ function closeModal() {
   modalChiTiet.value = null
   modalTeams.value = []
   selectedSosId.value = null
+}
+
+// Bấm "Đổi đội…": tìm các đội ĐANG RẢNH gần nạn nhân (đội đang làm nhiệm vụ không giao được).
+async function batDauDoiDoi() {
+  if (!modalSos.value) return
+  dangDoiDoi.value = true
+  modalLoading.value = true
+  try {
+    modalTeams.value = await timDoiGanNhat(modalSos.value.lat, modalSos.value.lng)
+  } catch {
+    // http.ts đã hiện toast.
+  } finally {
+    modalLoading.value = false
+  }
+}
+
+async function xacNhanDoiDoi(team: NearestTeam) {
+  if (!modalSos.value) return
+  assigningTeamId.value = team.id
+  try {
+    const result = await doiDoiCuuHo(modalSos.value.id, team.id, lyDoDoiDoi.value)
+    const sos = sosList.value.find((s) => s.id === result.sosId)
+    if (sos) sos.status = result.status
+    toastStore.showToast(`Đã chuyển yêu cầu SOS sang ${team.name}`)
+    closeModal()
+  } catch {
+    // http.ts đã hiện toast (VD: đội vừa bận, đội cũ vừa tới nơi → 400/409).
+  } finally {
+    assigningTeamId.value = null
+  }
 }
 
 async function confirmAssign(team: NearestTeam) {
@@ -1055,6 +1092,45 @@ async function confirmAssign(team: NearestTeam) {
             </button>
           </li>
           </ul>
+        </template>
+
+        <template v-if="coTheDoiDoi">
+          <button v-if="!dangDoiDoi" type="button" class="btn btn-ghost nut-doi-doi" @click="batDauDoiDoi">
+            Đổi đội…
+          </button>
+          <div v-else class="doi-doi">
+            <label class="doi-doi-ly-do">
+              Lý do đổi đội (tuỳ chọn, ghi vào lịch sử SOS)
+              <input
+                v-model="lyDoDoiDoi"
+                class="ly-do-doi-doi"
+                maxlength="300"
+                placeholder="VD: đường bị sạt lở chặn, xe hỏng"
+              />
+            </label>
+            <div v-if="modalLoading" class="panel-empty">Đang tìm đội đang rảnh...</div>
+            <div v-else-if="modalTeams.length === 0" class="panel-empty">
+              Không có đội nào đang rảnh gần khu vực này.
+            </div>
+            <ul v-else class="team-list">
+              <li v-for="team in modalTeams" :key="team.id" class="team-item">
+                <div>
+                  <b>{{ team.name }}</b>
+                  <span class="team-meta">
+                    {{ (team.distance_meters / 1000).toFixed(1) }} km · ~{{ team.eta_minutes }} phút · {{ team.leader_name }}
+                  </span>
+                </div>
+                <button
+                  class="btn btn-primary"
+                  :disabled="assigningTeamId === team.id"
+                  @click="xacNhanDoiDoi(team)"
+                >
+                  {{ assigningTeamId === team.id ? 'Đang chuyển...' : 'Giao cho đội này' }}
+                </button>
+              </li>
+            </ul>
+            <p class="doi-doi-chu-thich">Đội cũ sẽ được báo dừng nhiệm vụ và trở về trạng thái rảnh.</p>
+          </div>
         </template>
       </div>
     </div>
@@ -1920,5 +1996,34 @@ async function confirmAssign(team: NearestTeam) {
   background: rgba(42, 42, 36, 0.05);
   font-size: 14px;
   white-space: pre-wrap;
+}
+.nut-doi-doi {
+  margin-top: 10px;
+}
+.doi-doi {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line, #d6d2c4);
+  display: grid;
+  gap: 8px;
+}
+.doi-doi-ly-do {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ly-do-doi-doi {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--line, #d6d2c4);
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 400;
+}
+.doi-doi-chu-thich {
+  margin: 0;
+  font-size: 13px;
+  color: rgba(42, 42, 36, 0.75);
 }
 </style>

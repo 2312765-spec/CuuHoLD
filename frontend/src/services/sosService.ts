@@ -16,7 +16,8 @@ import type {
   TriageSosBody,
   SosSeverityResult,
   SosSeverity,
-  RouteResult
+  RouteResult,
+  ReassignSosResult
 } from '@/types'
 
 // POST /api/sos (role victim). KHÔNG gửi wardCode — backend tự suy từ lat/lng.
@@ -123,6 +124,13 @@ export async function chinhMucDoSos(id: string, severity: SosSeverity, note?: st
 export async function phanCongDoi(id: string, teamId: string): Promise<AssignSosResult> {
   const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/assign`, { teamId })
   return data.data as AssignSosResult
+}
+
+// PATCH /api/sos/:id/reassign (role commander) — đổi đội cho SOS đã giao mà đội cũ chưa tới nơi.
+export async function doiDoiCuuHo(id: string, teamId: string, lyDo?: string): Promise<ReassignSosResult> {
+  const reason = lyDo?.trim()
+  const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/reassign`, reason ? { teamId, reason } : { teamId })
+  return data.data as ReassignSosResult
 }
 
 // PATCH /api/sos/:id/status (role rescuer, leader đội được assign).
