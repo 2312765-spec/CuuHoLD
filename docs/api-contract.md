@@ -587,6 +587,18 @@ cache chung theo toạ độ làm tròn 4 chữ số (~11 m), hàng đợi 1 lư
 `null` khi không tra được gì. Lỗi: `400` lat/lng sai hoặc **ngoài tỉnh Lâm Đồng**, `403` không
 phải commander, `503` Nominatim lỗi/hàng đợi đầy (không cache — gọi lại sau được).
 
+### GET /api/geocode/search?q=
+Role: `victim`, `rescuer`, `commander`; 20 lượt/phút/người. Tìm địa điểm theo tên — DỰ PHÒNG cho ô
+"Tìm địa điểm" trên `/map` khi file trên máy (`/data/lamdong-places.json`) không có kết quả
+(CLAUDE.md 15.39). Backend gọi OpenRouteService Pelias (cùng `ORS_API_KEY` với tìm đường), khoanh
+trong khung tỉnh, rồi LỌC BỎ kết quả không nằm trong xã/phường nào (PostGIS `wards`) — Pelias trả
+cả nơi ngoài tỉnh cùng tên. Cache 24 giờ theo chuỗi tìm (chữ thường).
+```json
+{ "success": true, "data": [{ "ten": "Thác Datanla", "lat": 11.898659, "lng": 108.449481, "maXa": "24781" }], "message": "OK" }
+```
+Tối đa 5 kết quả; `[]` khi không có. Lỗi: `400` `q` thiếu / < 2 / > 100 ký tự, `401` chưa đăng nhập,
+`503` thiếu `ORS_API_KEY` hoặc ORS lỗi (không cache).
+
 ### GET /api/routing/route
 Role: `rescuer`. Tuyến đường bộ THẬT từ vị trí rescuer tới nạn nhân — gọi OpenRouteService
 (dựa trên OSM, free tier, CLAUDE.md Mục 15.13), không phải Google Maps.

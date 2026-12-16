@@ -93,6 +93,32 @@ export class GisService {
     return rows[0].inside;
   }
 
+  // Mã xã/phường chứa từng điểm (null = ngoài tỉnh) — 1 câu SQL cho cả danh sách. Dùng cho tìm
+  // địa điểm dự phòng (geocode/tim-dia-diem.service.ts): vừa lọc kết quả ngoài tỉnh, vừa cho biết
+  // địa điểm thuộc xã nào để hiển thị.
+  async findWardCodes(
+    points: { lat: number; lng: number }[],
+  ): Promise<(string | null)[]> {
+    if (points.length === 0) return [];
+    const rows = await this.dataSource.query<
+      { i: string | number; ward_code: string | null }[]
+    >(
+      `
+      SELECT p.i, (
+        SELECT w.ward_code FROM wards w
+        WHERE ST_Contains(w.boundary, ST_SetSRID(ST_MakePoint(p.lng, p.lat), 4326))
+        LIMIT 1
+      ) AS ward_code
+      FROM unnest($1::float8[], $2::float8[]) WITH ORDINALITY AS p(lng, lat, i)
+    `,
+      [points.map((p) => p.lng), points.map((p) => p.lat)],
+    );
+    // QUAN TRỌNG: $1 = mảng lng, $2 = mảng lat — longitude TRƯỚC, latitude SAU
+    const ketQua: (string | null)[] = points.map(() => null);
+    for (const r of rows) ketQua[Number(r.i) - 1] = r.ward_code ?? null;
+    return ketQua;
+  }
+
   // Trước đây GROUP BY location (toạ độ tuyệt đối) — GPS gần như không bao giờ trùng y hệt
   // nhau nên incident_count luôn ≈ 1, vô nghĩa (đã ghi nhận ở CLAUDE.md Mục 15.6/15.9). Sửa
   // group theo ward_code (xã/phường) — đơn vị hành chính thật, số liệu mới có ý nghĩa để

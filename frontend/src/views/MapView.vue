@@ -12,10 +12,13 @@ import { useOfflineQueueStore } from '@/stores/offlineQueue'
 import { layViTriHienTai } from '@/utils/geolocation'
 import { CONFIG } from '@/config'
 import { layCanhBaoDangHoatDong } from '@/services/hazardsService'
-import type { MapLayerKey } from '@/types'
+import type { Hazard, MapLayerKey } from '@/types'
 import MapTopBar from '@/components/map/MapTopBar.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
-import ChonXaPhuong from '@/components/map/ChonXaPhuong.vue'
+import TimDiaDiem from '@/components/map/TimDiaDiem.vue'
+import CanhBaoDuongPanel from '@/components/map/CanhBaoDuongPanel.vue'
+import { lopHopLe } from '@/utils/lopBanDo'
+import type { ToaDo } from '@/utils/geo'
 import SosButton from '@/components/sos/SosButton.vue'
 import SosConfirmDialog from '@/components/sos/SosConfirmDialog.vue'
 import SosTrackerPanel from '@/components/sos/SosTrackerPanel.vue'
@@ -238,7 +241,11 @@ async function guiAnhSauSos(sosId: string, anh: Blob) {
   }
 }
 const route = useRoute()
-const activeLayer = computed<MapLayerKey>(() => (route.query.layer as MapLayerKey) || 'ranh-gioi')
+// Tab không hợp lệ với vai trò (VD nạn nhân mở ?layer=diem-cuutro) → về tab Địa điểm (utils/lopBanDo.ts).
+const activeLayer = computed<MapLayerKey>(() => lopHopLe(route.query.layer, authStore.role))
+// Nút nổi "Báo cáo sạt lở" ẩn ở tab Cảnh báo đường — bảng của tab đã có nút này (và nút nổi sẽ
+// bị bảng che trên điện thoại).
+const coNutBaoCao = computed(() => authStore.isLoggedIn && activeLayer.value !== 'bao-cao')
 
 const mapDataStore = useMapDataStore()
 const toastStore = useToastStore()
@@ -344,8 +351,22 @@ function taiCanhBaoKhiQuayLai(): void {
   if (document.visibilityState === 'visible') void taiCanhBaoDuong(true)
 }
 
-// Bộ chọn xã/phường: chỉ bay bản đồ tới xã đó (trang này không có danh sách để lọc).
-const xaDangXem = ref('')
+// Tab "Cảnh báo đường": danh sách cùng dữ liệu đang vẽ trên bản đồ, xếp theo khoảng cách tới tâm
+// bản đồ (cập nhật mỗi lần kéo/zoom xong).
+const canhBaoDuong = ref<Hazard[]>([])
+const tamBanDo = ref<ToaDo | null>(null)
+watch(mapInstance, (m) => {
+  if (!m) return
+  const capNhat = (): void => {
+    const c = m.getCenter()
+    tamBanDo.value = { lat: c.lat, lng: c.lng }
+  }
+  capNhat()
+  m.on('moveend', capNhat)
+})
+function bayToiCanhBao(h: Hazard): void {
+  mapInstance.value?.flyTo([h.lat, h.lng], 16, { duration: 0.8 })
+}
 
 // ---------- Đồng bộ state theo phiên đăng nhập ----------
 // Mọi thứ thuộc về PHIÊN (SOS đang theo dõi, marker của nó, kết nối socket mang JWT) phải
@@ -406,11 +427,14 @@ let huyLangNgheHangDoi: (() => void) | null = null
 // đăng nhập; đăng xuất thì xoá khỏi bản đồ. Lỗi mạng/server không chặn xem bản đồ.
 async function taiCanhBaoDuong(imLang = false): Promise<void> {
   if (!authStore.isLoggedIn) {
+    canhBaoDuong.value = []
     capNhatCanhBaoDuong([])
     return
   }
   try {
-    capNhatCanhBaoDuong(await layCanhBaoDangHoatDong(imLang))
+    const ds = await layCanhBaoDangHoatDong(imLang)
+    canhBaoDuong.value = ds
+    capNhatCanhBaoDuong(ds)
   } catch {
     // Interceptor http.ts đã hiện toast lỗi mạng/server.
   }
@@ -471,15 +495,26 @@ watch(activeLayer, (layer) => {
 </script>
 
 <template>
-  <div class="map-page" :class="{ 'co-nut-sos': coNutSos, 'co-nut-bao-cao': authStore.isLoggedIn }">
+  <div class="map-page" :class="{ 'co-nut-sos': coNutSos, 'co-nut-bao-cao': coNutBaoCao }">
     <MapTopBar @open-auth="isAuthOpen = true" />
     <div id="map"></div>
     <!-- Mọi vai trò (kể cả khách): xem mình đang ở đâu, không gửi gì đi. -->
     <ViTriCuaToi :map="mapInstance" />
-    <ChonXaPhuong v-model="xaDangXem" :map="mapInstance" />
+    <!-- Tab Địa điểm: tìm đường/hẻm/thôn/chợ... (file trên máy, dự phòng qua máy chủ) + chấm marker. -->
+    <TimDiaDiem v-if="activeLayer === 'ranh-gioi'" :map="mapInstance" :dang-nhap="authStore.isLoggedIn" />
+    <!-- Tab Cảnh báo đường: danh sách cảnh báo đã duyệt + báo cáo của tôi (có sẵn nút báo cáo). -->
+    <CanhBaoDuongPanel
+      v-if="activeLayer === 'bao-cao'"
+      :hazards="canhBaoDuong"
+      :dang-nhap="authStore.isLoggedIn"
+      :goc="tamBanDo"
+      :co-nut-sos="coNutSos"
+      @chon="bayToiCanhBao"
+      @dang-nhap="isAuthOpen = true"
+    />
     <!-- Báo cáo sạt lở / chặn đường từ hiện trường — mọi người dùng đã đăng nhập (người dân,
          tình nguyện viên). Cần đăng nhập vì báo cáo gắn với người gửi để quản trị viên xác minh. -->
-    <RouterLink v-if="authStore.isLoggedIn" to="/report" class="report-fab">
+    <RouterLink v-if="coNutBaoCao" to="/report" class="report-fab">
       Báo cáo sạt lở / chặn đường
     </RouterLink>
     <!-- Nút SOS nổi — chỉ hiện cho người dân (victim). Ẩn khi có SOS chưa kết thúc HOẶC

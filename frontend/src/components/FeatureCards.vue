@@ -5,32 +5,32 @@ import type { FeatureCardData } from '@/types'
 // quên field nào, TypeScript báo lỗi ngay lúc code thay vì để thiếu sót lúc chạy.
 const cards: FeatureCardData[] = [
   {
-    num: '01 — Ranh giới',
-    title: 'Ranh giới hành chính',
-    desc: 'Bản đồ xã, phường sau sáp nhập 2025, chuẩn hoá theo mã hành chính GSO, dùng để đối chiếu khu vực bị ảnh hưởng.',
-    linkLabel: 'Xem lớp ranh giới →',
+    num: '01 — Địa điểm',
+    title: 'Tìm địa điểm & xã/phường',
+    desc: 'Tìm đường, hẻm, thôn, chợ, trường, trạm y tế trong 124 xã/phường sau sáp nhập 2025 — gõ không dấu được, chạy cả khi mất mạng.',
+    linkLabel: 'Mở tìm địa điểm →',
     layer: 'ranh-gioi'
   },
   {
-    num: '02 — Điểm cứu trợ',
-    title: 'Điểm tiếp nhận & hỗ trợ',
-    desc: 'Vị trí kho vật tư, nơi sơ tán, trạm y tế lưu động — cập nhật sức chứa và tình trạng còn nhận hỗ trợ hay không.',
-    linkLabel: 'Xem điểm cứu trợ →',
-    layer: 'diem-cuutro'
+    num: '02 — Cảnh báo',
+    title: 'Cảnh báo sạt lở, chặn đường',
+    desc: 'Người dân gửi báo cáo kèm ảnh chụp tại chỗ; trung tâm xác minh rồi mới đưa lên bản đồ. Đường bị chặn được tự né khi dẫn đường cứu hộ.',
+    linkLabel: 'Xem cảnh báo đường →',
+    layer: 'bao-cao'
   },
   {
-    num: '03 — Báo cáo',
-    title: 'Cảnh báo sự cố',
-    desc: 'Người dân và tình nguyện viên gửi vị trí sạt lở, ngập lụt, cây đổ kèm mức độ khẩn cấp để đội cứu hộ ưu tiên xử lý.',
-    linkLabel: 'Xem báo cáo gần đây →',
-    layer: 'bao-cao'
+    num: '03 — SOS',
+    title: 'Gửi SOS và theo dõi đội cứu hộ',
+    desc: 'Một chạm gửi toạ độ GPS tới trung tâm điều phối; đội gần nhất được phân công, bạn thấy đội đang tới theo đường bộ.',
+    linkLabel: 'Mở bản đồ cứu hộ →',
+    layer: 'ranh-gioi'
   }
 ]
 </script>
 
 <template>
   <div class="feat-grid">
-    <div v-for="card in cards" :key="card.layer" class="feat-card reveal" v-reveal>
+    <div v-for="card in cards" :key="card.num" class="feat-card reveal" v-reveal>
       <span class="feat-num">{{ card.num }}</span>
       <h3>{{ card.title }}</h3>
       <p>{{ card.desc }}</p>

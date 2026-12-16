@@ -50,3 +50,15 @@ Bảng `wards` trong DB **cần chạy riêng** `gis/09-add-dam-rong-2.sql` (dù
 
 Ranh giới cấp **tỉnh** (1 feature). Chỉ dùng làm phương án dự phòng khi không tải được
 file xã/phường, để bản đồ không trống trơn.
+
+## `lamdong-places.json`
+
+Địa điểm có tên cho ô "Tìm địa điểm" trên `/map` (CLAUDE.md 15.39): đường/hẻm, thôn/khu phố,
+trạm y tế/bệnh viện, trường, chợ, cơ quan, điểm du lịch, nơi thờ tự... **KHÔNG có số nhà.**
+Sinh bằng `npm run build:places` (tải Overpass API, giữ điểm nằm trong 124 xã/phường của
+`lamdong-wards.geojson`, gộp đoạn đường cùng tên trong cùng xã). **Không sửa tay.** Chạy lại sau
+`build:wards`. Muốn chạy không tải mạng: `OVERPASS_RAW=<file json Overpass> npm run build:places`.
+
+Định dạng gọn: `{ v: 1, nguon, loai: [...], d: [[ten, lat, lng, chiSoLoai, maXa], ...] }`.
+
+Nguồn: © OpenStreetMap contributors, giấy phép ODbL — ghi công đã có ở góc bản đồ và cuối ô tìm.
