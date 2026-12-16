@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useRoute } from 'vue-router'
-import type { MapLayerKey, LayerTab } from '@/types'
+import { computed } from 'vue'
+import type { MapLayerKey } from '@/types'
+import { cacTabBanDo, lopHopLe } from '@/utils/lopBanDo'
 import { useAuthStore } from '@/stores/auth.store'
 import { coLichSuSos } from '@/constants/tinhNangBackend'
 
@@ -11,15 +13,11 @@ const authStore = useAuthStore()
 // Lịch sử SOS cần GET /api/sos/mine/history — backend chưa có, ẩn nút tới khi bật cờ.
 const choLichSu = coLichSuSos()
 
-const tabs: LayerTab[] = [
-  { key: 'ranh-gioi', label: 'Ranh giới' },
-  { key: 'diem-cuutro', label: 'Điểm cứu trợ' },
-  { key: 'bao-cao', label: 'Báo cáo sự cố' }
-]
+// Tab theo vai trò (utils/lopBanDo.ts): "Đội cứu hộ" chỉ cho rescuer/commander.
+const tabs = computed(() => cacTabBanDo(authStore.role))
 
 function isActive(key: MapLayerKey): boolean {
-  const current = (route.query.layer as string) || 'ranh-gioi'
-  return current === key
+  return lopHopLe(route.query.layer, authStore.role) === key
 }
 </script>
 

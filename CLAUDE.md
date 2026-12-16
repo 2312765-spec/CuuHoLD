@@ -375,7 +375,7 @@ Mọi bảng mới bật RLS và **không** có policy → chỉ backend (DATABA
 
 ## 7. API Endpoints
 
-> Cập nhật 2026-10-15 theo đúng 43 route trong code (+ `/api/tiles` 2026-11-25 = 44, + `/api/geocode/reverse` 2026-11-26 = 45, + `/triage` + `/severity` 2026-12-13 = 47). Chi tiết request/response: `docs/api-contract.md`.
+> Cập nhật 2026-10-15 theo đúng 43 route trong code (+ `/api/tiles` 2026-11-25 = 44, + `/api/geocode/reverse` 2026-11-26 = 45, + `/triage` + `/severity` 2026-12-13 = 47, + `/api/geocode/search` 2026-12-16 = 48). Chi tiết request/response: `docs/api-contract.md`.
 > "JWT" = mọi role đã đăng nhập.
 
 ```
@@ -413,6 +413,7 @@ GET    /api/gis/sos-heatmap              — Số SOS theo xã (commander)
 GET    /api/gis/stats                    — Thống kê tổng quan (commander)
 
 GET    /api/geocode/reverse              — Tên đường gần toạ độ, Nominatim qua backend có cache (commander — Mục 15.32)
+GET    /api/geocode/search               — Tìm địa điểm theo tên, ORS Pelias lọc trong tỉnh (JWT, dự phòng — Mục 15.39)
 
 GET    /api/rescue-teams                 — Danh sách đội (rescuer/commander)
 PATCH  /api/rescue-teams/:id/location    — Cập nhật GPS đội, mỗi 30 giây (rescuer)
@@ -1911,8 +1912,43 @@ Nhánh `fix/giao-dien-dien-thoai`, chỉ frontend.
 - Kiểm chứng: 397 test, eslint, vue-tsc sạch; ảnh chụp Chrome headless 390×844 (8 trang) và 1366×768 (/map,
   /dashboard, /users) với API giả. Chưa thử điện thoại thật.
 
+### 15.39 3 tab trên /map làm lại: Địa điểm, Cảnh báo đường, Đội cứu hộ (2026-12-16)
+
+Nhánh `feature/ban-do-tim-dia-diem`. Trước đây 3 tab "Ranh giới / Điểm cứu trợ / Báo cáo sự cố" chỉ bật/tắt lớp
+marker minh hoạ — sau Mục 15.38 (bỏ dữ liệu giả) gần như không làm gì. TDD: test viết trước, chạy đỏ rồi mới viết
+code (trừ `TimDiaDiem.spec.ts` — viết trước nhưng chưa chạy đỏ trước khi có component).
+- **Tab "Địa điểm"** (`components/map/TimDiaDiem.vue`, thay `ChonXaPhuong` trên `/map`; Dashboard vẫn dùng `ChonXaPhuong`):
+  gợi ý theo TỪNG CHỮ gõ, tìm không dấu, chạy cả khi mất mạng, từ file đóng gói `public/data/lamdong-places.json`
+  (10.209 địa điểm OSM: đường/hẻm, thôn, y tế, trường, chợ, cơ quan, du lịch, thờ tự; 0,5 MB, gzip ~155 KB; tải khi mở
+  ô tìm; service worker cache `place-data`). Sinh bằng `npm run build:places` (Overpass → lọc trong 124 xã → gộp đoạn
+  đường cùng tên trong xã). Chọn → bay tới (z17) + 1 chấm marker có tên; chọn xã → bay tới khung xã. **Không có số nhà**
+  (OSM Việt Nam gần như không có) — ghi rõ cuối ô tìm. Không ra kết quả → "Tìm rộng hơn" (cần đăng nhập) gọi
+  `GET /api/geocode/search` (`geocode/tim-dia-diem.service.ts`): ORS **Pelias** (`api.heigit.org/pelias/v1/search`, cùng
+  `ORS_API_KEY`, 3000 lượt/ngày), khoanh khung tỉnh, rồi `GisService.findWardCodes()` (1 câu SQL `unnest`) **lọc bỏ** kết
+  quả ngoài tỉnh — Pelias trả cả nơi trùng tên ở tỉnh khác. Cache 24 giờ, 20 lượt/phút/người. ⛔ KHÔNG dùng Nominatim
+  cho gợi ý theo chữ gõ: chính sách Nominatim cấm autocomplete, và DNS Viettel chặn `openstreetmap.org` (Mục 15.12).
+- **Tab "Cảnh báo đường"** (`components/map/CanhBaoDuongPanel.vue`): danh sách cảnh báo đã duyệt (cùng dữ liệu đang vẽ)
+  xếp gần tâm bản đồ nhất trước, bấm → bay tới; "Báo cáo của tôi" (trạng thái + ghi chú người duyệt); nút báo cáo mới.
+  Khách: mời đăng nhập. Nút nổi "Báo cáo sạt lở" ẩn ở tab này (bảng đã có nút). Điện thoại: bảng nằm ngay trên cụm SOS.
+- **Tab "Đội cứu hộ"** (đổi tên "Điểm cứu trợ"): chỉ rescuer/commander thấy (`utils/lopBanDo.ts`); vai trò khác mở
+  `?layer=diem-cuutro` thì về tab Địa điểm.
+- 2 bảng mới luôn nền trắng → thêm `.cbd`, `.tim-dd` vào 3 danh sách "vùng luôn nền sáng" ở `style.css` (lộ ra khi chụp
+  ở chế độ tối: tiêu đề chữ kem trên nền trắng); `vungNenSang.spec.ts` khoá. Thẻ trang chủ (`FeatureCards.vue`) viết lại.
+
+**Kiểm chứng:** BE 379 unit + e2e `geocode` 8/8, lint/build sạch (`app.e2e-spec.ts` đỏ sẵn — cần DB). FE 489 test, lint
++ `vue-tsc` + build sạch. Thật: `findWardCodes` trên Supabase (chỉ SELECT); `GET /api/geocode/search?q=Thác Datanla` qua
+backend chạy máy với ORS thật → 4 kết quả trong tỉnh. Chrome headless (backend máy + DB thật, JWT ký tạm cho victim demo,
+đã xoá): 390×844 và 1366×768 — gợi ý "cho da lat" → Chợ Đà Lạt + chấm; danh sách cảnh báo xếp đúng, bấm bay tới;
+"nha tho con ga" không có trong file → "Tìm rộng hơn" trả kết quả máy chủ; nạn nhân không thấy tab Đội cứu hộ; 0 lỗi JS.
+
+**Còn nợ / giới hạn:**
+- [ ] Chưa thử trên điện thoại thật; file địa điểm chưa cập nhật định kỳ (chạy lại `build:places` khi cần).
+- [ ] Pelias đôi khi trả kết quả kém liên quan (VD "nha tho con ga" → "Nhà Thờ" ở xã khác) — chỉ là dự phòng.
+- [ ] Tab "Đội cứu hộ" vẫn chỉ là lớp marker đội, chưa có bảng danh sách.
+
 ---
 
+*Phiên bản: 2.29.0 — Cập nhật: 2026-12-16 (Mục 15.39 — tab Địa điểm tìm theo từng chữ gõ từ file OSM + dự phòng `GET /api/geocode/search` (ORS Pelias), tab Cảnh báo đường, tab Đội cứu hộ chỉ rescuer/commander)*
 *Phiên bản: 2.28.0 — Cập nhật: 2026-12-15 (Mục 15.38, merge PR #24 — đổi số từ 15.35 — giao diện điện thoại; bỏ marker minh hoạ, MapStats, MapLegend)*
 *Phiên bản: 2.27.0 — Cập nhật: 2026-12-13 (Mục 15.37 — mức độ khẩn cấp SOS cấp 1–4: câu hỏi nhanh sau khi gửi, điều phối chỉnh cấp, `PATCH /api/sos/:id/triage|severity`, socket `sos:severity-updated`, migration `gis/15`)*
 *Phiên bản: 2.26.0 — Cập nhật: 2026-12-10 (Mục 15.36 — đăng ký chỉ nhận số di động VN, CAPTCHA Turnstile, cờ `phone_verified` + nhãn "SĐT chưa xác minh" trên thẻ SOS)*

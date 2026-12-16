@@ -17,6 +17,7 @@ export interface AppConfig {
     system: string
     hazardReports: string
     geocodeReverse: string
+    geocodeSearch: string
   }
 }
 
@@ -35,6 +36,7 @@ export const CONFIG: AppConfig = {
     hazards: '/hazards',
     system: '/system',
     hazardReports: '/hazard-reports',
-    geocodeReverse: '/geocode/reverse'
+    geocodeReverse: '/geocode/reverse',
+    geocodeSearch: '/geocode/search'
   }
 }

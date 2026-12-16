@@ -159,6 +159,13 @@ export default defineConfig({
             urlPattern: /\/(lamdong-wards|lamdong-outline|lamdong_tinh)\.geojson$/,
             handler: 'StaleWhileRevalidate',
             options: { cacheName: 'boundary-data' }
+          },
+          {
+            // Danh sách địa điểm có tên cho ô "Tìm địa điểm" (utils/diaDiem.ts, ~0,5 MB) — chỉ tải
+            // khi mở ô tìm; cache để lần sau (và lúc mất mạng) vẫn tìm được.
+            urlPattern: /\/data\/lamdong-places\.json$/,
+            handler: 'StaleWhileRevalidate',
+            options: { cacheName: 'place-data' }
           }
         ]
       }

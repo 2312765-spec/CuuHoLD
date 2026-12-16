@@ -35,6 +35,39 @@ describe('GisService', () => {
     });
   });
 
+  describe('findWardCodes', () => {
+    it('1 câu SQL cho mọi điểm, mảng lng TRƯỚC lat SAU; giữ đúng thứ tự, ngoài tỉnh → null', async () => {
+      // Postgres trả theo ORDINALITY (1-based), có thể không theo thứ tự — hàm phải tự xếp lại.
+      dataSource.query.mockResolvedValueOnce([
+        { i: '2', ward_code: null },
+        { i: '1', ward_code: '24778' },
+      ]);
+
+      const result = await service.findWardCodes([
+        { lat: 11.94, lng: 108.44 },
+        { lat: 10.48, lng: 107.21 },
+      ]);
+
+      expect(result).toEqual(['24778', null]);
+      expect(dataSource.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = dataSource.query.mock.calls[0] as [
+        string,
+        unknown[],
+      ];
+      expect(sql).toContain('ST_Contains');
+      expect(sql).toContain('ST_MakePoint(p.lng, p.lat)');
+      expect(params).toEqual([
+        [108.44, 107.21],
+        [11.94, 10.48],
+      ]);
+    });
+
+    it('danh sách rỗng → không gọi DB', async () => {
+      expect(await service.findWardCodes([])).toEqual([]);
+      expect(dataSource.query).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getSosHeatmap', () => {
     it('group theo ward_code (xã/phường) thay vì toạ độ tuyệt đối, kèm tên xã', async () => {
       const rows = [
