@@ -262,6 +262,7 @@ export function useViTriCuaToi(
     dangLay,
     loi,
     viTri,
+    viTriHienThi,
     viTriChinhTay,
     dangTheoDoi,
     dangChinh,

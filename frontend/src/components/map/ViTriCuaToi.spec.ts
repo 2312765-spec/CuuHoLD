@@ -101,6 +101,15 @@ afterEach(async () => {
 })
 
 describe('ViTriCuaToi — bấm nút', () => {
+  it('có vị trí → phát sự kiện vi-tri (để danh sách cảnh báo đo khoảng cách từ người dùng)', async () => {
+    const vw = gan()
+    nut()?.click()
+    geo.getCurrentPosition.mock.calls[0][0](viTri(11.95, 108.45, 35))
+    await nextTick()
+    const ds = vw.emitted('vi-tri') as [{ lat: number; lng: number } | null][] | undefined
+    expect(ds?.at(-1)?.[0]).toMatchObject({ lat: 11.95, lng: 108.45 })
+  })
+
   it('nằm trong khung control Leaflet cùng góc với nút zoom (Leaflet xếp chồng, không đè)', () => {
     gan()
     const goc = document.querySelector('.leaflet-top.leaflet-left')

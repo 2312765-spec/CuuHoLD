@@ -11,8 +11,15 @@ import { dinhDangKhoangCach, khoangCachMet, type ToaDo } from '@/utils/geo'
 import { layBaoCaoCuaToi } from '@/services/hazardReportsService'
 
 const props = withDefaults(
-  defineProps<{ hazards: Hazard[]; dangNhap: boolean; goc: ToaDo | null; coNutSos?: boolean }>(),
-  { coNutSos: false }
+  defineProps<{
+    hazards: Hazard[]
+    dangNhap: boolean
+    // Điểm đo khoảng cách: vị trí người dùng nếu có (gocLaViTriCuaToi), không thì tâm bản đồ.
+    goc: ToaDo | null
+    gocLaViTriCuaToi?: boolean
+    coNutSos?: boolean
+  }>(),
+  { gocLaViTriCuaToi: false, coNutSos: false }
 )
 const emit = defineEmits<{ chon: [hazard: Hazard]; 'dang-nhap': [] }>()
 
@@ -70,7 +77,10 @@ onMounted(async () => {
 
       <template v-else>
         <p class="cbd__phu">
-          Đỏ = chặn đường (tuyến đi tự né) · Vàng = cẩn trọng. Khoảng cách tính từ tâm bản đồ.
+          Đỏ = chặn đường (tuyến đi tự né) · Vàng = cẩn trọng.
+          <template v-if="!gocLaViTriCuaToi">
+            Bấm ◎ "Vị trí của tôi" để biết cảnh báo cách bạn bao xa.
+          </template>
         </p>
         <p v-if="hazards.length === 0" class="cbd__trong">Hiện không có cảnh báo nào đang hoạt động.</p>
         <ul v-else class="cbd__ds">
@@ -84,7 +94,9 @@ onMounted(async () => {
                 </span>
                 <span v-if="h.description" class="cbd__mo-ta">{{ h.description }}</span>
                 <span class="cbd__chi-tiet">
-                  <template v-if="met !== null">Cách {{ dinhDangKhoangCach(met) }} · </template>
+                  <template v-if="met !== null">
+                    Cách {{ gocLaViTriCuaToi ? 'bạn' : 'tâm bản đồ' }} {{ dinhDangKhoangCach(met) }} ·
+                  </template>
                   bán kính {{ h.radius_meters }} m · từ {{ ngay(h.created_at) }}
                 </span>
               </span>

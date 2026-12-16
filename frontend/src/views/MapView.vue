@@ -18,7 +18,7 @@ import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
 import TimDiaDiem from '@/components/map/TimDiaDiem.vue'
 import CanhBaoDuongPanel from '@/components/map/CanhBaoDuongPanel.vue'
 import { lopHopLe } from '@/utils/lopBanDo'
-import type { ToaDo } from '@/utils/geo'
+import { capNhatDiemThamChieu, type ToaDo } from '@/utils/geo'
 import SosButton from '@/components/sos/SosButton.vue'
 import SosConfirmDialog from '@/components/sos/SosConfirmDialog.vue'
 import SosTrackerPanel from '@/components/sos/SosTrackerPanel.vue'
@@ -351,15 +351,18 @@ function taiCanhBaoKhiQuayLai(): void {
   if (document.visibilityState === 'visible') void taiCanhBaoDuong(true)
 }
 
-// Tab "Cảnh báo đường": danh sách cùng dữ liệu đang vẽ trên bản đồ, xếp theo khoảng cách tới tâm
-// bản đồ (cập nhật mỗi lần kéo/zoom xong).
+// Tab "Cảnh báo đường": danh sách cùng dữ liệu đang vẽ trên bản đồ, xếp theo khoảng cách tới
+// VỊ TRÍ NGƯỜI DÙNG (nút "Vị trí của tôi"); chưa có vị trí thì tới tâm bản đồ — tâm chỉ đổi khi
+// kéo đi xa (capNhatDiemThamChieu), để zoom không làm nhảy số.
 const canhBaoDuong = ref<Hazard[]>([])
 const tamBanDo = ref<ToaDo | null>(null)
+const viTriNguoiDung = ref<ToaDo | null>(null)
+const diemDoCanhBao = computed<ToaDo | null>(() => viTriNguoiDung.value ?? tamBanDo.value)
 watch(mapInstance, (m) => {
   if (!m) return
   const capNhat = (): void => {
     const c = m.getCenter()
-    tamBanDo.value = { lat: c.lat, lng: c.lng }
+    tamBanDo.value = capNhatDiemThamChieu(tamBanDo.value, { lat: c.lat, lng: c.lng })
   }
   capNhat()
   m.on('moveend', capNhat)
@@ -499,7 +502,7 @@ watch(activeLayer, (layer) => {
     <MapTopBar @open-auth="isAuthOpen = true" />
     <div id="map"></div>
     <!-- Mọi vai trò (kể cả khách): xem mình đang ở đâu, không gửi gì đi. -->
-    <ViTriCuaToi :map="mapInstance" />
+    <ViTriCuaToi :map="mapInstance" @vi-tri="viTriNguoiDung = $event" />
     <!-- Tab Địa điểm: tìm đường/hẻm/thôn/chợ... (file trên máy, dự phòng qua máy chủ) + chấm marker. -->
     <TimDiaDiem v-if="activeLayer === 'ranh-gioi'" :map="mapInstance" :dang-nhap="authStore.isLoggedIn" />
     <!-- Tab Cảnh báo đường: danh sách cảnh báo đã duyệt + báo cáo của tôi (có sẵn nút báo cáo). -->
@@ -507,7 +510,8 @@ watch(activeLayer, (layer) => {
       v-if="activeLayer === 'bao-cao'"
       :hazards="canhBaoDuong"
       :dang-nhap="authStore.isLoggedIn"
-      :goc="tamBanDo"
+      :goc="diemDoCanhBao"
+      :goc-la-vi-tri-cua-toi="viTriNguoiDung !== null"
       :co-nut-sos="coNutSos"
       @chon="bayToiCanhBao"
       @dang-nhap="isAuthOpen = true"
