@@ -113,6 +113,15 @@ describe('SosGateway — sự kiện SOS', () => {
     expect(phongDaGui().sort()).toEqual(['province:lamdong', 'sos:s1']);
   });
 
+  it('đổi đội → báo cả phòng đội CŨ (để nhiệm vụ biến khỏi máy họ), vẫn 1 lần emit', () => {
+    gateway.emitSosUpdated('s1', '24781', { ...capNhat, previousTeamId: 't0' });
+
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(phongDaGui().sort()).toEqual(
+      ['province:lamdong', 'sos:s1', 'team:t0', 'team:t1', 'ward:24781'].sort(),
+    );
+  });
+
   it('sos:new tới phòng xã + toàn tỉnh trong 1 lần emit (commander có xã không nhận 2 lần)', () => {
     const moi = {
       sosId: 's1',

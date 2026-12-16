@@ -246,6 +246,13 @@ export interface AssignSosResult {
   updatedAt: string;
 }
 
+export interface ReassignSosResult extends AssignSosResult {
+  previousTeamId: string;
+}
+
+// Đổi đội được khi đội cũ chưa tới nơi. 'arrived' trở đi thì đội đã ở hiện trường — không đổi.
+const REASSIGNABLE_STATUSES: readonly SosStatus[] = ['assigned', 'in_progress'];
+
 export interface UpdateSosStatusResult {
   sosId: string;
   status: SosStatus;
@@ -953,6 +960,102 @@ export class SosService {
       teamId,
       status: 'assigned',
       wardCode: sosRows[0].ward_code,
+      updatedAt,
+    };
+  }
+
+  // Commander đổi đội cho SOS đã giao (CLAUDE.md Mục 15.40): đội đang tới bị đường chặn, hỏng
+  // xe, hoặc tự phân công chọn đội đi xuyên vùng cảnh báo mà thực tế không đi nổi. SOS về lại
+  // 'assigned' cho đội mới (đội mới bắt đầu từ đầu), đội cũ được trả về 'available'.
+  async reassign(
+    sosId: string,
+    teamId: string,
+    reason: string | null,
+    commander: User,
+  ): Promise<ReassignSosResult> {
+    const sosRows = await this.dataSource.query<
+      (SosStatusRow & { old_team_name: string | null })[]
+    >(
+      `SELECT s.status, s.ward_code, s.assigned_team_id, s.type,
+              (SELECT name FROM rescue_teams WHERE id = s.assigned_team_id) AS old_team_name
+       FROM sos_requests s WHERE s.id = $1`,
+      [sosId],
+    );
+    const sos = sosRows[0];
+    if (!sos) throw new NotFoundException('Không tìm thấy SOS');
+    if (!REASSIGNABLE_STATUSES.includes(sos.status) || !sos.assigned_team_id) {
+      throw new BadRequestException(
+        sos.status === 'pending'
+          ? 'SOS chưa có đội — dùng phân công đội'
+          : 'Chỉ đổi đội được khi đội cũ chưa tới hiện trường',
+      );
+    }
+    const oldTeamId = sos.assigned_team_id;
+    if (teamId === oldTeamId) {
+      throw new BadRequestException('Đội này đang phụ trách SOS rồi');
+    }
+
+    const teamRows = await this.dataSource.query<
+      (RescueTeamStatusRow & { name: string })[]
+    >(`SELECT status, name FROM rescue_teams WHERE id = $1`, [teamId]);
+    if (!teamRows[0]) throw new NotFoundException('Không tìm thấy đội cứu hộ');
+    if (teamRows[0].status !== 'available') {
+      throw new BadRequestException('Đội cứu hộ hiện không sẵn sàng');
+    }
+
+    // Chỉ khớp khi SOS VẪN đang giao cho đội cũ và chưa tới nơi — 2 người đổi cùng lúc, hoặc
+    // đội cũ vừa báo "đã tới", thì request này không ghi đè. UPDATE...RETURNING trả tuple.
+    const [updated] = await this.dataSource.query<
+      [{ updated_at: Date }[], number]
+    >(
+      `UPDATE sos_requests SET assigned_team_id = $2, status = 'assigned', updated_at = NOW()
+       WHERE id = $1 AND assigned_team_id = $3 AND status IN ('assigned', 'in_progress')
+       RETURNING updated_at`,
+      [sosId, teamId, oldTeamId],
+    );
+    if (!updated[0]) {
+      throw new ConflictException(
+        'SOS vừa được cập nhật ở nơi khác — tải lại rồi thử lại',
+      );
+    }
+    await this.dataSource.query(
+      `UPDATE rescue_teams SET status = 'busy', updated_at = NOW() WHERE id = $1`,
+      [teamId],
+    );
+    await this.dataSource.query(
+      `UPDATE rescue_teams SET status = 'available', updated_at = NOW()
+       WHERE id = $1 AND NOT EXISTS (
+         SELECT 1 FROM sos_requests
+         WHERE assigned_team_id = $1 AND status IN ('assigned', 'in_progress', 'arrived')
+       )`,
+      [oldTeamId],
+    );
+    const lyDo = reason?.trim();
+    const note = `Đổi đội: ${sos.old_team_name ?? 'đội cũ'} → ${teamRows[0].name}${lyDo ? `. Lý do: ${lyDo}` : ''}`;
+    await this.dataSource.query(
+      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'reassigned', $3)`,
+      [sosId, commander.id, note],
+    );
+
+    // Tuyến "đội đang tới" của nạn nhân đang cache theo SOS — bỏ đi để tính lại từ đội mới.
+    this.teamRouteCache.delete(sosId);
+    const updatedAt = updated[0].updated_at.toISOString();
+    this.sosGateway.emitSosUpdated(sosId, sos.ward_code ?? '', {
+      sosId,
+      status: 'assigned',
+      wardCode: sos.ward_code ?? '',
+      assignedTeamId: teamId,
+      previousTeamId: oldTeamId,
+      updatedAt,
+    });
+    this.baoDay(this.push.baoDoiDuocGiao(sosId, teamId, sos.type ?? 'other'));
+
+    return {
+      sosId,
+      teamId,
+      previousTeamId: oldTeamId,
+      status: 'assigned',
+      wardCode: sos.ward_code,
       updatedAt,
     };
   }

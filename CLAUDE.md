@@ -375,7 +375,7 @@ Mọi bảng mới bật RLS và **không** có policy → chỉ backend (DATABA
 
 ## 7. API Endpoints
 
-> Cập nhật 2026-10-15 theo đúng 43 route trong code (+ `/api/tiles` 2026-11-25 = 44, + `/api/geocode/reverse` 2026-11-26 = 45, + `/triage` + `/severity` 2026-12-13 = 47, + `/api/geocode/search` 2026-12-16 = 48). Chi tiết request/response: `docs/api-contract.md`.
+> Cập nhật 2026-10-15 theo đúng 43 route trong code (+ `/api/tiles` 2026-11-25 = 44, + `/api/geocode/reverse` 2026-11-26 = 45, + `/triage` + `/severity` 2026-12-13 = 47, + `/api/geocode/search` 2026-12-16 = 48, + `/reassign` 2026-12-16 = 49). Chi tiết request/response: `docs/api-contract.md`.
 > "JWT" = mọi role đã đăng nhập.
 
 ```
@@ -404,6 +404,7 @@ PATCH  /api/sos/:id/cancel               — Victim huỷ SOS (victim)
 PATCH  /api/sos/:id/triage               — Nạn nhân trả lời câu hỏi nhanh → tính mức độ 1–4 (victim, chủ SOS — Mục 15.37)
 PATCH  /api/sos/:id/severity             — Điều phối chỉnh mức độ khẩn cấp (commander — Mục 15.37)
 PATCH  /api/sos/:id/assign               — Phân công đội (commander)
+PATCH  /api/sos/:id/reassign             — Đổi đội cho SOS đã giao, đội cũ chưa tới nơi (commander — Mục 15.40)
 PATCH  /api/sos/:id/status               — Cập nhật tiến độ (rescuer)
 POST   /api/sos/:id/image                — Đính ảnh hiện trường (victim)
 GET    /api/sos/:id/image                — Xem ảnh hiện trường (JWT, cùng quyền với chi tiết SOS)
@@ -1432,7 +1433,7 @@ chế độ Mật độ ẩn marker và giữ cảnh báo, 0 lỗi console; `/ma
 - [ ] Bản đồ nhiệm vụ của rescuer (tuyến ORS + nút "Vị trí của tôi" + ảnh hiện trường) CHƯA xem bằng trình duyệt sau
   merge — DB không có SOS nào đang hoạt động, không tạo SOS thật để khỏi gửi SMS (xem 15.11). Chỉ có unit test.
 - [ ] Chạy `gis/12-create-sos-images.sql` trên Supabase rồi thử gửi SOS kèm ảnh thật (15.21).
-- [ ] Mật khẩu 3 tài khoản demo (Mục 12) trên DB thật đã khác `demo1234` — cập nhật Mục 12 hoặc chạy lại `gis/06`.
+- [x] Mật khẩu 3 tài khoản demo (Mục 12) trên DB thật đã khác `demo1234` — cập nhật Mục 12 hoặc chạy lại `gis/06`. — **Đã đặt lại về `demo1234` (2026-12-16, người dùng duyệt, Mục 15.40).**
 - [ ] Header Dashboard giờ có 10 nút/liên kết nên xuống 2 dòng ở 1366px (cao ~162px) — cân nhắc gom vào menu.
 
 ### 15.24 Backend cho 3 tính năng frontend đang ẩn (2026-10-15) — lịch sử SOS, hồ sơ, thông báo đẩy
@@ -1810,7 +1811,7 @@ SELECT) + gọi lại ORS thật, không đoán. Nhánh `fix/duong-di-khi-bi-can
   - [ ] **Quota ORS:** mỗi SOS đang có đội tốn ≤1 lượt tuyến/25 giây (+1 lượt "thử lại không né" khi bị chặn), cộng
     lượt của rescuer (30 giây) và lúc tạo SOS (tới 3+5 đội) — free tier có hạn mức theo ngày/phút: đủ demo, chưa đủ
     cho nhiều SOS đồng thời. Cache nằm trong RAM từng instance backend.
-  - [ ] **Commander chưa đổi được đội của SOS đã giao** — với SOS giao qua tuyến xuyên vùng cảnh báo mà người điều
+  - [x] **Commander chưa đổi được đội của SOS đã giao** — **Đã làm (2026-12-16): `PATCH /api/sos/:id/reassign`, Mục 15.40.** — với SOS giao qua tuyến xuyên vùng cảnh báo mà người điều
     phối thấy không đi nổi, chưa có cách giao lại.
   - [ ] Đầu tuyến ORS là điểm trên đường gần đội nhất (ORS "snap", mặc định tới 350 m) nên có thể lệch chấm đội vài
     chục–vài trăm mét; trên điện thoại, thẻ theo dõi (cao thêm do dòng cảnh báo) có thể che chấm đội — kéo bản đồ là thấy.
@@ -1949,8 +1950,35 @@ backend chạy máy với ORS thật → 4 kết quả trong tỉnh. Chrome head
 - [ ] Pelias đôi khi trả kết quả kém liên quan (VD "nha tho con ga" → "Nhà Thờ" ở xã khác) — chỉ là dự phòng.
 - [ ] Tab "Đội cứu hộ" vẫn chỉ là lớp marker đội, chưa có bảng danh sách.
 
+### 15.40 Commander đổi đội cho SOS đã giao + dọn dữ liệu thử trên DB thật (2026-12-16)
+
+Nhánh `feature/doi-doi-cuu-ho`. TDD: test viết trước, chạy đỏ rồi mới viết code.
+- **`PATCH /api/sos/:id/reassign`** (commander, body `{ teamId, reason? }`, lý do ≤ 300 ký tự): trước đây `assign()` chỉ
+  nhận SOS `pending` nên SOS đã tự phân công (kể cả qua tuyến xuyên vùng cảnh báo — Mục 15.35) thì không giao lại được.
+  Chỉ đổi khi SOS `assigned`/`in_progress` (đội cũ chưa tới hiện trường); đội mới phải `available`; chọn lại đội cũ → 400.
+  SOS về `assigned` cho đội mới (đội mới bắt đầu từ đầu), đội mới `busy`, đội cũ về `available` NẾU không còn SOS nào
+  khác đang giao cho nó. UPDATE SOS có điều kiện `assigned_team_id = đội cũ AND status IN (assigned, in_progress)` —
+  hai người đổi cùng lúc hoặc đội cũ vừa báo "đã tới" → 409, không ghi đè. Timeline `reassigned`: "Đổi đội: A → B.
+  Lý do: …". Socket `sos:updated` có thêm `previousTeamId` (sửa đủ 3 bản `socket-events.types.ts`), gateway bắn thêm
+  phòng `team:{đội cũ}` → RescuerView đội cũ bỏ thẻ + toast "đã chuyển cho đội khác". Đội mới nhận Web Push. Xoá cache
+  tuyến đội của nạn nhân (Mục 15.35) để nạn nhân không thấy đường đội cũ thêm 25 giây.
+- FE: modal Dashboard có nút "Đổi đội…" cho SOS `assigned`/`in_progress` → ô lý do + danh sách đội rảnh gần nhất.
+- **Dọn DB thật (người dùng duyệt từng việc, 1 transaction):** gỡ 2 cảnh báo đỏ thử của "Test Commander" (`is_active=false`,
+  vẫn còn lịch sử); đặt lại mật khẩu 3 tài khoản demo (Mục 12) về `demo1234` (bcrypt cost 12, đã kiểm `compare`). Giữ báo
+  cáo chờ duyệt của người dùng. `gis/16` đã chạy từ trước (đọc lại `pg_get_constraintdef`: đúng) — không chạy lại.
+- Phần frontend do một fork chạy song song làm; lúc đó `sos.controller.ts` bị ghi route 2 lần — đã khôi phục và ghi lại 1 lần.
+
+**Kiểm chứng:** BE 391 unit + `test/sos-reassign.e2e-spec.ts` 5/5 (RolesGuard thật, UUID, ValidationPipe), lint/build sạch
+(`app.e2e-spec.ts` đỏ sẵn — cần DB). FE 500 test, eslint + build sạch. **Chưa thử trên trình duyệt / DB thật** (cần SOS thật
+đang giao — làm được với `SMS_DRY_RUN=true`).
+
+**Còn nợ:**
+- [ ] Thử thật: tạo SOS → tự giao đội A → đổi sang đội B; kiểm máy đội A mất thẻ, đội B nhận, nạn nhân thấy đường đội B.
+- [ ] Không có bước xác nhận trước khi đổi (bấm "Giao cho đội này" là đổi ngay).
+
 ---
 
+*Phiên bản: 2.30.0 — Cập nhật: 2026-12-16 (Mục 15.40 — `PATCH /api/sos/:id/reassign` commander đổi đội cho SOS đã giao; dọn cảnh báo thử + đặt lại mật khẩu demo trên DB thật)*
 *Phiên bản: 2.29.0 — Cập nhật: 2026-12-16 (Mục 15.39 — tab Địa điểm tìm theo từng chữ gõ từ file OSM + dự phòng `GET /api/geocode/search` (ORS Pelias), tab Cảnh báo đường, tab Đội cứu hộ chỉ rescuer/commander)*
 *Phiên bản: 2.28.0 — Cập nhật: 2026-12-15 (Mục 15.38, merge PR #24 — đổi số từ 15.35 — giao diện điện thoại; bỏ marker minh hoạ, MapStats, MapLegend)*
 *Phiên bản: 2.27.0 — Cập nhật: 2026-12-13 (Mục 15.37 — mức độ khẩn cấp SOS cấp 1–4: câu hỏi nhanh sau khi gửi, điều phối chỉnh cấp, `PATCH /api/sos/:id/triage|severity`, socket `sos:severity-updated`, migration `gis/15`)*

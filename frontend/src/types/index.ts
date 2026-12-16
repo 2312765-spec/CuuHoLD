@@ -361,6 +361,11 @@ export interface AssignSosResult {
   updatedAt: string
 }
 
+// ---- Kết quả PATCH /api/sos/:id/reassign — đổi đội (Mục 15.40) ----
+export interface ReassignSosResult extends AssignSosResult {
+  previousTeamId: string
+}
+
 // ---- Kết quả PATCH /api/sos/:id/status (camelCase) ----
 export interface UpdateSosStatusResult {
   sosId: string

@@ -7,7 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { SosListItem } from '@/types'
 
 vi.mock('@/services/sosService', () => ({
-  layDanhSachSos: vi.fn(), phanCongDoi: vi.fn(), xemChiTietSos: vi.fn(async () => ({})), taiAnhSos: vi.fn()
+  layDanhSachSos: vi.fn(), phanCongDoi: vi.fn(), doiDoiCuuHo: vi.fn(), xemChiTietSos: vi.fn(async () => ({})), taiAnhSos: vi.fn()
 }))
 vi.mock('@/services/gisService', () => ({ timDoiGanNhat: vi.fn(async () => []), layHeatmapSos: vi.fn() }))
 vi.mock('@/services/rescueTeamsService', () => ({ fetchRescueTeams: vi.fn(async () => []) }))
@@ -17,7 +17,8 @@ vi.mock('@/composables/useSocket', () => ({
   useSocket: () => ({ connect: vi.fn(), disconnect: vi.fn(), isConnected: { value: true } })
 }))
 
-import { layDanhSachSos } from '@/services/sosService'
+import { layDanhSachSos, doiDoiCuuHo, xemChiTietSos } from '@/services/sosService'
+import { timDoiGanNhat } from '@/services/gisService'
 import DashboardView from './DashboardView.vue'
 
 const WARDS = {
@@ -106,5 +107,46 @@ describe('Bảng điều phối — đặt cảnh báo', () => {
 
     await bang.find('button[aria-label="Huỷ chọn vị trí"]').trigger('click')
     expect(w.find('.dat-ghim').exists()).toBe(false)
+  })
+})
+
+// Mục 15.40: SOS đã giao (kể cả tự phân công) mà đội không tới được → điều phối đổi đội.
+describe('Bảng điều phối — đổi đội cho SOS đã giao', () => {
+  const doiRanh = {
+    id: 't2', name: 'Đội Xuân Hương 2', status: 'available', distance_meters: 2300, eta_minutes: 4,
+    leader_name: 'Bình', lat: 11.95, lng: 108.45
+  }
+
+  it.each(['assigned', 'in_progress'] as const)('SOS "%s" → có nút Đổi đội; chọn đội + lý do → gọi API, thẻ cập nhật', async (status) => {
+    vi.mocked(xemChiTietSos).mockResolvedValue({ id: 'a', team_name: 'Đội Xuân Hương 1' } as never)
+    vi.mocked(timDoiGanNhat).mockResolvedValue([doiRanh] as never)
+    vi.mocked(doiDoiCuuHo).mockResolvedValue({
+      sosId: 'a', teamId: 't2', previousTeamId: 't1', status: 'assigned', wardCode: '24778', updatedAt: ''
+    })
+    const w = await gan([{ ...sos('a', 'flood', 28), status }])
+    await w.find('.sos-item').trigger('click')
+    await flushPromises()
+
+    const nut = w.find('button.nut-doi-doi')
+    expect(nut.exists()).toBe(true)
+    await nut.trigger('click')
+    await flushPromises()
+    expect(timDoiGanNhat).toHaveBeenCalled()
+    await w.find('input.ly-do-doi-doi').setValue('Đường bị sạt lở')
+    const giao = w.findAll('.team-item button').find((b) => b.text().includes('Giao cho đội này'))
+    expect(giao).toBeTruthy()
+    await giao!.trigger('click')
+    await flushPromises()
+
+    expect(doiDoiCuuHo).toHaveBeenCalledWith('a', 't2', 'Đường bị sạt lở')
+  })
+
+  it('SOS đã tới nơi / chờ phân công → không có nút Đổi đội', async () => {
+    const w = await gan([{ ...sos('a', 'flood', 28), status: 'arrived' }, sos('b', 'flood', 27)])
+    for (const the of w.findAll('.sos-item')) {
+      await the.trigger('click')
+      await flushPromises()
+      expect(w.find('button.nut-doi-doi').exists()).toBe(false)
+    }
   })
 })

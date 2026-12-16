@@ -506,6 +506,26 @@ Lỗi `400` nếu SOS không ở trạng thái `pending`, hoặc đội cứu h�
 Lỗi `404` nếu `sosId`/`teamId` không tồn tại.
 Emit Socket.io `sos:updated` vào room `sos:{sosId}` + `ward:{wardCode}`.
 
+### PATCH /api/sos/:id/reassign
+Role: `commander`. Đổi đội cho SOS đã giao mà đội cũ **chưa tới hiện trường** (CLAUDE.md 15.40).
+```json
+{ "teamId": "uuid-doi-moi", "reason": "Đường bị sạt lở chặn" }
+```
+`reason` tuỳ chọn, ≤ 300 ký tự, ghi vào timeline (`action: "reassigned"`).
+
+**200 OK**
+```json
+{ "success": true, "message": "Đã đổi đội cứu hộ",
+  "data": { "sosId": "uuid", "teamId": "uuid-doi-moi", "previousTeamId": "uuid-doi-cu",
+            "status": "assigned", "wardCode": "24781", "updatedAt": "2026-12-16T05:00:00.000Z" } }
+```
+SOS về `assigned` cho đội mới; đội mới `busy`; đội cũ `available` nếu không còn SOS nào khác. Phát `sos:updated` kèm
+`previousTeamId` (tới cả phòng `team:{đội cũ}`), Web Push cho trưởng đội mới.
+
+Lỗi: `400` id/teamId không phải UUID, lý do quá dài, SOS không ở `assigned`/`in_progress`, chọn lại đội đang giao, đội mới
+không `available`; `403` không phải commander; `404` không có SOS/đội; `409` SOS vừa đổi ở nơi khác (2 người đổi cùng lúc,
+đội cũ vừa báo đã tới) — tải lại rồi thử lại.
+
 ### PATCH /api/sos/:id/status
 Role: `rescuer`, và phải là **leader của đội đang được assign** SOS đó (`403` nếu không
 phải, kể cả nếu SOS chưa có đội nào được assign).
