@@ -49,7 +49,14 @@ function baoCao(extra: Partial<HazardReport> = {}): HazardReport {
   } as HazardReport
 }
 
-function gan(props: Partial<{ hazards: Hazard[]; dangNhap: boolean; goc: { lat: number; lng: number } | null }>) {
+function gan(
+  props: Partial<{
+    hazards: Hazard[]
+    dangNhap: boolean
+    goc: { lat: number; lng: number } | null
+    gocLaViTriCuaToi: boolean
+  }>
+) {
   return mount(CanhBaoDuongPanel, {
     props: { hazards: [], dangNhap: true, goc: { lat: 11.94, lng: 108.44 }, ...props },
     global: { stubs: { RouterLink: RouterLinkStub } },
@@ -88,6 +95,20 @@ describe('CanhBaoDuongPanel', () => {
     expect(muc[1].text()).toContain('km')
     await muc[1].trigger('click')
     expect(w.emitted('chon')?.[0]).toEqual([xa])
+  })
+
+  it('đo từ vị trí của bạn → ghi "Cách bạn", không còn chú thích tâm bản đồ', async () => {
+    const w = gan({ hazards: [hz('a', 11.95, 108.45)], gocLaViTriCuaToi: true })
+    await flushPromises()
+    expect(w.find('button.cbd__muc').text()).toContain('Cách bạn')
+    expect(w.text()).not.toContain('tâm bản đồ')
+  })
+
+  it('chưa có vị trí → ghi "Cách tâm bản đồ" và gợi ý bật vị trí', async () => {
+    const w = gan({ hazards: [hz('a', 11.95, 108.45)], gocLaViTriCuaToi: false })
+    await flushPromises()
+    expect(w.find('button.cbd__muc').text()).toContain('Cách tâm bản đồ')
+    expect(w.text()).toContain('Vị trí của tôi')
   })
 
   it('không có cảnh báo → câu báo rõ ràng', async () => {

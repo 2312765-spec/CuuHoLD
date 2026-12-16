@@ -31,6 +31,11 @@ const viTri = useViTriCuaToi(
 )
 const { daBat, dangLay, loi, dangTheoDoi, dangChinh, doChinhXacThap, viTriChinhTay } = viTri
 
+// Báo vị trí đang hiển thị (GPS hoặc đã chỉnh tay) ra ngoài — MapView dùng để đo khoảng cách
+// danh sách cảnh báo từ chỗ người dùng. Chỉ ở trong trình duyệt, không gửi đi đâu.
+const emit = defineEmits<{ 'vi-tri': [toaDo: { lat: number; lng: number } | null] }>()
+watch(viTri.viTriHienThi, (d) => emit('vi-tri', d ? { lat: d.lat, lng: d.lng } : null))
+
 let control: L.Control | null = null
 
 watch(

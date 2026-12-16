@@ -1930,12 +1930,15 @@ code (trừ `TimDiaDiem.spec.ts` — viết trước nhưng chưa chạy đỏ t
 - **Tab "Cảnh báo đường"** (`components/map/CanhBaoDuongPanel.vue`): danh sách cảnh báo đã duyệt (cùng dữ liệu đang vẽ)
   xếp gần tâm bản đồ nhất trước, bấm → bay tới; "Báo cáo của tôi" (trạng thái + ghi chú người duyệt); nút báo cáo mới.
   Khách: mời đăng nhập. Nút nổi "Báo cáo sạt lở" ẩn ở tab này (bảng đã có nút). Điện thoại: bảng nằm ngay trên cụm SOS.
+  Khoảng cách đo từ **vị trí người dùng** (nút "Vị trí của tôi" phát `vi-tri`) → ghi "Cách bạn …". Chưa có vị trí thì đo
+  từ tâm bản đồ ("Cách tâm bản đồ …"), và tâm chỉ đổi khi kéo đi > 500 m (`capNhatDiemThamChieu`, `utils/geo.ts`) —
+  bản đầu cập nhật mỗi lần `moveend` nên zoom bằng con lăn (phóng quanh con trỏ, tâm dịch) làm nhảy số (người dùng báo).
 - **Tab "Đội cứu hộ"** (đổi tên "Điểm cứu trợ"): chỉ rescuer/commander thấy (`utils/lopBanDo.ts`); vai trò khác mở
   `?layer=diem-cuutro` thì về tab Địa điểm.
 - 2 bảng mới luôn nền trắng → thêm `.cbd`, `.tim-dd` vào 3 danh sách "vùng luôn nền sáng" ở `style.css` (lộ ra khi chụp
   ở chế độ tối: tiêu đề chữ kem trên nền trắng); `vungNenSang.spec.ts` khoá. Thẻ trang chủ (`FeatureCards.vue`) viết lại.
 
-**Kiểm chứng:** BE 379 unit + e2e `geocode` 8/8, lint/build sạch (`app.e2e-spec.ts` đỏ sẵn — cần DB). FE 489 test, lint
+**Kiểm chứng:** BE 379 unit + e2e `geocode` 8/8, lint/build sạch (`app.e2e-spec.ts` đỏ sẵn — cần DB). FE 495 test, lint
 + `vue-tsc` + build sạch. Thật: `findWardCodes` trên Supabase (chỉ SELECT); `GET /api/geocode/search?q=Thác Datanla` qua
 backend chạy máy với ORS thật → 4 kết quả trong tỉnh. Chrome headless (backend máy + DB thật, JWT ký tạm cho victim demo,
 đã xoá): 390×844 và 1366×768 — gợi ý "cho da lat" → Chợ Đà Lạt + chấm; danh sách cảnh báo xếp đúng, bấm bay tới;
