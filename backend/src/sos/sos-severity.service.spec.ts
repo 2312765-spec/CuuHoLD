@@ -61,14 +61,27 @@ describe('SosService — mức độ khẩn cấp', () => {
   let dataSource: { query: jest.Mock };
   let gateway: {
     emitNewSos: jest.Mock;
+    vaoPhongSos: jest.Mock;
     emitSosUpdated: jest.Mock;
     emitSosSeverityUpdated: jest.Mock;
   };
 
+  let push: {
+    baoSosMoiChuaCoDoi: jest.Mock;
+    baoDoiDuocGiao: jest.Mock;
+    baoNanNhan: jest.Mock;
+  };
+
   beforeEach(() => {
     dataSource = { query: jest.fn() };
+    push = {
+      baoSosMoiChuaCoDoi: jest.fn().mockResolvedValue(undefined),
+      baoDoiDuocGiao: jest.fn().mockResolvedValue(undefined),
+      baoNanNhan: jest.fn().mockResolvedValue(undefined),
+    };
     gateway = {
       emitNewSos: jest.fn(),
+      vaoPhongSos: jest.fn(),
       emitSosUpdated: jest.fn(),
       emitSosSeverityUpdated: jest.fn(),
     };
@@ -83,11 +96,7 @@ describe('SosService — mức độ khẩn cấp', () => {
         findNearestTeams: jest.fn().mockResolvedValue([]),
       } as unknown as GisService,
       {} as unknown as RoutingService,
-      {
-        baoSosMoiChuaCoDoi: jest.fn().mockResolvedValue(undefined),
-        baoDoiDuocGiao: jest.fn().mockResolvedValue(undefined),
-        baoNanNhan: jest.fn().mockResolvedValue(undefined),
-      } as unknown as PushService,
+      push as unknown as PushService,
     );
   });
 
@@ -334,6 +343,51 @@ describe('SosService — mức độ khẩn cấp', () => {
         (p) => typeof p === 'string' && p.includes('→'),
       ) as string;
       expect(note).toContain('cấp 4 → cấp 3');
+    });
+  });
+
+  // Mục 15.41: ca vừa lên cấp 4 mà CHƯA có đội → báo đẩy chỉ huy ngay (không chờ họ nhìn Dashboard).
+  describe('lên cấp 4 khi chưa có đội → báo đẩy chỉ huy', () => {
+    it('nạn nhân trả lời → cấp 3 lên 4, SOS pending → gửi', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([sosRow({ type: 'flood', severity: 3 })])
+        .mockResolvedValue(undefined);
+      await service.submitTriage(
+        'sos-1',
+        { items: ['duoi_nuoc'] },
+        buildUser(),
+      );
+      expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith('sos-1', 'flood', 4);
+    });
+
+    it('đã có đội → không gửi', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([
+          sosRow({ type: 'flood', severity: 3, assigned_team_id: 'team-1' }),
+        ])
+        .mockResolvedValue(undefined);
+      await service.submitTriage(
+        'sos-1',
+        { items: ['duoi_nuoc'] },
+        buildUser(),
+      );
+      expect(push.baoSosMoiChuaCoDoi).not.toHaveBeenCalled();
+    });
+
+    it('điều phối chỉnh lên cấp 4 → gửi (chỉ huy khác cùng biết)', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([sosRow({ severity: 2 })])
+        .mockResolvedValue(undefined);
+      await service.setSeverity('sos-1', 4, undefined, buildUser());
+      expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith('sos-1', 'flood', 4);
+    });
+
+    it('vốn đã cấp 4 → không gửi lại', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([sosRow({ severity: 4 })])
+        .mockResolvedValue(undefined);
+      await service.setSeverity('sos-1', 4, undefined, buildUser());
+      expect(push.baoSosMoiChuaCoDoi).not.toHaveBeenCalled();
     });
   });
 });

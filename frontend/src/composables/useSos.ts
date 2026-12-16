@@ -299,15 +299,24 @@ export function useSos() {
   // Trả về true nếu đã xử lý (để caller biết khỏi phải hiện toast chung nữa).
   function capNhatTuSocket(data: SosUpdatedPayload): boolean {
     if (!activeSos.value || activeSos.value.id !== data.sosId) return false
-    const vuaDuocGiaoDoi = !!data.assignedTeamId && !activeSos.value.assignedTeamId
-    activeSos.value.status = data.status
+    const sos = activeSos.value
+    const vuaDuocGiaoDoi = !!data.assignedTeamId && !sos.assignedTeamId
+    // Commander đổi đội (Mục 15.40): đường + vị trí đội cũ không còn đúng — bỏ ngay, chờ đội mới.
+    const doiSangDoiKhac = !!data.assignedTeamId && !!sos.assignedTeamId && data.assignedTeamId !== sos.assignedTeamId
+    const doiTrangThai = data.status !== sos.status
+    sos.status = data.status
     // Lưu id đội được phân công (nếu có) để SosTrackerPanel báo "đã có đội".
-    if (data.assignedTeamId) activeSos.value.assignedTeamId = data.assignedTeamId
+    if (data.assignedTeamId) sos.assignedTeamId = data.assignedTeamId
+    if (doiSangDoiKhac) {
+      sos.tuyenDoi = null
+      sos.teamDangDiChuyen = false
+    }
     if (TERMINAL_STATUSES.includes(data.status)) {
       dungTheoDoi()
-      activeSos.value.tuyenDoi = null
-    } else if (vuaDuocGiaoDoi) {
-      // Vừa được giao đội (commander phân công tay) → lấy NGAY vị trí đội + đường đi, không đợi lượt poll kế tiếp.
+      sos.tuyenDoi = null
+    } else if (vuaDuocGiaoDoi || doiSangDoiKhac || doiTrangThai) {
+      // Socket tới máy nạn nhân tức thì (phòng sos:{id}, Mục 15.41) → lấy NGAY vị trí đội + đường đi
+      // mới, không đợi lượt poll 20 giây kế tiếp.
       void lamMoiTheoDoi(data.sosId)
     }
     return true

@@ -315,6 +315,46 @@ describe('useSos', () => {
     expect(sos.activeSos.value).toMatchObject({ teamLat: 11.95, tuyenDoi: TUYEN })
   })
 
+  // Mục 15.41: socket giờ tới máy nạn nhân thật (phòng sos:{id}) → phải tận dụng, không chờ poll 20 giây.
+  it('socket báo ĐỔI đội (commander giao lại) → làm mới ngay, nạn nhân thấy đội mới', async () => {
+    vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+    vi.mocked(sosService.xemChiTietSos).mockResolvedValue(CHI_TIET_MAU)
+    vi.mocked(sosService.layTuyenDoiToiNanNhan).mockResolvedValue(TUYEN)
+    const sos = setupUseSos()
+    await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+    const goi = { sosId: 'sos-1', wardCode: '24781', updatedAt: '2026-01-01T00:01:00.000Z' }
+    sos.capNhatTuSocket({ ...goi, status: 'assigned', assignedTeamId: 'team-1' })
+    await flushPromises()
+    const truoc = vi.mocked(sosService.xemChiTietSos).mock.calls.length
+
+    // Server thật lúc này trả đội mới.
+    vi.mocked(sosService.xemChiTietSos).mockResolvedValueOnce({ ...CHI_TIET_MAU, assigned_team_id: 'team-2' })
+    sos.capNhatTuSocket({ ...goi, status: 'assigned', assignedTeamId: 'team-2', previousTeamId: 'team-1' })
+    await flushPromises()
+
+    expect(vi.mocked(sosService.xemChiTietSos).mock.calls.length).toBe(truoc + 1)
+    expect(sos.activeSos.value?.assignedTeamId).toBe('team-2')
+  })
+
+  it('socket báo đổi trạng thái (đang di chuyển / đã tới) → làm mới ngay', async () => {
+    vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+    vi.mocked(sosService.xemChiTietSos).mockResolvedValue(CHI_TIET_MAU)
+    vi.mocked(sosService.layTuyenDoiToiNanNhan).mockResolvedValue(TUYEN)
+    const sos = setupUseSos()
+    await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+    const goi = { sosId: 'sos-1', wardCode: '24781', updatedAt: '2026-01-01T00:01:00.000Z', assignedTeamId: 'team-1' }
+    sos.capNhatTuSocket({ ...goi, status: 'assigned' })
+    await flushPromises()
+    const truoc = vi.mocked(sosService.xemChiTietSos).mock.calls.length
+
+    vi.mocked(sosService.xemChiTietSos).mockResolvedValueOnce({ ...CHI_TIET_MAU, status: 'arrived' })
+    sos.capNhatTuSocket({ ...goi, status: 'arrived' })
+    await flushPromises()
+
+    expect(vi.mocked(sosService.xemChiTietSos).mock.calls.length).toBe(truoc + 1)
+    expect(sos.activeSos.value?.status).toBe('arrived')
+  })
+
   it('lần tải tuyến sau thất bại (null do ORS chập chờn) → GIỮ tuyến cũ, không để đường biến mất', async () => {
     vi.useFakeTimers()
     try {

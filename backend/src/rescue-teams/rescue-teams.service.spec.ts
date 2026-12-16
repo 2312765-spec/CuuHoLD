@@ -118,3 +118,25 @@ describe('RescueTeamsService.updateLocation — distanceToVictim/estimatedArriva
     expect(gateway.emitTeamLocationUpdated).not.toHaveBeenCalled();
   });
 });
+
+// Mục 15.41: bảng "Đội cứu hộ" trên /map cần biết đội đang làm nhiệm vụ nào + lúc cập nhật cuối.
+describe('RescueTeamsService.findAll — nhiệm vụ đang làm', () => {
+  it('kèm SOS chưa kết thúc mới nhất của đội (LEFT JOIN — đội rảnh vẫn có trong danh sách)', async () => {
+    const dataSource = buildDataSource();
+    dataSource.query.mockResolvedValueOnce([]);
+    const service = new RescueTeamsService(
+      dataSource as unknown as DataSource,
+      buildGateway() as unknown as SosGateway,
+    );
+
+    await service.findAll();
+
+    const [sql] = dataSource.query.mock.calls[0] as [string];
+    expect(sql).toMatch(/LEFT JOIN LATERAL/);
+    expect(sql).toContain('active_sos_id');
+    expect(sql).toContain('active_sos_type');
+    expect(sql).toContain('active_sos_status');
+    expect(sql).toMatch(/NOT IN \('resolved', 'cancelled', 'false_alarm'\)/);
+    expect(sql).toContain('updated_at');
+  });
+});

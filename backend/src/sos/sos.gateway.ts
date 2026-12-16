@@ -24,6 +24,7 @@ import type {
   HazardReportReviewedPayload,
 } from '../common/socket-events.types';
 import { RescueTeamsService } from '../rescue-teams/rescue-teams.service';
+import { DataSource } from 'typeorm';
 
 interface JwtPayload {
   sub: string;
@@ -50,6 +51,7 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
     private configService: ConfigService,
     @Inject(forwardRef(() => RescueTeamsService))
     private rescueTeamsService: RescueTeamsService,
+    private dataSource: DataSource,
   ) {}
 
   async handleConnection(client: Socket): Promise<void> {
@@ -66,6 +68,22 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
       }
       if (payload.role === 'commander') {
         await client.join('province:lamdong');
+      }
+      if (payload.role === 'victim') {
+        // Nạn nhân nhận cập nhật SOS của mình TỨC THÌ (Mục 15.41) qua phòng sos:{id} — phòng này
+        // đã có trong mọi lần emit nhưng trước đây không ai join, nạn nhân chỉ biết qua poll 20s.
+        // Phòng user:{id} để đưa máy nạn nhân vào phòng SOS vừa tạo (vaoPhongSos).
+        await client.join(`user:${payload.sub}`);
+        try {
+          const ds = await this.dataSource.query<{ id: string }[]>(
+            `SELECT id FROM sos_requests
+             WHERE victim_id = $1 AND status NOT IN ('resolved', 'cancelled', 'false_alarm')`,
+            [payload.sub],
+          );
+          for (const r of ds) await client.join(`sos:${r.id}`);
+        } catch {
+          // Không join được phòng SOS thì vẫn còn poll 20 giây phía nạn nhân — không ngắt kết nối.
+        }
       }
       if (payload.role === 'rescuer') {
         // Đội được auto-assign/commander phân công theo khoảng cách GPS (findNearestTeams),
@@ -89,6 +107,11 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   handleDisconnect(client: Socket): void {
     console.log(`Disconnected: ${client.id}`);
+  }
+
+  // SOS vừa tạo: đưa mọi thiết bị đang mở của nạn nhân vào phòng sos:{id} (Mục 15.41).
+  vaoPhongSos(victimId: string, sosId: string): void {
+    this.server.in(`user:${victimId}`).socketsJoin(`sos:${sosId}`);
   }
 
   // Gọi từ SosService sau khi lưu SOS

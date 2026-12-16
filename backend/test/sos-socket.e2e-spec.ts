@@ -14,6 +14,7 @@ import { io as ketNoi, type Socket as ClientSocket } from 'socket.io-client';
 import type { JwtService } from '@nestjs/jwt';
 import type { ConfigService } from '@nestjs/config';
 import { SosGateway } from '../src/sos/sos.gateway';
+import type { DataSource } from 'typeorm';
 import type { RescueTeamsService } from '../src/rescue-teams/rescue-teams.service';
 
 const cho = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -49,6 +50,7 @@ describe('Socket.IO thật — sos:updated / sos:new tới đúng người, đú
       {} as unknown as JwtService,
       {} as unknown as ConfigService,
       {} as unknown as RescueTeamsService,
+      {} as unknown as DataSource,
     );
     gateway.server = ioServer;
   });
@@ -83,6 +85,21 @@ describe('Socket.IO thật — sos:updated / sos:new tới đúng người, đú
     expect(commanderToanTinh['sos:updated'][0]).toEqual(
       expect.objectContaining({ sosId: 's1', status: 'cancelled' }),
     );
+  });
+
+  it('nạn nhân vừa tạo SOS: vaoPhongSos đưa máy nạn nhân vào phòng sos:{id} → nhận sos:updated tức thì', async () => {
+    const nanNhan = await taoClient(['user:v7']);
+    gateway.vaoPhongSos('v7', 's7');
+    await cho(100);
+    gateway.emitSosUpdated('s7', '', {
+      sosId: 's7',
+      status: 'assigned',
+      wardCode: '',
+      assignedTeamId: 't1',
+      updatedAt: new Date().toISOString(),
+    });
+    await cho(300);
+    expect(nanNhan['sos:updated']).toHaveLength(1);
   });
 
   it('sos:new: commander có xã nhận 1 lần (trước đây 2 lần → Dashboard thêm trùng SOS)', async () => {

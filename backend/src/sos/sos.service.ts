@@ -17,6 +17,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { GisService } from '../gis/gis.service';
 import { RoutingService } from '../routing/routing.service';
 import { PushService } from '../push/push.service';
+import { chuyenMonCan } from './chuyen-mon';
 import type { RouteResult, TravelEstimate } from '../routing/routing.service';
 import type {
   SosNewPayload,
@@ -356,11 +357,14 @@ export class SosService {
     // thật (xem CLAUDE.md Mục 15.6). Không tìm thấy đội nào sẵn sàng trong bán kính thì
     // giữ nguyên 'pending', y hệt hành vi cũ (commander vẫn phân công tay được qua
     // PATCH /:id/assign — endpoint đó không đổi).
+    const severity: SosSeverity = sos.severity ?? defaultSeverity(dto.type);
     const assignedTeamId = await this.tryAutoAssignNearestTeam(
       sos.id,
       dto.lat,
       dto.lng,
       victim,
+      // Ca cấp 4: ưu tiên đội đúng chuyên môn trong cùng bán kính (Mục 15.41).
+      severity === 4 ? chuyenMonCan(dto.type) : null,
     );
     if (assignedTeamId) sos.status = 'assigned';
 
@@ -380,6 +384,7 @@ export class SosService {
       createdAt: sos.created_at.toISOString(),
       cancelDeadline: sos.cancel_deadline.toISOString(),
     };
+    this.sosGateway.vaoPhongSos(victim.id, sos.id);
     this.sosGateway.emitNewSos(sos.ward_code ?? '', payload);
 
     // Rescuer đội được auto-assign lắng nghe 'sos:updated' (đúng event RescuerView.vue đã
@@ -399,7 +404,7 @@ export class SosService {
       this.baoDay(this.push.baoDoiDuocGiao(sos.id, assignedTeamId, sos.type));
       this.baoDay(this.push.baoNanNhan(sos.id, 'assigned'));
     } else {
-      this.baoDay(this.push.baoSosMoiChuaCoDoi(sos.id, sos.type));
+      this.baoDay(this.push.baoSosMoiChuaCoDoi(sos.id, sos.type, severity));
     }
 
     // await để đảm bảo lời gọi SMS thực sự chạy trước khi request kết thúc,
@@ -423,6 +428,7 @@ export class SosService {
     lat: number,
     lng: number,
     victim: User,
+    chuyenMon: string | null = null,
   ): Promise<string | null> {
     // Chọn đội theo 2 tầng bán kính (SRS F-GIS-01). Mỗi tầng lấy vài đội gần nhất theo đường
     // chim bay rồi để RoutingService chọn đội ĐẾN NHANH NHẤT theo đường bộ thật, đã né các vùng
@@ -433,6 +439,7 @@ export class SosService {
     let chosen: RoutableNearestTeam | null = null;
     let travel: TravelEstimate | null = null;
     let closerSkipped = 0;
+    let dungChuyenMon = false;
     // Đội chỉ có đường XUYÊN vùng cảnh báo chặn đường (không có đường tránh). Chỉ dùng làm phương án CUỐI: nếu
     // ở bán kính xa hơn có đội đi đường sạch thì ưu tiên đội đó (xuyên sạt lở có thể không đi nổi); hết cả 2 tầng
     // mà vẫn không có đội đường sạch thì GIAO đội xuyên nhanh nhất thay vì để SOS 'pending' im lặng.
@@ -452,6 +459,30 @@ export class SosService {
       const candidates = found.filter((t) => !tried.has(t.id));
       candidates.forEach((t) => tried.add(t.id));
       if (candidates.length === 0) continue;
+
+      // Ca cấp 4 (Mục 15.41): trong CÙNG bán kính, xét trước các đội đúng chuyên môn. Có đội
+      // đúng chuyên môn đi được (đường sạch hoặc chưa có cảnh báo) thì giao luôn; không có / bị
+      // chặn hẳn / chỉ có đường xuyên cảnh báo → xét như cũ trên MỌI đội của bán kính này.
+      // Không vượt sang bán kính xa hơn chỉ để tìm đội chuyên: ca nguy kịch cần đội tới sớm.
+      if (chuyenMon) {
+        const chuyen = candidates.filter((t) =>
+          (t.specialties ?? []).includes(chuyenMon),
+        );
+        if (chuyen.length > 0) {
+          const p = await this.routingService.pickBestTeamByRoad(
+            chuyen,
+            lat,
+            lng,
+          );
+          if (p.team && (p.mode === 'road' || p.mode === 'straight_line')) {
+            chosen = p.team;
+            travel = p.travel;
+            closerSkipped = p.closerSkipped;
+            dungChuyenMon = true;
+            break;
+          }
+        }
+      }
 
       const pick = await this.routingService.pickBestTeamByRoad(
         candidates,
@@ -514,14 +545,18 @@ export class SosService {
       closerSkipped > 0
         ? `; bỏ qua ${closerSkipped} đội gần hơn vì đường bị chặn hoặc đi lâu hơn`
         : '';
+    const chuyenTxt = dungChuyenMon
+      ? `; ca nguy kịch — ưu tiên đội đúng chuyên môn (${chuyenMon})`
+      : '';
     const note = crossesHazard
       ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, KHÔNG có đường tránh vùng cảnh báo chặn đường — tuyến đi xuyên vùng cảnh báo, cần thận trọng${boQua})`
       : travel
         ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, đã tránh vùng cảnh báo${boQua})`
         : `Tự động phân công đội gần nhất: ${chosen.name}`;
+    const noteDayDu = chuyenTxt ? `${note}${chuyenTxt}` : note;
     await this.dataSource.query(
       `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'assigned', $3)`,
-      [sosId, victim.id, note],
+      [sosId, victim.id, noteDayDu],
     );
 
     return chosen.id;
@@ -648,6 +683,18 @@ export class SosService {
     return rows[0];
   }
 
+  // Ca vừa lên cấp 4 mà CHƯA có đội (Mục 15.41) → báo đẩy chỉ huy, không chờ họ nhìn Dashboard.
+  private baoNeuVuaLenCap4(sos: SosSeverityRow, moi: SosSeverity): void {
+    const cu = sos.severity ?? defaultSeverity(sos.type);
+    if (
+      moi === 4 &&
+      cu < 4 &&
+      sos.status === 'pending' &&
+      !sos.assigned_team_id
+    )
+      this.baoDay(this.push.baoSosMoiChuaCoDoi(sos.id, sos.type, 4));
+  }
+
   private emitSeverity(sos: SosSeverityRow, result: SosSeverityResult): void {
     const wardCode = sos.ward_code ?? '';
     const payload: SosSeverityUpdatedPayload = {
@@ -703,6 +750,7 @@ export class SosService {
        WHERE id = $1`,
       [sosId, severity, severitySource, peopleCount, JSON.stringify(answers)],
     );
+    this.baoNeuVuaLenCap4(sos, severity);
     const group = triageGroupOf(sos.type, dto.fireLocation);
     const note = byCommander
       ? `Nạn nhân trả lời câu hỏi phân loại (${group}) → cấp ${computed}; giữ cấp ${severity} do điều phối đã chỉnh`
@@ -737,6 +785,7 @@ export class SosService {
        WHERE id = $1`,
       [sosId, severity, 'commander'],
     );
+    this.baoNeuVuaLenCap4(sos, severity);
     const lyDo = reason?.trim() ? `. Lý do: ${reason.trim()}` : '';
     await this.dataSource.query(
       `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, $3, $4)`,

@@ -17,15 +17,26 @@ function rescueTeamToDiem(t: RescueTeam): DiemCuuTro | null {
 
 export const useMapDataStore = defineStore('mapData', () => {
   // Không còn dữ liệu minh hoạ: chỉ hiện đội cứu hộ thật từ API (rescuer/commander).
-  const diemCuuTro = ref<DiemCuuTro[]>([])
+  // doiCuuHo = dữ liệu gốc (bảng "Đội cứu hộ" trên /map — Mục 15.41); marker suy ra từ đó.
+  const doiCuuHo = ref<RescueTeam[]>([])
+  const diemCuuTro = computed<DiemCuuTro[]>(() =>
+    doiCuuHo.value.map(rescueTeamToDiem).filter((d): d is DiemCuuTro => d !== null)
+  )
   const dangTaiDiemCuuTro = ref(false)
+
+  // Socket team:location-updated → đổi toạ độ ngay, không chờ lượt tải lại.
+  function capNhatViTriDoi(teamId: string, lat: number, lng: number): void {
+    const i = doiCuuHo.value.findIndex((d) => d.id === teamId)
+    if (i < 0) return
+    const ds = [...doiCuuHo.value]
+    ds[i] = { ...ds[i], lat, lng }
+    doiCuuHo.value = ds
+  }
 
   async function taiDiemCuuTroTuServer() {
     dangTaiDiemCuuTro.value = true
     try {
-      const teams = await fetchRescueTeams()
-      const mapped = teams.map(rescueTeamToDiem).filter((d): d is DiemCuuTro => d !== null)
-      diemCuuTro.value = mapped
+      doiCuuHo.value = await fetchRescueTeams()
     } catch {
       // Interceptor http.ts đã hiện toast — giữ nguyên dữ liệu cũ làm fallback.
     } finally {
@@ -53,7 +64,7 @@ export const useMapDataStore = defineStore('mapData', () => {
   }
 
   return {
-    diemCuuTro, baoCaoSuCo, soDiemTheoLop,
+    diemCuuTro, doiCuuHo, baoCaoSuCo, soDiemTheoLop, capNhatViTriDoi,
     themBaoCao, xacNhanDaXuLy,
     dangTaiDiemCuuTro, taiDiemCuuTroTuServer
   }

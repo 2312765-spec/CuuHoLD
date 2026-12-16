@@ -155,6 +155,12 @@ export interface RescueTeam {
   leader_id: string
   leader_name: string
   leader_phone: string
+  // Lần cập nhật cuối của đội (vị trí hoặc trạng thái) và nhiệm vụ đang làm — Mục 15.41. Tuỳ chọn
+  // để frontend vẫn chạy với backend cũ chưa trả các cột này.
+  updated_at?: string
+  active_sos_id?: string | null
+  active_sos_type?: SosType | null
+  active_sos_status?: SosStatus | null
   // Không có trong response REST — chỉ gán từ socket team:location-updated khi đội có SOS active.
   distanceToVictim?: number
   estimatedArrival?: number

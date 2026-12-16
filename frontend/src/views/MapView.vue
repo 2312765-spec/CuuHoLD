@@ -12,11 +12,12 @@ import { useOfflineQueueStore } from '@/stores/offlineQueue'
 import { layViTriHienTai } from '@/utils/geolocation'
 import { CONFIG } from '@/config'
 import { layCanhBaoDangHoatDong } from '@/services/hazardsService'
-import type { Hazard, MapLayerKey } from '@/types'
+import type { Hazard, MapLayerKey, RescueTeam } from '@/types'
 import MapTopBar from '@/components/map/MapTopBar.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
 import TimDiaDiem from '@/components/map/TimDiaDiem.vue'
 import CanhBaoDuongPanel from '@/components/map/CanhBaoDuongPanel.vue'
+import DoiCuuHoPanel from '@/components/map/DoiCuuHoPanel.vue'
 import { lopHopLe } from '@/utils/lopBanDo'
 import { capNhatDiemThamChieu, type ToaDo } from '@/utils/geo'
 import SosButton from '@/components/sos/SosButton.vue'
@@ -333,6 +334,8 @@ const { isConnected, connect } = useSocket({
   onTeamLocation: (data) => {
     // Đội cứu hộ gửi vị trí mới → nếu là đội của SOS mình đang theo dõi, đánh dấu "đang di chuyển".
     sos.danhDauDoiDiChuyen(data.teamId)
+    // Bảng + chấm đội trên tab "Đội cứu hộ" (rescuer/commander) đi theo vị trí mới.
+    if (coTheXemDoiCuuHo.value) mapDataStore.capNhatViTriDoi(data.teamId, data.lat, data.lng)
   },
   // Commander vừa tạo/duyệt/gỡ cảnh báo (backend bắn vào xã của cảnh báo) → vẽ lại ngay, không
   // phải F5. Trước đây trang này không nghe sự kiện này nên báo cáo được duyệt không hiện tới khi
@@ -370,6 +373,29 @@ watch(mapInstance, (m) => {
 function bayToiCanhBao(h: Hazard): void {
   mapInstance.value?.flyTo([h.lat, h.lng], 16, { duration: 0.8 })
 }
+function bayToiDoi(t: RescueTeam): void {
+  if (t.lat == null || t.lng == null) return
+  mapInstance.value?.flyTo([t.lat, t.lng], 16, { duration: 0.8 })
+}
+
+// Tab "Đội cứu hộ" (Mục 15.41): trạng thái/nhiệm vụ của đội đổi khi phân công — socket chỉ báo vị
+// trí, nên tải lại danh sách định kỳ trong lúc bảng đang mở.
+const CHU_KY_TAI_DOI_MS = 30_000
+// Khai báo sớm (watcher bên dưới chạy ngay lúc setup); onMounted gán true sau lần khởi tạo đầu.
+let daKhoiTaoLanDau = false
+let henTaiDoi: ReturnType<typeof setInterval> | null = null
+watch(
+  () => activeLayer.value === 'diem-cuutro' && coTheXemDoiCuuHo.value,
+  (moBang) => {
+    if (henTaiDoi) clearInterval(henTaiDoi)
+    henTaiDoi = null
+    if (!moBang) return
+    // Lần đầu (immediate, lúc vào trang) onMounted đã tải — chỉ đặt hẹn giờ.
+    if (daKhoiTaoLanDau) void mapDataStore.taiDiemCuuTroTuServer()
+    henTaiDoi = setInterval(() => void mapDataStore.taiDiemCuuTroTuServer(), CHU_KY_TAI_DOI_MS)
+  },
+  { immediate: true }
+)
 
 // ---------- Đồng bộ state theo phiên đăng nhập ----------
 // Mọi thứ thuộc về PHIÊN (SOS đang theo dõi, marker của nó, kết nối socket mang JWT) phải
@@ -418,10 +444,9 @@ async function khoiTaoTheoRole(): Promise<void> {
 }
 
 // ---------- Khởi tạo / dọn dẹp bản đồ theo vòng đời component ----------
-// Chặn watcher bên dưới chạy trước khi mount xong: lần khởi tạo đầu tiên do onMounted lo
-// (nó đọc trạng thái đăng nhập tại thời điểm chạy nên đã bao luôn ca người dùng bấm đăng
-// nhập trong lúc initMap còn đang tải ranh giới).
-let daKhoiTaoLanDau = false
+// Cờ daKhoiTaoLanDau (khai báo ở trên, cạnh tab Đội cứu hộ) chặn watcher bên dưới chạy trước khi
+// mount xong: lần khởi tạo đầu tiên do onMounted lo (nó đọc trạng thái đăng nhập tại thời điểm
+// chạy nên đã bao luôn ca người dùng bấm đăng nhập trong lúc initMap còn đang tải ranh giới).
 // Hàm gỡ listener online/offline mà offlineQueueStore.khoiTao() đăng ký — phải gọi lúc
 // unmount, nếu không mỗi lần vào lại /map là chồng thêm một listener nữa.
 let huyLangNgheHangDoi: (() => void) | null = null
@@ -483,6 +508,8 @@ watch(
 )
 
 onUnmounted(() => {
+  if (henTaiDoi) clearInterval(henTaiDoi)
+  henTaiDoi = null
   if (henTaiCanhBao) clearInterval(henTaiCanhBao)
   henTaiCanhBao = null
   document.removeEventListener('visibilitychange', taiCanhBaoKhiQuayLai)
@@ -515,6 +542,14 @@ watch(activeLayer, (layer) => {
       :co-nut-sos="coNutSos"
       @chon="bayToiCanhBao"
       @dang-nhap="isAuthOpen = true"
+    />
+    <!-- Tab Đội cứu hộ (chỉ rescuer/commander): danh sách đội, trạng thái, khoảng cách, nhiệm vụ. -->
+    <DoiCuuHoPanel
+      v-if="activeLayer === 'diem-cuutro' && coTheXemDoiCuuHo"
+      :teams="mapDataStore.doiCuuHo"
+      :goc="diemDoCanhBao"
+      :goc-la-vi-tri-cua-toi="viTriNguoiDung !== null"
+      @chon="bayToiDoi"
     />
     <!-- Báo cáo sạt lở / chặn đường từ hiện trường — mọi người dùng đã đăng nhập (người dân,
          tình nguyện viên). Cần đăng nhập vì báo cáo gắn với người gửi để quản trị viên xác minh. -->
