@@ -87,7 +87,11 @@ const INJECTION = "'; DROP TABLE users; --";
 describe('HTTP gửi SOS — TC-05, TC-06, TC-10, TC-13', () => {
   let app: INestApplication<App>;
   const queries: { sql: string; params: unknown[] }[] = [];
-  const gateway = { emitNewSos: jest.fn(), emitSosUpdated: jest.fn() };
+  const gateway = {
+    emitNewSos: jest.fn(),
+    emitSosUpdated: jest.fn(),
+    vaoPhongSos: jest.fn(),
+  };
   const notifications = { sendSosSms: jest.fn().mockResolvedValue(undefined) };
   const push = {
     baoSosMoiChuaCoDoi: jest.fn().mockResolvedValue(undefined),

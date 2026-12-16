@@ -477,9 +477,10 @@ ward:{ward_code}            — mọi user có wardCode (rescuer/commander/victi
 team:{team_id}              — leader của đội đó (mọi đội leader phụ trách, join lúc connect;
                                 xem Mục 15.10 — đội có thể được giao SOS ở xã KHÁC ward của leader,
                                 phân công theo khoảng cách GPS chứ không theo ranh giới xã)
-sos:{sos_id}                — có trong danh sách phòng nhận sos:updated nhưng HIỆN KHÔNG AI JOIN.
-                                Victim theo dõi SOS của mình bằng poll GET /api/sos/:id mỗi 20 giây
-                                (Mục 15.11) — muốn victim nhận qua socket phải thêm join phòng này.
+sos:{sos_id}                — victim chủ SOS (join lúc connect cho mọi SOS chưa kết thúc của mình, và
+                                ngay khi tạo SOS qua phòng user:{id} — Mục 15.41). Poll 20 giây vẫn giữ
+                                làm dự phòng khi mất socket.
+user:{user_id}              — victim (join lúc connect); chỉ dùng để đưa máy nạn nhân vào sos:{id} mới.
 ```
 Gateway gộp mọi phòng vào **1 lần emit** để ai thuộc nhiều phòng chỉ nhận 1 lần (Mục 15.26).
 
@@ -1547,7 +1548,7 @@ tốt hơn SRS → sửa tài liệu:
   bản đồ: 123 → 124 feature.
 
 **Còn mở (cần quyết định, không phải lệch tài liệu):** victim chưa nhận `sos:updated` qua socket (phòng
-`sos:{id}` không ai join) — đang dùng poll 20s, chạy được; muốn real-time thì thêm join.
+`sos:{id}` không ai join) — đang dùng poll 20s, chạy được; muốn real-time thì thêm join. — **Đã làm (2026-12-16, Mục 15.41).**
 
 ### 15.28 Chuẩn bị deploy Render + Vercel (2026-11-25)
 
@@ -1891,7 +1892,7 @@ trị một dòng, cuối file tự kiểm). **Bài học:** dán migration xong
 **Còn nợ / giới hạn:**
 - [ ] Chạy `gis/16` trên Supabase (gis/15 đã chạy, nhưng ràng buộc bị hỏng như trên); thử trọn luồng trên điện thoại (gửi SOS → trả lời → Dashboard đổi cấp tức thì).
 - [ ] Câu trả lời do nạn nhân tự khai, có thể phóng đại — chỉ là cấp ban đầu, điều phối phải gọi xác minh.
-- [ ] Chưa dùng cấp để chọn đội theo chuyên môn (`specialties`) hay gửi push riêng cho ca cấp 4 (tài liệu mục 6.3–6.4).
+- [x] Chưa dùng cấp để chọn đội theo chuyên môn (`specialties`) hay gửi push riêng cho ca cấp 4 (tài liệu mục 6.3–6.4). — **Đã làm (2026-12-16, Mục 15.41)**, chỉ lúc tự phân công khi tạo SOS.
 - [ ] Ngưỡng nâng cấp 60/30 phút và câu hỏi chưa được giảng viên duyệt (4 câu hỏi ở tài liệu mục 9).
 
 ### 15.38 Giao diện điện thoại + bỏ marker minh hoạ, thanh thống kê và bảng chú thích ở /map (2026-12-03)
@@ -1948,7 +1949,7 @@ backend chạy máy với ORS thật → 4 kết quả trong tỉnh. Chrome head
 **Còn nợ / giới hạn:**
 - [ ] Chưa thử trên điện thoại thật; file địa điểm chưa cập nhật định kỳ (chạy lại `build:places` khi cần).
 - [ ] Pelias đôi khi trả kết quả kém liên quan (VD "nha tho con ga" → "Nhà Thờ" ở xã khác) — chỉ là dự phòng.
-- [ ] Tab "Đội cứu hộ" vẫn chỉ là lớp marker đội, chưa có bảng danh sách.
+- [x] Tab "Đội cứu hộ" vẫn chỉ là lớp marker đội, chưa có bảng danh sách. — **Đã làm (2026-12-16, Mục 15.41).**
 
 ### 15.40 Commander đổi đội cho SOS đã giao + dọn dữ liệu thử trên DB thật (2026-12-16)
 
@@ -1976,8 +1977,47 @@ Nhánh `feature/doi-doi-cuu-ho`. TDD: test viết trước, chạy đỏ rồi m
 - [ ] Thử thật: tạo SOS → tự giao đội A → đổi sang đội B; kiểm máy đội A mất thẻ, đội B nhận, nạn nhân thấy đường đội B.
 - [ ] Không có bước xác nhận trước khi đổi (bấm "Giao cho đội này" là đổi ngay).
 
+### 15.41 Nạn nhân nhận cập nhật qua socket + cấp 4 ưu tiên đội đúng chuyên môn + bảng Đội cứu hộ (2026-12-16)
+
+Nhánh `feature/dieu-phoi-muc-do-realtime` (cắt từ `feature/doi-doi-cuu-ho`). TDD: test viết trước, chạy đỏ rồi mới
+viết code. Không có migration.
+- **Nạn nhân nhận tức thì qua socket.** Trước đây phòng `sos:{id}` có trong mọi lần emit nhưng KHÔNG AI join (Mục 8,
+  15.27) — nạn nhân chỉ biết qua poll 20 giây. `SosGateway.handleConnection`: victim join `user:{id}` + `sos:{id}` cho
+  mọi SOS chưa kết thúc của mình (1 câu SELECT; tra DB lỗi → vẫn giữ kết nối, còn poll dự phòng). SOS vừa tạo:
+  `SosService.create()` gọi `gateway.vaoPhongSos(victimId, sosId)` (`server.in('user:{id}').socketsJoin`) — mọi máy
+  đang mở của nạn nhân vào phòng. FE `useSos.capNhatTuSocket`: đổi trạng thái hoặc ĐỔI ĐỘI (Mục 15.40) → tải lại
+  chi tiết + tuyến đội NGAY; đổi đội thì xoá tuyến/cờ "đang di chuyển" của đội cũ trước. Poll 20 giây giữ nguyên.
+- **Cấp 4 ưu tiên đội đúng chuyên môn** (`sos/chuyen-mon.ts`: lũ/đuối nước → `flood`, y tế → `medical`, tai nạn →
+  `accident`, cháy → `fire`, sạt lở → `landslide`). Lúc tự phân công, ca cấp 4: trong CÙNG bán kính xét trước các đội
+  có chuyên môn đó; đi được (đường sạch/chưa có cảnh báo) thì giao, timeline ghi "ưu tiên đội đúng chuyên môn". Không
+  có / bị chặn / chỉ có đường xuyên cảnh báo → chọn như cũ trên mọi đội của bán kính đó. **Không** vượt sang bán kính
+  xa hơn chỉ để tìm đội chuyên. ⚠️ Chỉ áp lúc TẠO SOS với cấp mặc định theo loại (đuối nước, cháy, sạt lở = 4);
+  nạn nhân trả lời câu hỏi nâng lên 4 SAU khi đã giao đội thì không đổi đội. DB demo: 3 đội đều `flood/medical/
+  accident`, chưa đội nào `fire`/`landslide` → 2 loại này luôn lùi về chọn như cũ.
+- **Push riêng cho chỉ huy khi ca cấp 4 chưa có đội**: `PushService.baoSosMoiChuaCoDoi(sosId, type, severity?)` —
+  cấp 4 tiêu đề "SOS NGUY KỊCH (cấp 4) chưa có đội nhận". Gửi khi tạo SOS cấp 4 không có đội, VÀ khi nạn nhân trả lời
+  (`/triage`) hoặc điều phối chỉnh (`/severity`) làm SOS `pending` chưa có đội lên cấp 4 từ cấp thấp hơn (vốn đã 4 →
+  không gửi lại). Cùng tag `sos-{id}` nên thay chỗ thông báo thường, không chồng 2 cái.
+- **Bảng "Đội cứu hộ"** (`components/map/DoiCuuHoPanel.vue`, tab Đội cứu hộ trên `/map`, chỉ rescuer/commander):
+  đếm sẵn sàng/đang bận, mỗi đội: trạng thái, cách bạn/tâm bản đồ (gần trước, chưa có GPS xuống cuối), nhiệm vụ đang
+  làm (loại + tiến độ), lần cập nhật cuối, trưởng đội + nút gọi; bấm → bay tới. `GET /api/rescue-teams` trả thêm
+  `updated_at`, `active_sos_id/type/status` (LEFT JOIN LATERAL SOS chưa kết thúc mới nhất; đã chạy thử chỉ đọc trên
+  Supabase). Store `mapData`: `doiCuuHo` (dữ liệu gốc), `diemCuuTro` thành computed, `capNhatViTriDoi` từ socket
+  `team:location-updated`; bảng đang mở thì tải lại mỗi 30 giây (socket không báo đổi trạng thái đội). `.dch` thêm vào 3
+  danh sách "vùng luôn nền sáng".
+
+**Kiểm chứng:** BE 405 unit + e2e 86 qua (`app.e2e-spec.ts` đỏ sẵn — cần DB; `sos-socket.e2e-spec.ts` thêm test Socket.IO
+THẬT: `vaoPhongSos` → máy nạn nhân nhận `sos:updated`), lint/build sạch. FE 510 test, eslint + build sạch. **Chưa thử trên
+trình duyệt** (bảng đội, nạn nhân nhận socket thật) và chưa thử push trên điện thoại.
+
+**Còn nợ:**
+- [ ] Ca lên cấp 4 sau khi đã giao đội: chưa gợi ý commander đổi sang đội đúng chuyên môn.
+- [ ] Gợi ý đội trong modal phân công tay (`GET /api/gis/nearest-teams`) chưa xếp theo chuyên môn.
+- [ ] `updated_at` của đội đổi cả khi đổi trạng thái, không riêng GPS — "cập nhật X phút trước" không hẳn là tuổi vị trí.
+
 ---
 
+*Phiên bản: 2.31.0 — Cập nhật: 2026-12-16 (Mục 15.41 — nạn nhân nhận `sos:updated` qua phòng `sos:{id}`; cấp 4 ưu tiên đội đúng chuyên môn + push NGUY KỊCH cho chỉ huy; bảng Đội cứu hộ trên /map)*
 *Phiên bản: 2.30.0 — Cập nhật: 2026-12-16 (Mục 15.40 — `PATCH /api/sos/:id/reassign` commander đổi đội cho SOS đã giao; dọn cảnh báo thử + đặt lại mật khẩu demo trên DB thật)*
 *Phiên bản: 2.29.0 — Cập nhật: 2026-12-16 (Mục 15.39 — tab Địa điểm tìm theo từng chữ gõ từ file OSM + dự phòng `GET /api/geocode/search` (ORS Pelias), tab Cảnh báo đường, tab Đội cứu hộ chỉ rescuer/commander)*
 *Phiên bản: 2.28.0 — Cập nhật: 2026-12-15 (Mục 15.38, merge PR #24 — đổi số từ 15.35 — giao diện điện thoại; bỏ marker minh hoạ, MapStats, MapLegend)*

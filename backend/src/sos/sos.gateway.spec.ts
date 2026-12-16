@@ -3,6 +3,8 @@ import type { JwtService } from '@nestjs/jwt';
 import type { ConfigService } from '@nestjs/config';
 import { SosGateway } from './sos.gateway';
 import type { RescueTeamsService } from '../rescue-teams/rescue-teams.service';
+import type { DataSource } from 'typeorm';
+import type { Socket } from 'socket.io';
 
 describe('SosGateway — sự kiện báo cáo cộng đồng', () => {
   let emit: jest.Mock;
@@ -16,6 +18,7 @@ describe('SosGateway — sự kiện báo cáo cộng đồng', () => {
       {} as unknown as JwtService,
       {} as unknown as ConfigService,
       {} as unknown as RescueTeamsService,
+      {} as unknown as DataSource,
     );
     gateway.server = { to } as unknown as Server;
   });
@@ -74,6 +77,7 @@ describe('SosGateway — sự kiện SOS', () => {
       {} as unknown as JwtService,
       {} as unknown as ConfigService,
       {} as unknown as RescueTeamsService,
+      {} as unknown as DataSource,
     );
     gateway.server = { to } as unknown as Server;
   });
@@ -144,5 +148,66 @@ describe('SosGateway — sự kiện SOS', () => {
     expect(emit).toHaveBeenCalledTimes(1);
     expect(emit).toHaveBeenCalledWith('sos:new', moi);
     expect(phongDaGui().sort()).toEqual(['province:lamdong', 'ward:24781']);
+  });
+});
+
+// Nạn nhân nhận cập nhật SOS của mình TỨC THÌ (Mục 15.41): trước đây phòng sos:{id} có trong danh
+// sách emit nhưng KHÔNG AI join — nạn nhân chỉ biết qua poll 20 giây.
+describe('SosGateway — nạn nhân vào phòng SOS của mình', () => {
+  function taoGateway(dsSos: { id: string }[]) {
+    const query = jest.fn().mockResolvedValue(dsSos);
+    const gw = new SosGateway(
+      {
+        verifyAsync: jest.fn().mockResolvedValue({
+          sub: 'v1',
+          role: 'victim',
+          phone: '0900000001',
+          wardCode: null,
+        }),
+      } as unknown as JwtService,
+      { get: jest.fn().mockReturnValue('bi-mat') } as unknown as ConfigService,
+      {} as unknown as RescueTeamsService,
+      { query } as unknown as DataSource,
+    );
+    const client = {
+      handshake: { auth: { token: 'Bearer x' } },
+      data: {},
+      join: jest.fn().mockResolvedValue(undefined),
+      disconnect: jest.fn(),
+    };
+    return { gw, query, client };
+  }
+
+  it('kết nối → vào phòng user:{id} và phòng của mọi SOS chưa kết thúc của chính mình', async () => {
+    const { gw, query, client } = taoGateway([{ id: 's1' }]);
+    await gw.handleConnection(client as unknown as Socket);
+
+    const phong = client.join.mock.calls.map((c: unknown[]) => c[0]);
+    expect(phong).toEqual(expect.arrayContaining(['user:v1', 'sos:s1']));
+    const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toMatch(/victim_id\s*=\s*\$1/);
+    expect(sql).toMatch(/NOT IN/);
+    expect(params).toEqual(['v1']);
+    expect(client.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('tra DB lỗi → vẫn giữ kết nối (vẫn còn poll dự phòng), chỉ thiếu phòng SOS', async () => {
+    const { gw, query, client } = taoGateway([]);
+    query.mockRejectedValueOnce(new Error('db'));
+    await gw.handleConnection(client as unknown as Socket);
+    expect(client.disconnect).not.toHaveBeenCalled();
+    expect(client.join.mock.calls.map((c: unknown[]) => c[0])).toContain(
+      'user:v1',
+    );
+  });
+
+  it('vaoPhongSos: mọi thiết bị đang mở của nạn nhân vào phòng sos:{id} (SOS vừa tạo)', () => {
+    const socketsJoin = jest.fn();
+    const inFn = jest.fn().mockReturnValue({ socketsJoin });
+    const { gw } = taoGateway([]);
+    gw.server = { in: inFn } as unknown as Server;
+    gw.vaoPhongSos('v1', 's9');
+    expect(inFn).toHaveBeenCalledWith('user:v1');
+    expect(socketsJoin).toHaveBeenCalledWith('sos:s9');
   });
 });

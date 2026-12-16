@@ -37,7 +37,11 @@ function buildUser(overrides: Partial<User> = {}): User {
 describe('SosService', () => {
   let service: SosService;
   let dataSource: { query: jest.Mock };
-  let gateway: { emitNewSos: jest.Mock; emitSosUpdated: jest.Mock };
+  let gateway: {
+    emitNewSos: jest.Mock;
+    emitSosUpdated: jest.Mock;
+    vaoPhongSos: jest.Mock;
+  };
   let notifications: { sendSosSms: jest.Mock };
   let gisService: { findNearestTeams: jest.Mock };
   let routingService: { pickBestTeamByRoad: jest.Mock; findRoute: jest.Mock };
@@ -49,7 +53,11 @@ describe('SosService', () => {
 
   beforeEach(() => {
     dataSource = { query: jest.fn() };
-    gateway = { emitNewSos: jest.fn(), emitSosUpdated: jest.fn() };
+    gateway = {
+      emitNewSos: jest.fn(),
+      emitSosUpdated: jest.fn(),
+      vaoPhongSos: jest.fn(),
+    };
     notifications = { sendSosSms: jest.fn().mockResolvedValue(undefined) };
     // Mặc định KHÔNG có đội nào gần đó — giữ nguyên hành vi 'pending' cho các test create()
     // không cố ý test auto-assign; test riêng override mock này khi cần.
@@ -135,6 +143,8 @@ describe('SosService', () => {
           victimPhoneVerified: false,
         }),
       );
+      // Mục 15.41: máy nạn nhân vào phòng sos:{id} để nhận cập nhật tức thì.
+      expect(gateway.vaoPhongSos).toHaveBeenCalledWith('victim-1', 'sos-1');
     });
 
     it('mặc định location_estimated=false khi client không gửi field này', async () => {
@@ -572,6 +582,147 @@ describe('SosService', () => {
 
       expect(result.id).toBe('sos-moi');
       expect(gateway.emitNewSos).toHaveBeenCalled();
+    });
+
+    // Mục 15.41: ca cấp 4 (nguy kịch) ưu tiên đội đúng chuyên môn TRONG CÙNG bán kính.
+    describe('cấp 4 — ưu tiên đội đúng chuyên môn', () => {
+      function sosMoi(type: string, severity: number) {
+        return {
+          id: 'sos-cm',
+          type,
+          status: 'pending',
+          ward_code: '24781',
+          created_at: new Date('2026-01-01T00:00:00Z'),
+          cancel_deadline: new Date('2026-01-01T00:03:00Z'),
+          location_estimated: false,
+          severity,
+          severity_source: 'default',
+        };
+      }
+      const doiThuong = {
+        id: 'team-a',
+        name: 'Đội A',
+        specialties: ['medical'],
+      };
+      const doiDuoiNuoc = {
+        id: 'team-b',
+        name: 'Đội B',
+        specialties: ['flood', 'medical'],
+      };
+
+      it('đuối nước cấp 4: bỏ qua đội gần hơn nhưng không chuyên, giao đội cứu nạn dưới nước', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('drowning', 4)])
+          .mockResolvedValue(undefined);
+        gisService.findNearestTeams.mockResolvedValueOnce([
+          doiThuong,
+          doiDuoiNuoc,
+        ]);
+
+        await service.create(
+          { lat: 11.94, lng: 108.44, type: 'drowning' },
+          victim,
+        );
+
+        expect(
+          (routingService.pickBestTeamByRoad.mock.calls[0] as unknown[])[0],
+        ).toEqual([doiDuoiNuoc]);
+        const [, assignParams] = dataSource.query.mock.calls[2] as [
+          string,
+          unknown[],
+        ];
+        expect(assignParams).toEqual(['sos-cm', 'team-b']);
+        const [, timelineParams] = dataSource.query.mock.calls[4] as [
+          string,
+          unknown[],
+        ];
+        expect(String(timelineParams[2])).toContain('đúng chuyên môn');
+      });
+
+      it('cấp 4 mà trong bán kính không đội nào đúng chuyên môn → chọn như cũ trong mọi đội', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('drowning', 4)])
+          .mockResolvedValue(undefined);
+        gisService.findNearestTeams.mockResolvedValueOnce([doiThuong]);
+
+        await service.create(
+          { lat: 11.94, lng: 108.44, type: 'drowning' },
+          victim,
+        );
+
+        expect(
+          (routingService.pickBestTeamByRoad.mock.calls[0] as unknown[])[0],
+        ).toEqual([doiThuong]);
+        const [, assignParams] = dataSource.query.mock.calls[2] as [
+          string,
+          unknown[],
+        ];
+        expect(assignParams).toEqual(['sos-cm', 'team-a']);
+      });
+
+      it('đội đúng chuyên môn bị cảnh báo chặn hẳn → vẫn xét các đội còn lại, không bỏ SOS pending', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('drowning', 4)])
+          .mockResolvedValue(undefined);
+        gisService.findNearestTeams.mockResolvedValueOnce([
+          doiThuong,
+          doiDuoiNuoc,
+        ]);
+        routingService.pickBestTeamByRoad
+          .mockResolvedValueOnce({
+            mode: 'blocked',
+            team: null,
+            travel: null,
+            closerSkipped: 0,
+          })
+          .mockResolvedValueOnce({
+            mode: 'road',
+            team: doiThuong,
+            travel: { distance_meters: 1000, duration_seconds: 120 },
+            closerSkipped: 0,
+          });
+
+        const result = await service.create(
+          { lat: 11.94, lng: 108.44, type: 'drowning' },
+          victim,
+        );
+
+        expect(result.status).toBe('assigned');
+        expect(
+          (routingService.pickBestTeamByRoad.mock.calls[1] as unknown[])[0],
+        ).toEqual([doiThuong, doiDuoiNuoc]);
+      });
+
+      it('ca dưới cấp 4: KHÔNG lọc theo chuyên môn (giữ đội đến nhanh nhất)', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('flood', 3)])
+          .mockResolvedValue(undefined);
+        gisService.findNearestTeams.mockResolvedValueOnce([
+          doiThuong,
+          doiDuoiNuoc,
+        ]);
+
+        await service.create(
+          { lat: 11.94, lng: 108.44, type: 'flood' },
+          victim,
+        );
+
+        expect(
+          (routingService.pickBestTeamByRoad.mock.calls[0] as unknown[])[0],
+        ).toEqual([doiThuong, doiDuoiNuoc]);
+      });
+
+      it('ca cấp 4 không có đội nào → thông báo đẩy cho chỉ huy kèm cấp 4', async () => {
+        dataSource.query.mockResolvedValueOnce([sosMoi('fire', 4)]);
+
+        await service.create({ lat: 11.94, lng: 108.44, type: 'fire' }, victim);
+
+        expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith(
+          'sos-cm',
+          'fire',
+          4,
+        );
+      });
     });
   });
 
@@ -1543,7 +1694,11 @@ describe('SosService', () => {
         victim,
       );
 
-      expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith('sos-9', 'medical');
+      expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith(
+        'sos-9',
+        'medical',
+        3,
+      );
       expect(push.baoDoiDuocGiao).not.toHaveBeenCalled();
       expect(push.baoNanNhan).not.toHaveBeenCalled();
     });

@@ -18,7 +18,7 @@ describe('vùng luôn nền sáng trên /map', () => {
     expect(danhSach).toHaveLength(3)
   })
 
-  it.each(['.cbd', '.tim-dd'])('%s có trong cả 3 danh sách', (lop) => {
+  it.each(['.cbd', '.tim-dd', '.dch'])('%s có trong cả 3 danh sách', (lop) => {
     for (const ds of danhSach) expect(ds.split(/[\s,]+/)).toContain(lop)
   })
 })

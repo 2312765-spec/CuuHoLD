@@ -793,7 +793,7 @@ mới nhất trước: `[{ at, kind: "sos"|"hazard", action, actor_name|null, de
 ## 4. Rescue Teams (`/api/rescue-teams`) 🔒
 
 ### GET /api/rescue-teams
-Role: `commander`.
+Role: `rescuer`, `commander`.
 
 **200 OK**
 ```json
@@ -804,12 +804,16 @@ Role: `commander`.
       "id": "uuid", "name": "Đội cứu hộ Đà Lạt 1", "status": "available",
       "specialties": ["flood", "medical"], "ward_code": "24823",
       "lat": 11.9465, "lng": 108.4419,
-      "leader_name": "Trần Văn B", "leader_phone": "0901234567"
+      "leader_id": "uuid", "leader_name": "Trần Văn B", "leader_phone": "0901234567",
+      "updated_at": "2026-12-16T05:00:00.000Z",
+      "active_sos_id": "uuid", "active_sos_type": "drowning", "active_sos_status": "in_progress"
     }
   ]
 }
 ```
 `lat`/`lng` có thể là `null` nếu đội chưa từng gửi vị trí (`current_location IS NULL`).
+`active_sos_*` (CLAUDE.md 15.41): SOS chưa kết thúc mới nhất giao cho đội — cả 3 là `null` khi đội rảnh.
+`updated_at` đổi cả khi đội gửi GPS lẫn khi đổi trạng thái.
 
 ### PATCH /api/rescue-teams/:id/location
 Role: `rescuer`, phải là **leader** của đội đó (`403` nếu không phải, `404` nếu `id` không tồn tại).
