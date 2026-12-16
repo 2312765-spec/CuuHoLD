@@ -13,6 +13,9 @@ const emit = defineEmits<{ gui: [body: TriageSosBody]; 'bo-qua': [] }>()
 const noiChay = ref<NoiChay | null>(null)
 const chon = ref<string[]>([])
 const soNguoi = ref<number | null>(null)
+// Điện thoại: bảng chiếm gần hết màn hình — cho thu gọn còn 1 dòng để xem bản đồ. Dùng v-show nên
+// lựa chọn đã chọn vẫn giữ khi mở lại.
+const thuGon = ref(false)
 
 // Cháy: phải biết cháy nhà hay cháy rừng trước, vì hai bộ câu hỏi khác nhau.
 const canHoiNoiChay = computed(() => props.type === 'fire' && noiChay.value === null)
@@ -46,8 +49,20 @@ function gui(): void {
 </script>
 
 <template>
-  <section class="phan-loai" role="dialog" aria-labelledby="phan-loai-tieu-de">
-    <h2 id="phan-loai-tieu-de" class="phan-loai-tieu-de">SOS đã gửi. Cho biết thêm tình hình?</h2>
+  <section class="phan-loai" :class="{ 'thu-gon': thuGon }" role="dialog" aria-labelledby="phan-loai-tieu-de">
+    <div class="phan-loai-dau">
+      <h2 id="phan-loai-tieu-de" class="phan-loai-tieu-de">SOS đã gửi. Cho biết thêm tình hình?</h2>
+      <button
+        type="button"
+        class="phan-loai-thu-gon"
+        :aria-expanded="!thuGon"
+        aria-controls="phan-loai-than"
+        @click="thuGon = !thuGon"
+      >
+        {{ thuGon ? 'Mở ▴' : 'Thu gọn ▾' }}
+      </button>
+    </div>
+    <div v-show="!thuGon" id="phan-loai-than" class="phan-loai-than">
     <p class="phan-loai-phu">
       Giúp trung tâm biết ca nào cần tới trước. Không bắt buộc, đội cứu hộ vẫn được điều tới bạn.
     </p>
@@ -102,6 +117,7 @@ function gui(): void {
     <div v-if="canHoiNoiChay" class="phan-loai-nut">
       <button type="button" class="btn btn-ghost" @click="emit('bo-qua')">Bỏ qua</button>
     </div>
+    </div>
   </section>
 </template>
 
@@ -123,9 +139,31 @@ function gui(): void {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
   font-size: 15px;
 }
+.phan-loai-dau {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
 .phan-loai-tieu-de {
   margin: 0 0 4px;
   font-size: 17px;
+}
+.phan-loai-thu-gon {
+  flex: none;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line, #d6d2c4);
+  border-radius: 999px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.phan-loai.thu-gon .phan-loai-tieu-de {
+  margin: 0;
 }
 .phan-loai-phu {
   margin: 0 0 10px;
@@ -207,5 +245,66 @@ function gui(): void {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* Điện thoại: trước đây bảng cao tới (100vh − 120px), che kín bản đồ — nạn nhân không thấy ghim SOS và
+   đội đang tới. Giờ: tối đa ~55% chiều cao, chữ/hàng gọn hơn, nút Gửi/Bỏ qua dính đáy bảng nên luôn thấy. */
+@media (max-width: 720px) {
+  .phan-loai {
+    bottom: 8px;
+    width: calc(100vw - 16px);
+    max-height: 55vh;
+    max-height: 55dvh;
+    padding: 10px 12px 0;
+    border-radius: 12px;
+    font-size: 14px;
+  }
+  .phan-loai.thu-gon {
+    padding-bottom: 10px;
+  }
+  .phan-loai-tieu-de {
+    font-size: 15px;
+  }
+  .phan-loai-phu {
+    margin-bottom: 8px;
+  }
+  .phan-loai-goi {
+    margin-bottom: 8px;
+    padding: 8px 10px;
+  }
+  .phan-loai-cau {
+    margin: 2px 0 6px;
+  }
+  .phan-loai-lua-chon {
+    min-height: 44px;
+  }
+  .phan-loai-form {
+    gap: 4px;
+  }
+  .phan-loai-muc {
+    min-height: 40px;
+    padding: 7px 10px;
+    gap: 8px;
+  }
+  .phan-loai-muc input {
+    width: 18px;
+    height: 18px;
+  }
+  .phan-loai-so-nguoi {
+    grid-template-columns: 1fr 88px;
+    align-items: center;
+    gap: 8px;
+  }
+  .phan-loai-so-nguoi input {
+    padding: 6px 8px;
+  }
+  .phan-loai-nut {
+    position: sticky;
+    bottom: 0;
+    margin: 6px -12px 0;
+    padding: 8px 12px 10px;
+    background: #fff;
+    border-top: 1px solid var(--line, #d6d2c4);
+  }
 }
 </style>

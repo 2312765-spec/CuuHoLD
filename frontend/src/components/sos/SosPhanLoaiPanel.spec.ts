@@ -64,4 +64,27 @@ describe('SosPhanLoaiPanel', () => {
     expect(w.emitted('bo-qua')).toHaveLength(1)
     expect(w.emitted('gui')).toBeUndefined()
   })
+  it('thu gọn để xem bản đồ (điện thoại), mở lại vẫn giữ lựa chọn đã chọn', async () => {
+    // isVisible() chỉ đúng khi component gắn vào document.
+    const w = mount(SosPhanLoaiPanel, {
+      props: { type: 'flood', dangGui: false },
+      global: { stubs: { RouterLink: RouterLinkStub } },
+      attachTo: document.body
+    })
+    await nhan(w, 'bị nước cuốn').setValue(true)
+    const nutThuGon = w.find('button.phan-loai-thu-gon')
+    expect(nutThuGon.attributes('aria-expanded')).toBe('true')
+
+    await nutThuGon.trigger('click')
+    expect(w.find('section').classes()).toContain('thu-gon')
+    expect(w.find('.phan-loai-than').isVisible()).toBe(false)
+    expect(nutThuGon.attributes('aria-expanded')).toBe('false')
+
+    await nutThuGon.trigger('click')
+    expect(w.find('.phan-loai-than').isVisible()).toBe(true)
+    await w.find('form').trigger('submit')
+    expect(w.emitted('gui')?.[0]).toEqual([{ items: ['duoi_nuoc'] }])
+
+    w.unmount()
+  })
 })
