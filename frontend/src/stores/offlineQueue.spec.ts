@@ -11,6 +11,7 @@ import { setActivePinia, createPinia } from 'pinia'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useOfflineQueueStore } from './offlineQueue'
 import { useAuthStore } from './auth.store'
+import { useToastStore } from './toast'
 import * as db from '@/utils/offlineQueue'
 import * as sosService from '@/services/sosService'
 import type { QueuedSos } from '@/types/offline'
@@ -304,5 +305,39 @@ describe('offlineQueueStore — gửi SOS nền (SRS F-PWA-02 Background Sync)',
     sw.nghe.message({ data: { type: 'sos-da-gui', goc, ketQua: { id: 'sos-that' } } } as MessageEvent)
     await doiXongViec()
     expect(onGuiThanhCong).toHaveBeenCalledWith({ id: 'sos-that' }, goc)
+  })
+})
+
+// SOS bị server từ chối VĨNH VIỄN (400 dữ liệu sai, 409 đã có SOS đang hoạt động — thường do lần gửi
+// đầu đã tới server nhưng mất phản hồi) trước đây bị giữ lại và gửi lại mỗi lần có mạng, không bao
+// giờ xoá. Lỗi tạm thời (mất mạng, 5xx, 429, 401 hết phiên) thì vẫn phải giữ để thử lại.
+describe('offlineQueueStore — SOS bị từ chối vĩnh viễn', () => {
+  const loiHttp = (status: number) =>
+    Object.assign(new Error('http ' + status), { isAxiosError: true, response: { status } })
+
+  async function guiVoiLoi(loi: unknown) {
+    dangNhapGia('victim-A')
+    layHangDoiSos.mockResolvedValue([taoSosChoGui({ victimId: 'victim-A' })])
+    guiSos.mockRejectedValue(loi)
+    donDep = useOfflineQueueStore().khoiTao(vi.fn(), vi.fn())
+    await doiXongViec()
+    await doiXongViec()
+  }
+
+  it.each([400, 403, 404, 409, 422])('lỗi %i → bỏ khỏi hàng đợi và báo người dùng', async (status) => {
+    const toast = vi.spyOn(useToastStore(), 'showToast')
+    await guiVoiLoi(loiHttp(status))
+    expect(db.xoaKhoiHangDoiSos).toHaveBeenCalledWith('local-1')
+    expect(toast).toHaveBeenCalled()
+  })
+
+  it.each([401, 408, 429, 500, 503])('lỗi %i → giữ lại để thử lại', async (status) => {
+    await guiVoiLoi(loiHttp(status))
+    expect(db.xoaKhoiHangDoiSos).not.toHaveBeenCalled()
+  })
+
+  it('mất mạng (không có response) → giữ lại', async () => {
+    await guiVoiLoi(Object.assign(new Error('Network Error'), { isAxiosError: true }))
+    expect(db.xoaKhoiHangDoiSos).not.toHaveBeenCalled()
   })
 })
