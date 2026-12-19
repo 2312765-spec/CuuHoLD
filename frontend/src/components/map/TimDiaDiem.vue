@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { thoatHtml } from '@/utils/thoatHtml'
 // Ô "Tìm địa điểm" ở tab Địa điểm trên /map (thay bộ chọn xã/phường ở màn này — Bảng điều phối
 // vẫn dùng ChonXaPhuong để lọc SOS). Gõ tới đâu gợi ý tới đó, tìm ngay trên máy trong:
 //  - 124 xã/phường (useXaPhuong) → chọn thì bay tới khung xã;
@@ -80,7 +81,7 @@ function datCham(d: DiaDiem): void {
     keyboard: false,
     title: d.ten
   })
-    .bindTooltip(d.ten, { permanent: true, direction: 'top', offset: [0, -10], className: 'tim-dd-nhan' })
+    .bindTooltip(thoatHtml(d.ten), { permanent: true, direction: 'top', offset: [0, -10], className: 'tim-dd-nhan' })
     .addTo(m)
 }
 

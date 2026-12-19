@@ -14,7 +14,7 @@ import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import L from 'leaflet'
 import RescueMap from './RescueMap.vue'
-import type { SosListItem, RescueTeam, Hazard, SosHeatmapPoint } from '@/types'
+import type { SosListItem, RescueTeam, Hazard, SosHeatmapPoint, HazardReportAdmin } from '@/types'
 
 // jsdom không có layout (clientWidth = 0) và không có canvas 2D — Leaflet cần kích thước
 // khung để tính vùng nhìn/gom cụm, còn renderer canvas (preferCanvas) + leaflet.heat cần
@@ -419,5 +419,43 @@ describe('RescueMap — tuyến đường bộ của đội cứu hộ', () => {
     expect(kieu.some((k) => k.color === '#f59e0b' && !!k.dashArray)).toBe(true)
     expect(kieu.some((k) => k.color === '#2563eb')).toBe(false)
     expect(kieu.some((k) => k.color === '#93c5fd')).toBe(false)
+  })
+})
+
+// Tooltip Leaflet nhận chuỗi là gán bằng innerHTML — tên nạn nhân (tự đăng ký), tên người báo cáo và
+// mô tả cảnh báo (người dân tự nhập) phải được thoát HTML, không thì 1 tài khoản đăng ký công khai
+// chạy được script trên máy commander (đọc token trong sessionStorage).
+describe('RescueMap — chống XSS trong tooltip', () => {
+  const doc = '<img src=x id="xss" onerror="window.__xss=1">'
+
+  function moTooltip(el: Element | null): string {
+    el?.closest('.leaflet-marker-icon')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    return document.querySelector('.leaflet-tooltip')?.textContent ?? ''
+  }
+
+  it('tên nạn nhân hiện dạng chữ, không thành thẻ HTML', () => {
+    gan({ sosList: [{ ...sos('a', 'pending'), victim_name: doc }] })
+    const chu = moTooltip(document.querySelector('.sos-dot'))
+    expect(document.getElementById('xss')).toBeNull()
+    expect(chu).toContain('<img')
+  })
+
+  it('mô tả cảnh báo hiện dạng chữ', () => {
+    const canhBao: Hazard = {
+      id: 'h1', type: 'landslide', severity: 'blocked', description: doc, lat: 11.95, lng: 108.45,
+      radius_meters: 200, ward_code: null, is_active: true, created_at: '2026-10-01T00:00:00Z', resolved_at: null
+    }
+    gan({ sosList: [], hazards: [canhBao] })
+    const chu = moTooltip(document.querySelector('.hz-icon--do'))
+    expect(document.getElementById('xss')).toBeNull()
+    expect(chu).toContain('<img')
+  })
+
+  it('tên người báo cáo chờ duyệt hiện dạng chữ', () => {
+    const baoCao = { id: 'r1', type: 'landslide', lat: 11.95, lng: 108.45, reporter_name: doc } as unknown as HazardReportAdmin
+    wrapper = mount(RescueMap, { props: { sosList: [], teams: [], pendingReports: [baoCao] }, attachTo: document.body })
+    const chu = moTooltip(document.querySelector('.hz-icon--cho'))
+    expect(document.getElementById('xss')).toBeNull()
+    expect(chu).toContain('<img')
   })
 })
