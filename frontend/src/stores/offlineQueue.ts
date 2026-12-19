@@ -2,6 +2,7 @@
 // mapDataStore (dữ liệu hiển thị lên bản đồ). Tự lắng nghe sự kiện online/offline
 // của trình duyệt, không cần component nào phải tự gọi tay.
 
+import axios from 'axios'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { QueuedBaoCao, QueuedSos } from '@/types/offline'
@@ -48,6 +49,12 @@ function dangKyGuiNen(): void {
     .catch(() => {
       // Không hỗ trợ / bị chặn → trang tự gửi khi mở lại app như trước.
     })
+}
+
+// 4xx là từ chối vĩnh viễn, trừ 401 (hết phiên — đăng nhập lại là gửi được), 408 và 429 (tạm thời).
+function laLoiVinhVien(err: unknown): boolean {
+  const status = axios.isAxiosError(err) ? err.response?.status : undefined
+  return status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status)
 }
 
 export const useOfflineQueueStore = defineStore('offlineQueue', () => {
@@ -219,6 +226,7 @@ export const useOfflineQueueStore = defineStore('offlineQueue', () => {
 
     const toastStore = useToastStore()
     let soLuongThanhCong = 0
+    let soLuongBiTuChoi = 0
 
     for (const item of list) {
       // victimId phải bị loại khỏi payload: backend bật forbidNonWhitelisted (main.ts) nên
@@ -230,10 +238,21 @@ export const useOfflineQueueStore = defineStore('offlineQueue', () => {
         onGuiThanhCong(ketQua, item)
         await xoaSosKhoiDb(localId)
         soLuongThanhCong++
-      } catch {
-        // Vẫn lỗi (VD: lại mất mạng ngay, hoặc bị rate-limit) — giữ trong hàng đợi,
-        // thử lại đúng lần 'online' kế tiếp thay vì mất luôn.
+      } catch (err) {
+        // Lỗi tạm thời (mất mạng, 5xx, 429, 401 hết phiên) → giữ lại, thử ở lần 'online' kế tiếp.
+        // Server từ chối hẳn (VD 409: lần gửi đầu đã tới server nhưng mất phản hồi) → gửi lại bao
+        // nhiêu lần cũng vậy: bỏ khỏi hàng đợi và báo người dùng, thay vì giữ mãi.
+        if (laLoiVinhVien(err)) {
+          await xoaSosKhoiDb(localId)
+          soLuongBiTuChoi++
+        }
       }
+    }
+
+    if (soLuongBiTuChoi > 0) {
+      toastStore.showToast(
+        `${soLuongBiTuChoi} yêu cầu SOS lưu lúc mất mạng bị máy chủ từ chối và đã được bỏ khỏi hàng đợi. Nếu vẫn cần cứu trợ, hãy gửi lại.`
+      )
     }
 
     if (soLuongThanhCong > 0) {

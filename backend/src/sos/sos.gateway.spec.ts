@@ -155,7 +155,13 @@ describe('SosGateway — sự kiện SOS', () => {
 // sách emit nhưng KHÔNG AI join — nạn nhân chỉ biết qua poll 20 giây.
 describe('SosGateway — nạn nhân vào phòng SOS của mình', () => {
   function taoGateway(dsSos: { id: string }[]) {
-    const query = jest.fn().mockResolvedValue(dsSos);
+    const query = jest.fn((sql: string) =>
+      Promise.resolve(
+        sql.includes('FROM users')
+          ? [{ role: 'victim', ward_code: null, is_active: true }]
+          : dsSos,
+      ),
+    );
     const gw = new SosGateway(
       {
         verifyAsync: jest.fn().mockResolvedValue({
@@ -184,7 +190,9 @@ describe('SosGateway — nạn nhân vào phòng SOS của mình', () => {
 
     const phong = client.join.mock.calls.map((c: unknown[]) => c[0]);
     expect(phong).toEqual(expect.arrayContaining(['user:v1', 'sos:s1']));
-    const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+    const [sql, params] = query.mock.calls.find(([q]) =>
+      String(q).includes('sos_requests'),
+    ) as unknown as [string, unknown[]];
     expect(sql).toMatch(/victim_id\s*=\s*\$1/);
     expect(sql).toMatch(/NOT IN/);
     expect(params).toEqual(['v1']);
@@ -193,7 +201,13 @@ describe('SosGateway — nạn nhân vào phòng SOS của mình', () => {
 
   it('tra DB lỗi → vẫn giữ kết nối (vẫn còn poll dự phòng), chỉ thiếu phòng SOS', async () => {
     const { gw, query, client } = taoGateway([]);
-    query.mockRejectedValueOnce(new Error('db'));
+    query.mockImplementation((sql: string) =>
+      sql.includes('FROM users')
+        ? Promise.resolve([
+            { role: 'victim', ward_code: null, is_active: true },
+          ])
+        : Promise.reject(new Error('db')),
+    );
     await gw.handleConnection(client as unknown as Socket);
     expect(client.disconnect).not.toHaveBeenCalled();
     expect(client.join.mock.calls.map((c: unknown[]) => c[0])).toContain(
@@ -209,5 +223,157 @@ describe('SosGateway — nạn nhân vào phòng SOS của mình', () => {
     gw.vaoPhongSos('v1', 's9');
     expect(inFn).toHaveBeenCalledWith('user:v1');
     expect(socketsJoin).toHaveBeenCalledWith('sos:s9');
+  });
+});
+
+// wardCode của nạn nhân là TỰ KHAI lúc đăng ký — nếu nạn nhân vào phòng ward:{xã} thì nhận sos:new
+// (tên, SĐT, toạ độ) của mọi nạn nhân khác trong xã. Nạn nhân chỉ vào phòng công khai của xã
+// (ward-public:{xã}) — chỉ nhận cảnh báo đường và vị trí đội, không có dữ liệu cá nhân.
+describe('SosGateway — nạn nhân không vào phòng xã có dữ liệu cá nhân', () => {
+  function ketNoi(role: string) {
+    const gw = new SosGateway(
+      {
+        verifyAsync: jest.fn().mockResolvedValue({
+          sub: 'u1',
+          role,
+          phone: '0900000001',
+          wardCode: '24781',
+        }),
+      } as unknown as JwtService,
+      { get: jest.fn().mockReturnValue('bi-mat') } as unknown as ConfigService,
+      {
+        findTeamIdsByLeader: jest.fn().mockResolvedValue([]),
+      } as unknown as RescueTeamsService,
+      {
+        query: jest.fn((sql: string) =>
+          Promise.resolve(
+            sql.includes('FROM users')
+              ? [{ role, ward_code: '24781', is_active: true }]
+              : [],
+          ),
+        ),
+      } as unknown as DataSource,
+    );
+    const client = {
+      handshake: { auth: { token: 'Bearer x' } },
+      data: {},
+      join: jest.fn().mockResolvedValue(undefined),
+      disconnect: jest.fn(),
+    };
+    return { gw, client };
+  }
+  const phongDaVao = (client: { join: jest.Mock }): string[] =>
+    client.join.mock.calls.map((c: unknown[]) => c[0] as string);
+
+  it('nạn nhân vào ward-public:{xã}, KHÔNG vào ward:{xã}', async () => {
+    const { gw, client } = ketNoi('victim');
+    await gw.handleConnection(client as unknown as Socket);
+    expect(phongDaVao(client)).toContain('ward-public:24781');
+    expect(phongDaVao(client)).not.toContain('ward:24781');
+  });
+
+  it('rescuer vẫn vào ward:{xã} (tài khoản do commander tạo)', async () => {
+    const { gw, client } = ketNoi('rescuer');
+    await gw.handleConnection(client as unknown as Socket);
+    expect(phongDaVao(client)).toContain('ward:24781');
+  });
+
+  it('cảnh báo đường + vị trí đội tới cả phòng công khai của xã; sos:new thì không', () => {
+    const emit = jest.fn();
+    const to = jest.fn().mockReturnValue({ emit });
+    const { gw } = ketNoi('victim');
+    gw.server = { to } as unknown as Server;
+    const phong = (): string[] =>
+      to.mock.calls.flatMap((c: unknown[]) =>
+        Array.isArray(c[0]) ? (c[0] as string[]) : [c[0] as string],
+      );
+
+    gw.emitSystemNotification('24781', {
+      message: 'x',
+      level: 'warning',
+      createdAt: '2026-12-19T00:00:00.000Z',
+    });
+    expect(phong()).toContain('ward-public:24781');
+
+    to.mockClear();
+    gw.emitTeamLocationUpdated('24781', {
+      teamId: 't1',
+      lat: 11.9,
+      lng: 108.4,
+      wardCode: '24781',
+      updatedAt: '2026-12-19T00:00:00.000Z',
+    });
+    expect(phong()).toContain('ward-public:24781');
+
+    to.mockClear();
+    gw.emitNewSos('24781', {} as never);
+    expect(phong()).not.toContain('ward-public:24781');
+  });
+});
+
+// JWT sống 24 giờ: chỉ tin token thì tài khoản vừa bị khoá/hạ quyền vẫn nhận sos:new (tên, SĐT, toạ độ)
+// tới khi token hết hạn. REST đã đọc lại DB mỗi request (JwtStrategy) — socket phải làm như vậy.
+describe('SosGateway — kết nối kiểm tài khoản trong DB', () => {
+  function ketNoi(
+    tokenRole: string,
+    dong: { role: string; ward_code: string | null; is_active: boolean } | null,
+  ) {
+    const gw = new SosGateway(
+      {
+        verifyAsync: jest.fn().mockResolvedValue({
+          sub: 'u1',
+          role: tokenRole,
+          phone: '0900000003',
+          wardCode: null,
+        }),
+      } as unknown as JwtService,
+      { get: jest.fn().mockReturnValue('bi-mat') } as unknown as ConfigService,
+      {
+        findTeamIdsByLeader: jest.fn().mockResolvedValue([]),
+      } as unknown as RescueTeamsService,
+      {
+        query: jest.fn((sql: string) =>
+          Promise.resolve(
+            sql.includes('FROM users') ? (dong ? [dong] : []) : [],
+          ),
+        ),
+      } as unknown as DataSource,
+    );
+    const client = {
+      handshake: { auth: { token: 'Bearer x' } },
+      data: {},
+      join: jest.fn().mockResolvedValue(undefined),
+      disconnect: jest.fn(),
+    };
+    return { gw, client };
+  }
+
+  it('tài khoản đã bị khoá → ngắt kết nối, không vào phòng nào', async () => {
+    const { gw, client } = ketNoi('commander', {
+      role: 'commander',
+      ward_code: null,
+      is_active: false,
+    });
+    await gw.handleConnection(client as unknown as Socket);
+    expect(client.disconnect).toHaveBeenCalled();
+    expect(client.join).not.toHaveBeenCalled();
+  });
+
+  it('tài khoản không còn tồn tại → ngắt kết nối', async () => {
+    const { gw, client } = ketNoi('commander', null);
+    await gw.handleConnection(client as unknown as Socket);
+    expect(client.disconnect).toHaveBeenCalled();
+  });
+
+  it('token ghi commander nhưng DB đã hạ xuống victim → không vào phòng toàn tỉnh', async () => {
+    const { gw, client } = ketNoi('commander', {
+      role: 'victim',
+      ward_code: null,
+      is_active: true,
+    });
+    await gw.handleConnection(client as unknown as Socket);
+    const phong = client.join.mock.calls.map((c: unknown[]) => c[0]);
+    expect(phong).not.toContain('province:lamdong');
+    expect(phong).toContain('user:u1');
   });
 });

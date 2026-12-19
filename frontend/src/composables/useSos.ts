@@ -73,6 +73,9 @@ export function useSos() {
   )
 
   let pollId: ReturnType<typeof setInterval> | null = null
+  // Đếm số lần socket đã cập nhật SOS. Lượt tải chi tiết bắt đầu trước một lần cập nhật socket thì
+  // kết quả của nó đã cũ — bỏ đi, không ghi đè trạng thái socket vừa báo.
+  let soLanSocket = 0
 
   function dungTheoDoi(): void {
     if (pollId !== null) {
@@ -86,10 +89,11 @@ export function useSos() {
   // đội, F5 khôi phục). Từng chỉ chờ lượt poll nên SOS vừa gửi phải đợi tới 20 giây mới thấy đội — người dùng
   // thấy bản đồ "không hiện gì" (bản deploy 11/2026).
   async function lamMoiTheoDoi(id: string): Promise<void> {
+    const lanSocketLucGoi = soLanSocket
     try {
       const detail = await xemChiTietSos(id)
       const sos = activeSos.value
-      if (!sos || sos.id !== id) return
+      if (!sos || sos.id !== id || soLanSocket !== lanSocketLucGoi) return
       sos.status = detail.status
       // Từng bị bỏ quên ở đây — chỉ gán qua socket 'sos:updated', nên nếu victim bỏ lỡ
       // socket đó (F5 ngay sau lúc giao đội, mất kết nối...), "đã có đội" không bao giờ
@@ -300,6 +304,7 @@ export function useSos() {
   function capNhatTuSocket(data: SosUpdatedPayload): boolean {
     if (!activeSos.value || activeSos.value.id !== data.sosId) return false
     const sos = activeSos.value
+    soLanSocket++
     const vuaDuocGiaoDoi = !!data.assignedTeamId && !sos.assignedTeamId
     // Commander đổi đội (Mục 15.40): đường + vị trí đội cũ không còn đúng — bỏ ngay, chờ đội mới.
     const doiSangDoiKhac = !!data.assignedTeamId && !!sos.assignedTeamId && data.assignedTeamId !== sos.assignedTeamId

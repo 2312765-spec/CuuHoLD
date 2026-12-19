@@ -355,6 +355,27 @@ describe('useSos', () => {
     expect(sos.activeSos.value?.status).toBe('arrived')
   })
 
+  // Lượt tải chi tiết bắt đầu TRƯỚC khi socket báo 'resolved' nhưng trả về SAU: trước đây ghi đè lại
+  // trạng thái cũ, mà poll đã dừng (dungTheoDoi) nên thẻ theo dõi kẹt "đang hoạt động" mãi.
+  it('kết quả tải cũ về sau socket mới → không ghi đè trạng thái socket vừa báo', async () => {
+    vi.mocked(sosService.guiSos).mockResolvedValue(KET_QUA_MAU)
+    vi.mocked(sosService.xemChiTietSos).mockResolvedValue(CHI_TIET_MAU)
+    vi.mocked(sosService.layTuyenDoiToiNanNhan).mockResolvedValue(TUYEN)
+    const sos = setupUseSos()
+    await sos.guiYeuCauSos({ lat: 11.9, lng: 108.4, type: 'flood' })
+    await flushPromises()
+    const goi = { sosId: 'sos-1', wardCode: '24781', updatedAt: '2026-01-01T00:01:00.000Z', assignedTeamId: 'team-1' }
+
+    let traVe!: (v: SosRequest) => void
+    vi.mocked(sosService.xemChiTietSos).mockReturnValueOnce(new Promise<SosRequest>((r) => { traVe = r }))
+    sos.capNhatTuSocket({ ...goi, status: 'arrived' }) // bắt đầu tải chi tiết, chưa trả về
+    sos.capNhatTuSocket({ ...goi, status: 'resolved' })
+    traVe({ ...CHI_TIET_MAU, status: 'arrived' })
+    await flushPromises()
+
+    expect(sos.activeSos.value?.status).toBe('resolved')
+  })
+
   it('lần tải tuyến sau thất bại (null do ORS chập chờn) → GIỮ tuyến cũ, không để đường biến mất', async () => {
     vi.useFakeTimers()
     try {

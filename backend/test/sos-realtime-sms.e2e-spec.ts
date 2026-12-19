@@ -64,6 +64,29 @@ const taoToken = (u: JwtUser): string => sign(u, SECRET);
 
 const SOS = { lat: 11.9465, lng: 108.4419, type: 'flood' };
 
+// DB giả: gateway đọc vai trò/xã/khoá của tài khoản lúc kết nối (không tin token); POST /sos INSERT.
+function traLoiDb(sql: string, params: unknown[]): unknown[] {
+  if (sql.includes('FROM users')) {
+    return [VICTIM, COMMANDER]
+      .filter((u) => u.sub === params[0])
+      .map((u) => ({ role: u.role, ward_code: u.wardCode, is_active: true }));
+  }
+  if (sql.includes('INSERT INTO sos_requests')) {
+    return [
+      {
+        id: 'sos-tc11',
+        type: params[3],
+        status: 'pending',
+        ward_code: '24781',
+        created_at: new Date(),
+        cancel_deadline: new Date(Date.now() + 180_000),
+        location_estimated: false,
+      },
+    ];
+  }
+  return [];
+}
+
 describe('Server thật — TC-11 (socket < 2 giây), TC-12 (SMS dự phòng)', () => {
   let app: INestApplication<App>;
   let url: string;
@@ -94,21 +117,7 @@ describe('Server thật — TC-11 (socket < 2 giây), TC-12 (SMS dự phòng)', 
           provide: DataSource,
           useValue: {
             query: (sql: string, params: unknown[] = []) =>
-              Promise.resolve(
-                sql.includes('INSERT INTO sos_requests')
-                  ? [
-                      {
-                        id: 'sos-tc11',
-                        type: params[3],
-                        status: 'pending',
-                        ward_code: '24781',
-                        created_at: new Date(),
-                        cancel_deadline: new Date(Date.now() + 180_000),
-                        location_estimated: false,
-                      },
-                    ]
-                  : [],
-              ),
+              Promise.resolve(traLoiDb(sql, params)),
           },
         },
         {

@@ -6,6 +6,7 @@
 import { h, render, ref, shallowRef, watch } from 'vue'
 import L from 'leaflet'
 import { apDungGioiHanTinh } from '@/utils/gioiHanTinh'
+import { thoatHtml } from '@/utils/thoatHtml'
 import { KHUNG_TINH } from '@/utils/khungTinh'
 import { khiTrangRanh, SU_KIEN_BAN_DO_DA_VE } from '@/utils/khiTrangRanh'
 import { taiFileRanhGioiXa } from '@/utils/xaPhuong'
@@ -90,7 +91,7 @@ export function useLeafletMap() {
       icon: taoIconMarker(SOS_STATUS_COLOR[sos.status], 'khan-cap', SOS_TYPE_ICON[sos.type]),
       zIndexOffset: 1000
     })
-      .bindPopup(`<div class="pin-popup"><b>SOS của bạn</b><span>${sos.label}</span></div>`)
+      .bindPopup(`<div class="pin-popup"><b>SOS của bạn</b><span>${thoatHtml(sos.label)}</span></div>`)
       .addTo(mapInstance.value)
   }
 
@@ -129,7 +130,7 @@ export function useLeafletMap() {
     for (const h of canhBaoHienTai) {
       const vang = h.severity === 'caution'
       const nhan = `${vang ? 'Cẩn trọng' : 'Chặn đường'}: ${NHAN_LOAI[h.type] ?? h.type}${
-        h.description ? ' — ' + h.description : ''
+        h.description ? ' — ' + thoatHtml(h.description) : ''
       }`
       L.circle([h.lat, h.lng], {
         radius: h.radius_meters,
