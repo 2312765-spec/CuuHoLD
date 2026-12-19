@@ -43,6 +43,32 @@ describe('PushSubscriptionDto', () => {
     }
   });
 
+  // Server gửi POST tới endpoint này: chỉ nhận máy chủ push của trình duyệt, không cho trỏ vào
+  // máy nội bộ (169.254.169.254, localhost...) hay máy chủ tuỳ ý (SSRF).
+  it('endpoint chỉ nhận máy chủ push của trình duyệt', async () => {
+    for (const endpoint of [
+      'https://fcm.googleapis.com/fcm/send/abc',
+      'https://updates.push.services.mozilla.com/wpush/v2/abc',
+      'https://web.push.apple.com/QGx',
+      'https://wns2-par02p.notify.windows.com/w/?token=abc',
+    ]) {
+      expect(await loi(PushSubscriptionDto, { ...HOP_LE, endpoint })).toEqual(
+        [],
+      );
+    }
+    for (const endpoint of [
+      'https://169.254.169.254/latest/meta-data',
+      'https://localhost/x',
+      'https://attacker.example.com/x',
+      'https://fcm.googleapis.com.attacker.com/x',
+      'https://evilpush.apple.com.example.org/x',
+    ]) {
+      expect(await loi(PushSubscriptionDto, { ...HOP_LE, endpoint })).toEqual([
+        'endpoint',
+      ]);
+    }
+  });
+
   it('thiếu keys hoặc thiếu p256dh/auth → lỗi', async () => {
     expect(
       await loi(PushSubscriptionDto, { endpoint: HOP_LE.endpoint }),
