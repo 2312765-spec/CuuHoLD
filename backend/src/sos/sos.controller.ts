@@ -147,7 +147,7 @@ export class SosController {
   @Roles('victim')
   @ApiOperation({ summary: 'Victim hủy SOS' })
   async cancel(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelSosDto,
     @Req() req: AuthenticatedRequest,
   ): Promise<ApiResponse<CancelSosResult>> {
@@ -232,7 +232,7 @@ export class SosController {
   @Get(':id')
   @ApiOperation({ summary: 'Chi tiết SOS + timeline' })
   async findById(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Req() req: AuthenticatedRequest,
   ): Promise<ApiResponse<SosDetailResult>> {
     const data = await this.sosService.findById(id, req.user);
@@ -277,7 +277,7 @@ export class SosController {
   @Roles('commander')
   @ApiOperation({ summary: 'Commander phân công đội cứu hộ' })
   async assign(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AssignSosDto,
     @Req() req: AuthenticatedRequest,
   ): Promise<ApiResponse<AssignSosResult>> {
@@ -309,7 +309,7 @@ export class SosController {
   @Roles('rescuer')
   @ApiOperation({ summary: 'Rescuer cập nhật tiến độ SOS' })
   async updateStatus(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateSosStatusDto,
     @Req() req: AuthenticatedRequest,
   ): Promise<ApiResponse<UpdateSosStatusResult>> {
