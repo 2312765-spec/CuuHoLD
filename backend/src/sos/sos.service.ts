@@ -7,7 +7,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource } from 'typeorm';
+import { Repository, DataSource, type EntityManager } from 'typeorm';
 import { SosRequest, SOS_STATUSES, SOS_TERMINAL_STATUSES } from './sos.entity';
 import type { SosStatus, SosType } from './sos.entity';
 import { CreateSosDto } from './dto/create-sos.dto';
@@ -269,6 +269,11 @@ export interface CancelSosResult {
 
 const LATE_CANCEL_FLAG_THRESHOLD = 3;
 
+// 409 khi trạng thái vừa đổi ở nơi khác giữa lúc kiểm và lúc ghi (câu ghi có điều kiện không khớp dòng nào).
+const LOI_SOS_VUA_DOI =
+  'SOS vừa được cập nhật ở nơi khác — tải lại rồi thử lại';
+const LOI_DOI_VUA_BAN = 'Đội cứu hộ vừa nhận nhiệm vụ khác — chọn đội khác';
+
 @Injectable()
 export class SosService {
   private readonly logger = new Logger(SosService.name);
@@ -526,15 +531,7 @@ export class SosService {
       );
     }
     if (!chosen) return null;
-
-    await this.dataSource.query(
-      `UPDATE sos_requests SET assigned_team_id=$2, status='assigned', updated_at=NOW() WHERE id=$1`,
-      [sosId, chosen.id],
-    );
-    await this.dataSource.query(
-      `UPDATE rescue_teams SET status='busy', updated_at=NOW() WHERE id=$1`,
-      [chosen.id],
-    );
+    const doi = chosen;
     // actor_id gán cho chính victim — không có "commander" nào thao tác ở bước tự động
     // này, nhưng actor_id tham chiếu users.id nên không gán được giá trị hệ thống/null;
     // note phân biệt rõ đây là hành động tự động, không phải victim tự bấm.
@@ -554,12 +551,62 @@ export class SosService {
         ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, đã tránh vùng cảnh báo${boQua})`
         : `Tự động phân công đội gần nhất: ${chosen.name}`;
     const noteDayDu = chuyenTxt ? `${note}${chuyenTxt}` : note;
-    await this.dataSource.query(
-      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'assigned', $3)`,
-      [sosId, victim.id, noteDayDu],
-    );
+    try {
+      await this.dataSource.transaction(async (m) => {
+        const [sosCapNhat] = await m.query<[{ id: string }[], number]>(
+          `UPDATE sos_requests SET assigned_team_id=$2, status='assigned', updated_at=NOW()
+           WHERE id=$1 AND status='pending' RETURNING id`,
+          [sosId, doi.id],
+        );
+        if (!sosCapNhat[0])
+          throw new ConflictException('SOS vừa đổi trạng thái');
+        if (!(await this.nhanDoi(m, doi.id))) {
+          throw new ConflictException('Đội vừa nhận nhiệm vụ khác');
+        }
+        await m.query(
+          `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'assigned', $3)`,
+          [sosId, victim.id, noteDayDu],
+        );
+      });
+    } catch (err) {
+      if (!(err instanceof ConflictException)) throw err;
+      // Đội vừa bị SOS khác nhận (hoặc SOS vừa bị huỷ): giữ 'pending', commander phân công tay.
+      this.logger.warn(
+        `SOS ${sosId}: đội ${doi.name} vừa nhận nhiệm vụ khác — giữ pending`,
+      );
+      return null;
+    }
 
-    return chosen.id;
+    return doi.id;
+  }
+
+  // Nhận đội trong CÙNG câu ghi với điều kiện còn 'available' — đọc trạng thái rồi mới ghi thì 2 SOS
+  // tạo cùng lúc (hoặc commander bấm đúng lúc tự phân công) cùng nhận được 1 đội.
+  private async nhanDoi(
+    m: Pick<EntityManager, 'query'>,
+    teamId: string,
+  ): Promise<boolean> {
+    const [dong] = await m.query<[{ id: string }[], number]>(
+      `UPDATE rescue_teams SET status = 'busy', updated_at = NOW()
+       WHERE id = $1 AND status = 'available' RETURNING id`,
+      [teamId],
+    );
+    return dong.length > 0;
+  }
+
+  // Nhả đội về 'available' chỉ khi đội không còn SOS nào đang làm (đội có thể đang giữ SOS khác).
+  private async nhaDoiNeuRanh(
+    m: Pick<EntityManager, 'query'>,
+    teamId: string,
+  ): Promise<void> {
+    await m.query(
+      `UPDATE rescue_teams SET status = 'available', updated_at = NOW()
+       WHERE id = $1 AND NOT EXISTS (
+         SELECT 1 FROM sos_requests
+         WHERE assigned_team_id = $1 AND status IN ('assigned', 'in_progress', 'arrived')
+       )`,
+      [teamId],
+    );
   }
 
   async findAll(
@@ -596,7 +643,12 @@ export class SosService {
         params.push(statuses);
       }
     }
-    q += ' ORDER BY s.created_at DESC LIMIT 50';
+    // SOS chưa kết thúc xếp trước và KHÔNG bị cắt: giới hạn = số SOS chưa kết thúc toàn tỉnh + 50 ca
+    // đã kết thúc gần nhất. Cắt cứng 50 trước đây làm ca chờ lâu nhất biến khỏi bảng lúc thiên tai.
+    const k = i++;
+    params.push(SOS_TERMINAL_STATUSES);
+    q += ` ORDER BY (s.status = ANY($${k}::text[])), s.created_at DESC
+           LIMIT (SELECT COUNT(*) FROM sos_requests WHERE NOT (status = ANY($${k}::text[]))) + 50`;
     return this.dataSource.query<SosListRow[]>(q, params);
   }
 
@@ -613,43 +665,46 @@ export class SosService {
     const noPenalty = new Date() < new Date(rows[0].cancel_deadline);
     const penaltyApplied = !noPenalty;
 
-    await this.dataSource.query(
-      `UPDATE sos_requests SET status='cancelled', updated_at=NOW()${
-        penaltyApplied ? ', false_alarm_count = false_alarm_count + 1' : ''
-      } WHERE id=$1`,
-      [sosId],
-    );
-
-    // Nếu SOS đã được phân công đội (auto-assign lúc tạo hoặc commander phân công tay)
-    // trước khi bị huỷ, phải giải phóng đội về 'available' — nếu không đội bị kẹt 'busy'
-    // vĩnh viễn dù không còn nhiệm vụ nào đang hoạt động (cùng quy tắc với updateStatus()
-    // khi SOS chuyển 'resolved', chỉ khác điểm kích hoạt).
-    if (rows[0].assigned_team_id) {
-      await this.dataSource.query(
-        `UPDATE rescue_teams SET status='available', updated_at=NOW() WHERE id=$1`,
-        [rows[0].assigned_team_id],
-      );
-    }
-
-    // Quy tắc Mục 10: huỷ trễ (sau cancel_deadline) 3 lần → tài khoản bị flag.
-    // Không chặn login/gửi SOS khi bị flag — đây là app cứu hộ, chặn tín hiệu
-    // khẩn cấp vì lịch sử huỷ trễ rủi ro hơn nhiều so với vài lần báo giả.
-    // Flag chỉ để hiện cảnh báo cho victim + hiển thị cho commander.
+    // Chỉ huỷ khi SOS VẪN ở trạng thái vừa đọc — đội vừa báo hoàn tất / commander vừa đổi đội thì
+    // không ghi đè. Đội nhả là đội ĐANG ở trên dòng lúc ghi (RETURNING), không phải đội đọc trước đó.
     let accountFlagged = user.isFlagged;
-    if (penaltyApplied) {
-      // UPDATE...RETURNING: TypeORM trả tuple [rows, affectedCount], KHÔNG phải mảng rows
-      // thẳng như SELECT/INSERT — phải destructure [updated] (xem CLAUDE.md Mục 15.11).
-      const [updated] = await this.dataSource.query<
-        [{ late_cancel_count: number; is_flagged: boolean }[], number]
+    const teamIdLucHuy = await this.dataSource.transaction(async (m) => {
+      const [huy] = await m.query<
+        [{ assigned_team_id: string | null }[], number]
       >(
-        `UPDATE users SET late_cancel_count = late_cancel_count + 1,
-           is_flagged = (late_cancel_count + 1) >= $2, updated_at = NOW()
-         WHERE id = $1
-         RETURNING late_cancel_count, is_flagged`,
-        [user.id, LATE_CANCEL_FLAG_THRESHOLD],
+        `UPDATE sos_requests SET status='cancelled', updated_at=NOW()${
+          penaltyApplied ? ', false_alarm_count = false_alarm_count + 1' : ''
+        } WHERE id=$1 AND status=$2 RETURNING assigned_team_id`,
+        [sosId, rows[0].status],
       );
-      accountFlagged = updated[0].is_flagged;
-    }
+      if (!huy[0]) {
+        throw new ConflictException(LOI_SOS_VUA_DOI);
+      }
+      // SOS đã có đội thì nhả đội — không thì đội kẹt 'busy' (cùng quy tắc với updateStatus()).
+      if (huy[0].assigned_team_id) {
+        await this.nhaDoiNeuRanh(m, huy[0].assigned_team_id);
+      }
+
+      // Quy tắc Mục 10: huỷ trễ (sau cancel_deadline) 3 lần → tài khoản bị flag.
+      // Không chặn login/gửi SOS khi bị flag — đây là app cứu hộ, chặn tín hiệu
+      // khẩn cấp vì lịch sử huỷ trễ rủi ro hơn nhiều so với vài lần báo giả.
+      // Flag chỉ để hiện cảnh báo cho victim + hiển thị cho commander.
+      if (penaltyApplied) {
+        // UPDATE...RETURNING: TypeORM trả tuple [rows, affectedCount], KHÔNG phải mảng rows
+        // thẳng như SELECT/INSERT — phải destructure [updated] (xem CLAUDE.md Mục 15.11).
+        const [updated] = await m.query<
+          [{ late_cancel_count: number; is_flagged: boolean }[], number]
+        >(
+          `UPDATE users SET late_cancel_count = late_cancel_count + 1,
+             is_flagged = (late_cancel_count + 1) >= $2, updated_at = NOW()
+           WHERE id = $1
+           RETURNING late_cancel_count, is_flagged`,
+          [user.id, LATE_CANCEL_FLAG_THRESHOLD],
+        );
+        accountFlagged = updated[0].is_flagged;
+      }
+      return huy[0].assigned_team_id;
+    });
 
     // Báo ngay cho commander (Dashboard), đội được giao (RescuerView hiện toast "nạn nhân đã huỷ")
     // và các tab khác của nạn nhân — trước đây cancel() không phát gì, phải F5 mới thấy.
@@ -661,8 +716,7 @@ export class SosService {
       penaltyApplied,
       updatedAt: new Date().toISOString(),
     };
-    if (rows[0].assigned_team_id)
-      payload.assignedTeamId = rows[0].assigned_team_id;
+    if (teamIdLucHuy) payload.assignedTeamId = teamIdLucHuy;
     this.sosGateway.emitSosUpdated(sosId, wardCode, payload);
 
     return { sosId, status: 'cancelled', penaltyApplied, accountFlagged };
@@ -973,22 +1027,27 @@ export class SosService {
       throw new BadRequestException('Đội cứu hộ hiện không sẵn sàng');
     }
 
-    // UPDATE...RETURNING trả tuple [rows, affectedCount] — xem chú thích ở cancel().
-    const [updated] = await this.dataSource.query<
-      [{ updated_at: Date }[], number]
-    >(
-      `UPDATE sos_requests SET assigned_team_id=$2, status='assigned', updated_at=NOW()
-       WHERE id=$1 RETURNING updated_at`,
-      [sosId, teamId],
-    );
-    await this.dataSource.query(
-      `UPDATE rescue_teams SET status='busy', updated_at=NOW() WHERE id=$1`,
-      [teamId],
-    );
-    await this.dataSource.query(
-      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'assigned', $3)`,
-      [sosId, commander.id, null],
-    );
+    // Kiểm ở trên chỉ để báo lỗi rõ ràng; bảo đảm thật nằm ở điều kiện của từng câu ghi, trong 1
+    // transaction — tự phân công hoặc commander khác có thể chen vào giữa lúc kiểm và lúc ghi.
+    const updated = await this.dataSource.transaction(async (m) => {
+      // UPDATE...RETURNING trả tuple [rows, affectedCount] — xem chú thích ở cancel().
+      const [dong] = await m.query<[{ updated_at: Date }[], number]>(
+        `UPDATE sos_requests SET assigned_team_id=$2, status='assigned', updated_at=NOW()
+         WHERE id=$1 AND status='pending' RETURNING updated_at`,
+        [sosId, teamId],
+      );
+      if (!dong[0]) {
+        throw new ConflictException(LOI_SOS_VUA_DOI);
+      }
+      if (!(await this.nhanDoi(m, teamId))) {
+        throw new ConflictException(LOI_DOI_VUA_BAN);
+      }
+      await m.query(
+        `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'assigned', $3)`,
+        [sosId, commander.id, null],
+      );
+      return dong;
+    });
 
     const updatedAt = updated[0].updated_at.toISOString();
     const payload: SosUpdatedPayload = {
@@ -1052,39 +1111,31 @@ export class SosService {
       throw new BadRequestException('Đội cứu hộ hiện không sẵn sàng');
     }
 
-    // Chỉ khớp khi SOS VẪN đang giao cho đội cũ và chưa tới nơi — 2 người đổi cùng lúc, hoặc
-    // đội cũ vừa báo "đã tới", thì request này không ghi đè. UPDATE...RETURNING trả tuple.
-    const [updated] = await this.dataSource.query<
-      [{ updated_at: Date }[], number]
-    >(
-      `UPDATE sos_requests SET assigned_team_id = $2, status = 'assigned', updated_at = NOW()
-       WHERE id = $1 AND assigned_team_id = $3 AND status IN ('assigned', 'in_progress')
-       RETURNING updated_at`,
-      [sosId, teamId, oldTeamId],
-    );
-    if (!updated[0]) {
-      throw new ConflictException(
-        'SOS vừa được cập nhật ở nơi khác — tải lại rồi thử lại',
-      );
-    }
-    await this.dataSource.query(
-      `UPDATE rescue_teams SET status = 'busy', updated_at = NOW() WHERE id = $1`,
-      [teamId],
-    );
-    await this.dataSource.query(
-      `UPDATE rescue_teams SET status = 'available', updated_at = NOW()
-       WHERE id = $1 AND NOT EXISTS (
-         SELECT 1 FROM sos_requests
-         WHERE assigned_team_id = $1 AND status IN ('assigned', 'in_progress', 'arrived')
-       )`,
-      [oldTeamId],
-    );
     const lyDo = reason?.trim();
     const note = `Đổi đội: ${sos.old_team_name ?? 'đội cũ'} → ${teamRows[0].name}${lyDo ? `. Lý do: ${lyDo}` : ''}`;
-    await this.dataSource.query(
-      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'reassigned', $3)`,
-      [sosId, commander.id, note],
-    );
+    // 4 câu ghi trong 1 transaction: lỗi giữa chừng không để lại SOS giao đội B mà B vẫn 'available'.
+    const updated = await this.dataSource.transaction(async (m) => {
+      // Chỉ khớp khi SOS VẪN đang giao cho đội cũ và chưa tới nơi — 2 người đổi cùng lúc, hoặc
+      // đội cũ vừa báo "đã tới", thì request này không ghi đè. UPDATE...RETURNING trả tuple.
+      const [dong] = await m.query<[{ updated_at: Date }[], number]>(
+        `UPDATE sos_requests SET assigned_team_id = $2, status = 'assigned', updated_at = NOW()
+         WHERE id = $1 AND assigned_team_id = $3 AND status IN ('assigned', 'in_progress')
+         RETURNING updated_at`,
+        [sosId, teamId, oldTeamId],
+      );
+      if (!dong[0]) {
+        throw new ConflictException(LOI_SOS_VUA_DOI);
+      }
+      if (!(await this.nhanDoi(m, teamId))) {
+        throw new ConflictException(LOI_DOI_VUA_BAN);
+      }
+      await this.nhaDoiNeuRanh(m, oldTeamId);
+      await m.query(
+        `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'reassigned', $3)`,
+        [sosId, commander.id, note],
+      );
+      return dong;
+    });
 
     // Tuyến "đội đang tới" của nạn nhân đang cache theo SOS — bỏ đi để tính lại từ đội mới.
     this.teamRouteCache.delete(sosId);
@@ -1139,27 +1190,26 @@ export class SosService {
       );
     }
 
-    // UPDATE...RETURNING trả tuple [rows, affectedCount] — xem chú thích ở cancel().
-    const [updated] = await this.dataSource.query<
-      [{ updated_at: Date }[], number]
-    >(
-      `UPDATE sos_requests SET status=$2, updated_at=NOW()${
-        newStatus === 'resolved' ? ', resolved_at=NOW()' : ''
-      } WHERE id=$1 RETURNING updated_at`,
-      [sosId, newStatus],
-    );
-
-    if (newStatus === 'resolved') {
-      await this.dataSource.query(
-        `UPDATE rescue_teams SET status='available', updated_at=NOW() WHERE id=$1`,
-        [sos.assigned_team_id],
+    const teamId = sos.assigned_team_id;
+    const updated = await this.dataSource.transaction(async (m) => {
+      // Chỉ khớp khi SOS VẪN ở trạng thái cũ và VẪN của đội này — commander vừa đổi đội thì tiến độ
+      // của đội cũ không được ghi vào SOS của đội mới. UPDATE...RETURNING trả tuple.
+      const [dong] = await m.query<[{ updated_at: Date }[], number]>(
+        `UPDATE sos_requests SET status=$2, updated_at=NOW()${
+          newStatus === 'resolved' ? ', resolved_at=NOW()' : ''
+        } WHERE id=$1 AND status=$3 AND assigned_team_id=$4 RETURNING updated_at`,
+        [sosId, newStatus, sos.status, teamId],
       );
-    }
-
-    await this.dataSource.query(
-      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, $3, $4)`,
-      [sosId, rescuer.id, newStatus, note],
-    );
+      if (!dong[0]) {
+        throw new ConflictException(LOI_SOS_VUA_DOI);
+      }
+      if (newStatus === 'resolved') await this.nhaDoiNeuRanh(m, teamId);
+      await m.query(
+        `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, $3, $4)`,
+        [sosId, rescuer.id, newStatus, note],
+      );
+      return dong;
+    });
 
     const updatedAt = updated[0].updated_at.toISOString();
     const payload: SosUpdatedPayload = {
