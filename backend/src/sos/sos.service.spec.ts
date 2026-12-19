@@ -707,9 +707,66 @@ describe('SosService', () => {
         );
 
         expect(result.status).toBe('assigned');
+        // Đội chuyên môn đã tính đường ở lượt đầu — không gọi ORS lại cho nó (tốn hạn mức free tier).
         expect(
           (routingService.pickBestTeamByRoad.mock.calls[1] as unknown[])[0],
-        ).toEqual([doiThuong, doiDuoiNuoc]);
+        ).toEqual([doiThuong]);
+      });
+
+      it('đội chuyên môn chỉ có đường xuyên cảnh báo, đội còn lại bị chặn → vẫn giao đội chuyên (xuyên)', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('drowning', 4)])
+          .mockResolvedValue(ghi());
+        gisService.findNearestTeams
+          .mockResolvedValueOnce([doiThuong, doiDuoiNuoc])
+          .mockResolvedValueOnce([]);
+        routingService.pickBestTeamByRoad
+          .mockResolvedValueOnce({
+            mode: 'through_hazard',
+            team: doiDuoiNuoc,
+            travel: { distance_meters: 3000, duration_seconds: 400 },
+            closerSkipped: 0,
+          })
+          .mockResolvedValueOnce({
+            mode: 'blocked',
+            team: null,
+            travel: null,
+            closerSkipped: 0,
+          });
+
+        const result = await service.create(
+          { lat: 11.94, lng: 108.44, type: 'drowning' },
+          victim,
+        );
+
+        expect(result.status).toBe('assigned');
+        const [, assignParams] = dataSource.query.mock.calls[2] as [
+          string,
+          unknown[],
+        ];
+        expect(assignParams).toEqual(['sos-cm', 'team-b']);
+      });
+
+      it('mọi đội trong bán kính đều đúng chuyên môn và bị chặn → không gọi ORS lần 2', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('drowning', 4)])
+          .mockResolvedValue(ghi());
+        gisService.findNearestTeams
+          .mockResolvedValueOnce([doiDuoiNuoc])
+          .mockResolvedValueOnce([]);
+        routingService.pickBestTeamByRoad.mockResolvedValueOnce({
+          mode: 'blocked',
+          team: null,
+          travel: null,
+          closerSkipped: 0,
+        });
+
+        await service.create(
+          { lat: 11.94, lng: 108.44, type: 'drowning' },
+          victim,
+        );
+
+        expect(routingService.pickBestTeamByRoad).toHaveBeenCalledTimes(1);
       });
 
       it('ca dưới cấp 4: KHÔNG lọc theo chuyên môn (giữ đội đến nhanh nhất)', async () => {
@@ -1161,6 +1218,27 @@ describe('SosService', () => {
       expect(routingService.findRoute).toHaveBeenCalledTimes(2);
     });
 
+    // Tuyến nhớ tạm phải khớp ĐÚNG đội + vị trí đội lúc tính: đổi đội ở instance backend khác
+    // (không xoá được cache ở đây) hoặc đội vừa gửi GPS mới thì nạn nhân không được thấy tuyến cũ.
+    it('đổi đội hoặc đội đổi vị trí trong 25 giây → tính lại, không trả tuyến đội cũ', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([row({ assigned_team_id: 'team-2' })])
+        .mockResolvedValueOnce([
+          row({ assigned_team_id: 'team-2', team_lat: 11.96 }),
+        ])
+        .mockResolvedValueOnce([
+          row({ assigned_team_id: 'team-2', team_lat: 11.96 }),
+        ]);
+      routingService.findRoute.mockResolvedValue(ROUTE);
+
+      await service.findTeamRoute('sos-1', victim);
+      await service.findTeamRoute('sos-1', victim); // đội khác
+      await service.findTeamRoute('sos-1', victim); // cùng đội, vị trí mới
+      await service.findTeamRoute('sos-1', victim); // không đổi gì → dùng lại
+      expect(routingService.findRoute).toHaveBeenCalledTimes(3);
+    });
+
     it('SOS đã kết thúc → bỏ tuyến đã nhớ (không trả lại tuyến cũ khi SOS khác dùng lại)', async () => {
       dataSource.query
         .mockResolvedValueOnce([row()])
@@ -1553,6 +1631,14 @@ describe('SosService', () => {
   // Trước đây ORDER BY created_at DESC LIMIT 50 lấy mọi trạng thái: quá 50 SOS gần đây (thiên tai)
   // thì ca 'pending' chờ lâu nhất rơi khỏi bảng điều phối sau khi tải lại.
   describe('findAll — không đánh rơi SOS đang hoạt động', () => {
+    it('trả assigned_team_id để màn hình rescuer chỉ tải chi tiết SOS của đội mình', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+      await service.findAll(buildUser({ role: 'commander', wardCode: null }));
+      expect((dataSource.query.mock.calls[0] as [string])[0]).toMatch(
+        /s\.assigned_team_id/,
+      );
+    });
+
     it('SOS chưa kết thúc xếp trước, giới hạn chừa đủ chỗ cho MỌI SOS chưa kết thúc', async () => {
       dataSource.query.mockResolvedValueOnce([]);
       await service.findAll(buildUser({ role: 'commander', wardCode: null }));

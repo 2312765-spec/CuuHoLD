@@ -119,6 +119,8 @@ export interface SosListItem {
   victim_phone: string
   // false = SĐT chưa xác minh — chỉ huy nên gọi lại xác nhận. Không có = backend cũ.
   victim_phone_verified?: boolean
+  // Đội được giao (null = chưa giao). Không có = backend cũ.
+  assigned_team_id?: string | null
 }
 
 // ---- Lịch sử SOS cá nhân: khớp GET /api/sos/mine/history (F-UI-02, snake_case) ----

@@ -117,7 +117,12 @@ async function taiDanhSachNhiemVu(): Promise<void> {
   loadingSos.value = true
   try {
     const summaries = await layDanhSachSos(ACTIVE_STATUSES.join(','))
-    const details = await Promise.all(summaries.map((s) => xemChiTietSos(s.id)))
+    // Danh sách gồm cả SOS cùng xã của đội khác — chỉ tải chi tiết SOS của đội mình (backend cũ
+    // không trả assigned_team_id thì vẫn tải hết như trước, lọc sau).
+    const cuaDoiMinh = summaries.filter(
+      (s) => s.assigned_team_id === undefined || s.assigned_team_id === myTeamId.value
+    )
+    const details = await Promise.all(cuaDoiMinh.map((s) => xemChiTietSos(s.id)))
     sosList.value = details.filter((d) => d.assigned_team_id === myTeamId.value)
   } finally {
     loadingSos.value = false
