@@ -37,6 +37,11 @@ function maskPhone(phone: string): string {
   return phone.length > 3 ? `***${phone.slice(-3)}` : '***';
 }
 
+// Phòng xã cho nạn nhân: chỉ nhận sự kiện KHÔNG có dữ liệu cá nhân (cảnh báo đường, vị trí đội).
+function phongCongKhaiXa(wardCode: string): string {
+  return `ward-public:${wardCode}`;
+}
+
 @WebSocketGateway({
   cors: {
     origin: process.env.FRONTEND_URL || 'http://localhost:5173',
@@ -59,12 +64,35 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
       const rawToken: unknown = client.handshake.auth.token;
       if (typeof rawToken !== 'string') throw new Error('No token');
       const token = rawToken.replace('Bearer ', '');
-      const payload = await this.jwtService.verifyAsync<JwtPayload>(token, {
+      const tuToken = await this.jwtService.verifyAsync<JwtPayload>(token, {
         secret: this.configService.get('JWT_SECRET'),
       });
+      // JWT sống 24 giờ: vai trò/xã/trạng thái khoá lấy từ DB, không tin token — giống
+      // JwtStrategy của REST. Tài khoản bị khoá hoặc đã xoá → ngắt kết nối (catch bên dưới).
+      const [tk] = await this.dataSource.query<
+        {
+          role: JwtPayload['role'];
+          ward_code: string | null;
+          is_active: boolean;
+        }[]
+      >(`SELECT role, ward_code, is_active FROM users WHERE id = $1`, [
+        tuToken.sub,
+      ]);
+      if (!tk?.is_active) throw new Error('Tài khoản không hoạt động');
+      const payload: JwtPayload = {
+        ...tuToken,
+        role: tk.role,
+        wardCode: tk.ward_code,
+      };
       (client.data as { user: JwtPayload }).user = payload;
       if (payload.wardCode) {
-        await client.join(`ward:${payload.wardCode}`);
+        // Nạn nhân TỰ KHAI xã lúc đăng ký — nếu vào ward:{xã} sẽ nhận sos:new (tên, SĐT, toạ độ) của
+        // mọi nạn nhân khác trong xã. Nạn nhân chỉ vào phòng công khai: cảnh báo đường + vị trí đội.
+        await client.join(
+          payload.role === 'victim'
+            ? phongCongKhaiXa(payload.wardCode)
+            : `ward:${payload.wardCode}`,
+        );
       }
       if (payload.role === 'commander') {
         await client.join('province:lamdong');
@@ -160,7 +188,7 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   emitTeamLocationUpdated(wardCode: string, data: TeamLocationPayload): void {
     this.server
-      .to(`ward:${wardCode}`)
+      .to([`ward:${wardCode}`, phongCongKhaiXa(wardCode)])
       .emit(SOCKET_EVENTS.TEAM_LOCATION_UPDATED, data);
     this.server
       .to('province:lamdong')
@@ -179,7 +207,7 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
       .emit(SOCKET_EVENTS.NOTIFICATION_SYSTEM, data);
     if (wardCode) {
       this.server
-        .to(`ward:${wardCode}`)
+        .to([`ward:${wardCode}`, phongCongKhaiXa(wardCode)])
         .emit(SOCKET_EVENTS.NOTIFICATION_SYSTEM, data);
     }
   }
