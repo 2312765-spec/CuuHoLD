@@ -11,6 +11,7 @@ import { RescueTeamsModule } from '../rescue-teams/rescue-teams.module';
 import { GisModule } from '../gis/gis.module';
 import { PushModule } from '../push/push.module';
 import { RoutingModule } from '../routing/routing.module';
+import { UsersModule } from '../users/users.module';
 
 @Module({
   imports: [
@@ -23,6 +24,8 @@ import { RoutingModule } from '../routing/routing.module';
     forwardRef(() => RoutingModule),
     // F-PWA-05: thông báo đẩy khi trạng thái SOS đổi.
     PushModule,
+    // Ngắt socket khi tài khoản bị khoá/đổi vai trò (SosGateway.onModuleInit).
+    UsersModule,
   ],
   controllers: [SosController],
   providers: [SosService, SosImagesService, SosGateway],

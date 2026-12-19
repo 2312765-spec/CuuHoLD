@@ -2,6 +2,7 @@ import type { Server } from 'socket.io';
 import type { JwtService } from '@nestjs/jwt';
 import type { ConfigService } from '@nestjs/config';
 import { SosGateway } from './sos.gateway';
+import type { UsersService } from '../users/users.service';
 import type { RescueTeamsService } from '../rescue-teams/rescue-teams.service';
 import type { DataSource } from 'typeorm';
 import type { Socket } from 'socket.io';
@@ -375,5 +376,119 @@ describe('SosGateway — kết nối kiểm tài khoản trong DB', () => {
     const phong = client.join.mock.calls.map((c: unknown[]) => c[0]);
     expect(phong).not.toContain('province:lamdong');
     expect(phong).toContain('user:u1');
+  });
+});
+
+describe('SosGateway — ngắt socket khi tài khoản bị khoá/đổi vai trò', () => {
+  it('ngatKetNoiNguoiDung → ngắt mọi socket trong phòng user:{id}', () => {
+    const disconnectSockets = jest.fn();
+    const inFn = jest.fn(() => ({ disconnectSockets }));
+    const gw = new SosGateway(
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as RescueTeamsService,
+      {} as unknown as DataSource,
+    );
+    gw.server = { in: inFn } as unknown as Server;
+    gw.ngatKetNoiNguoiDung('u9');
+    expect(inFn).toHaveBeenCalledWith('user:u9');
+    expect(disconnectSockets).toHaveBeenCalledWith(true);
+  });
+
+  it('đăng ký nghe UsersService lúc khởi tạo', () => {
+    const khiQuyenTaiKhoanDoi = jest.fn();
+    const gw = new SosGateway(
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as RescueTeamsService,
+      {} as unknown as DataSource,
+      { khiQuyenTaiKhoanDoi } as unknown as UsersService,
+    );
+    gw.onModuleInit();
+    expect(khiQuyenTaiKhoanDoi).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['rescuer', 'commander'])(
+    '%s cũng vào phòng user:{id} (để ngắt được)',
+    async (role) => {
+      const gw = new SosGateway(
+        {
+          verifyAsync: jest.fn().mockResolvedValue({
+            sub: 'u1',
+            role,
+            phone: '0900000003',
+            wardCode: null,
+          }),
+        } as unknown as JwtService,
+        {
+          get: jest.fn().mockReturnValue('bi-mat'),
+        } as unknown as ConfigService,
+        {
+          findTeamIdsByLeader: jest.fn().mockResolvedValue([]),
+        } as unknown as RescueTeamsService,
+        {
+          query: jest.fn((sql: string) =>
+            Promise.resolve(
+              sql.includes('FROM users')
+                ? [{ role, ward_code: null, is_active: true }]
+                : [],
+            ),
+          ),
+        } as unknown as DataSource,
+      );
+      const client = {
+        handshake: { auth: { token: 'Bearer x' } },
+        data: {},
+        join: jest.fn().mockResolvedValue(undefined),
+        disconnect: jest.fn(),
+      };
+      await gw.handleConnection(client as unknown as Socket);
+      expect(client.join.mock.calls.map((c: unknown[]) => c[0])).toContain(
+        'user:u1',
+      );
+    },
+  );
+});
+
+// Sự kiện client gửi lên không qua ValidationPipe như REST: payload rác (teamId không phải UUID,
+// toạ độ NaN/chuỗi/ngoài khoảng) trước đây đi thẳng vào SQL.
+describe('SosGateway — kiểm payload team:update-location', () => {
+  const TEAM = '0b7c5a3e-2f4d-4e8a-9c1b-3d5e7f9a1b2c';
+  function tao() {
+    const updateLocation = jest.fn().mockResolvedValue({});
+    const gw = new SosGateway(
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      { updateLocation } as unknown as RescueTeamsService,
+      {} as unknown as DataSource,
+    );
+    const client = { data: { user: { sub: 'r1', role: 'rescuer' } } };
+    return { gw, client: client as unknown as Socket, updateLocation };
+  }
+
+  it('payload hợp lệ → cập nhật vị trí', async () => {
+    const { gw, client, updateLocation } = tao();
+    await gw.handleTeamLocation(client, {
+      teamId: TEAM,
+      lat: 11.94,
+      lng: 108.44,
+    });
+    expect(updateLocation).toHaveBeenCalledWith(TEAM, 11.94, 108.44, 'r1');
+  });
+
+  it.each([
+    { teamId: 'abc', lat: 11.94, lng: 108.44 },
+    { teamId: TEAM, lat: Number.NaN, lng: 108.44 },
+    { teamId: TEAM, lat: '11.94', lng: 108.44 },
+    { teamId: TEAM, lat: 95, lng: 108.44 },
+    { teamId: TEAM, lat: 11.94, lng: 200 },
+    null,
+  ])('payload sai %p → bỏ qua, không đụng DB', async (data) => {
+    const { gw, client, updateLocation } = tao();
+    await gw.handleTeamLocation(
+      client,
+      data as unknown as Parameters<SosGateway['handleTeamLocation']>[1],
+    );
+    expect(updateLocation).not.toHaveBeenCalled();
   });
 });

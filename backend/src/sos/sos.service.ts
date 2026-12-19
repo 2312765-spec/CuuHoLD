@@ -277,10 +277,11 @@ const LOI_DOI_VUA_BAN = 'Đội cứu hộ vừa nhận nhiệm vụ khác — c
 @Injectable()
 export class SosService {
   private readonly logger = new Logger(SosService.name);
-  // sosId → tuyến đội → nạn nhân vừa tính (xem TEAM_ROUTE_CACHE_MS).
+  // sosId → tuyến đội → nạn nhân vừa tính (xem TEAM_ROUTE_CACHE_MS), kèm đội + vị trí đội lúc
+  // tính: chỉ dùng lại khi cả hai còn y nguyên (đổi đội ở instance khác, đội gửi GPS mới → tính lại).
   private readonly teamRouteCache = new Map<
     string,
-    { at: number; route: RouteResult }
+    { at: number; khoa: string; route: RouteResult }
   >();
 
   constructor(
@@ -426,6 +427,20 @@ export class SosService {
     return sos;
   }
 
+  // Giữ phương án "đường xuyên vùng cảnh báo" đến nhanh hơn trong 2 phương án.
+  private nhanhHon<T extends RoutableNearestTeam>(
+    cu: { team: T; travel: TravelEstimate; closerSkipped: number } | null,
+    moi: { team: T; travel: TravelEstimate; closerSkipped: number },
+  ): { team: T; travel: TravelEstimate; closerSkipped: number } {
+    return cu && cu.travel.duration_seconds <= moi.travel.duration_seconds
+      ? cu
+      : {
+          team: moi.team,
+          travel: moi.travel,
+          closerSkipped: moi.closerSkipped,
+        };
+  }
+
   // Trả về id đội vừa được gán, hoặc null nếu không có đội nào sẵn sàng trong bán kính —
   // SOS giữ nguyên 'pending' trong trường hợp đó (đúng luồng cũ, commander phân công tay).
   private async tryAutoAssignNearestTeam(
@@ -469,6 +484,9 @@ export class SosService {
       // đúng chuyên môn đi được (đường sạch hoặc chưa có cảnh báo) thì giao luôn; không có / bị
       // chặn hẳn / chỉ có đường xuyên cảnh báo → xét như cũ trên MỌI đội của bán kính này.
       // Không vượt sang bán kính xa hơn chỉ để tìm đội chuyên: ca nguy kịch cần đội tới sớm.
+      // Đội chuyên môn đã tính đường ở lượt trên thì không gọi ORS lại cho nó ở lượt chung
+      // (tốn hạn mức free tier); kết quả "chỉ có đường xuyên cảnh báo" của nó vẫn giữ làm dự phòng.
+      let conLai = candidates;
       if (chuyenMon) {
         const chuyen = candidates.filter((t) =>
           (t.specialties ?? []).includes(chuyenMon),
@@ -486,27 +504,23 @@ export class SosService {
             dungChuyenMon = true;
             break;
           }
+          if (p.mode === 'through_hazard') {
+            throughHazard = this.nhanhHon(throughHazard, p);
+          }
+          conLai = candidates.filter((t) => !chuyen.includes(t));
+          if (conLai.length === 0) continue;
         }
       }
 
       const pick = await this.routingService.pickBestTeamByRoad(
-        candidates,
+        conLai,
         lat,
         lng,
       );
       if (pick.mode === 'through_hazard') {
-        if (
-          !throughHazard ||
-          pick.travel.duration_seconds < throughHazard.travel.duration_seconds
-        ) {
-          throughHazard = {
-            team: pick.team,
-            travel: pick.travel,
-            closerSkipped: pick.closerSkipped,
-          };
-        }
+        throughHazard = this.nhanhHon(throughHazard, pick);
         this.logger.warn(
-          `SOS ${sosId}: ${candidates.length} đội trong ${tier.radiusM / 1000}km không có đường tránh vùng cảnh báo chặn đường`,
+          `SOS ${sosId}: ${conLai.length} đội trong ${tier.radiusM / 1000}km không có đường tránh vùng cảnh báo chặn đường`,
         );
         continue;
       }
@@ -517,7 +531,7 @@ export class SosService {
         break;
       }
       this.logger.warn(
-        `SOS ${sosId}: ${candidates.length} đội trong ${tier.radiusM / 1000}km đều bị cảnh báo chặn đường tới nạn nhân`,
+        `SOS ${sosId}: ${conLai.length} đội trong ${tier.radiusM / 1000}km đều bị cảnh báo chặn đường tới nạn nhân`,
       );
     }
     let crossesHazard = false;
@@ -614,7 +628,7 @@ export class SosService {
     filters: { status?: string } = {},
   ): Promise<SosListRow[]> {
     let q = `SELECT s.id, s.type, s.status, s.ward_code, s.created_at, s.location_estimated,
-             s.severity, s.severity_source, s.people_count,
+             s.assigned_team_id, s.severity, s.severity_source, s.people_count,
              ST_Y(s.location::geometry) AS lat,
              ST_X(s.location::geometry) AS lng,
              u.name AS victim_name, u.phone AS victim_phone,
@@ -938,8 +952,15 @@ export class SosService {
     }
 
     const now = Date.now();
+    const khoa = `${sos.assigned_team_id}|${sos.team_lat}|${sos.team_lng}`;
     const cached = this.teamRouteCache.get(sosId);
-    if (cached && now - cached.at < TEAM_ROUTE_CACHE_MS) return cached.route;
+    if (
+      cached &&
+      cached.khoa === khoa &&
+      now - cached.at < TEAM_ROUTE_CACHE_MS
+    ) {
+      return cached.route;
+    }
 
     try {
       const route = await this.routingService.findRoute(
@@ -949,7 +970,7 @@ export class SosService {
         sos.lng,
         { detailed: false },
       );
-      this.teamRouteCache.set(sosId, { at: now, route });
+      this.teamRouteCache.set(sosId, { at: now, khoa, route });
       this.pruneTeamRouteCache(now);
       return route;
     } catch (e: unknown) {

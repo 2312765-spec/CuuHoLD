@@ -226,3 +226,33 @@ describe('RescuerView — link Google Maps chỉ là dự phòng', () => {
     expect(links[0].text()).toContain('dự phòng')
   })
 })
+
+// Danh sách của rescuer gồm cả SOS trong xã của đội khác: trước đây tải chi tiết TỪNG SOS (N request)
+// rồi mới lọc theo đội. Giờ danh sách có assigned_team_id → chỉ tải chi tiết SOS của đội mình.
+describe('RescuerView — chỉ tải chi tiết SOS của đội mình', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    datGeolocation({ watchPosition, clearWatch })
+  })
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+  })
+
+  it('bỏ qua SOS đã giao đội khác hoặc chưa giao, không gọi chi tiết', async () => {
+    vi.mocked(rescueTeamsService.fetchRescueTeams).mockResolvedValue([DOI])
+    vi.mocked(sosService.layDanhSachSos).mockResolvedValue([
+      { id: 'sos-1', assigned_team_id: 'team-1' },
+      { id: 'sos-2', assigned_team_id: 'team-khac' },
+      { id: 'sos-3', assigned_team_id: null }
+    ] as unknown as SosListItem[])
+    vi.mocked(sosService.xemChiTietSos).mockResolvedValue(SOS)
+    vi.mocked(hazardsService.layCanhBaoDangHoatDong).mockResolvedValue([])
+    wrapper = mount(RescuerView, {
+      global: { plugins: [createPinia()], stubs: { RescueMap: true, RouterLink: true } }
+    })
+    await flushPromises()
+
+    expect(vi.mocked(sosService.xemChiTietSos).mock.calls.map((c) => c[0])).toEqual(['sos-1'])
+  })
+})
