@@ -7,7 +7,7 @@ import {
   MessageBody,
   ConnectedSocket,
 } from '@nestjs/websockets';
-import { Inject, forwardRef } from '@nestjs/common';
+import { Inject, OnModuleInit, Optional, forwardRef } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -25,6 +25,7 @@ import type {
 } from '../common/socket-events.types';
 import { RescueTeamsService } from '../rescue-teams/rescue-teams.service';
 import { DataSource } from 'typeorm';
+import { UsersService } from '../users/users.service';
 
 interface JwtPayload {
   sub: string;
@@ -35,6 +36,24 @@ interface JwtPayload {
 
 function maskPhone(phone: string): string {
   return phone.length > 3 ? `***${phone.slice(-3)}` : '***';
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function laSoTrongKhoang(v: unknown, min: number, max: number): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+}
+
+// Sự kiện socket không qua ValidationPipe như REST — kiểm tay cùng ràng buộc UpdateTeamLocationDto.
+function laViTriDoiHopLe(d: unknown): d is TeamUpdateLocationPayload {
+  if (typeof d !== 'object' || d === null) return false;
+  const { teamId, lat, lng } = d as Record<string, unknown>;
+  return (
+    typeof teamId === 'string' &&
+    UUID.test(teamId) &&
+    laSoTrongKhoang(lat, -90, 90) &&
+    laSoTrongKhoang(lng, -180, 180)
+  );
 }
 
 // Phòng xã cho nạn nhân: chỉ nhận sự kiện KHÔNG có dữ liệu cá nhân (cảnh báo đường, vị trí đội).
@@ -48,7 +67,9 @@ function phongCongKhaiXa(wardCode: string): string {
     credentials: true,
   },
 })
-export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class SosGateway
+  implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit
+{
   @WebSocketServer() server: Server;
 
   constructor(
@@ -57,7 +78,21 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @Inject(forwardRef(() => RescueTeamsService))
     private rescueTeamsService: RescueTeamsService,
     private dataSource: DataSource,
+    @Optional() private usersService?: UsersService,
   ) {}
+
+  // Commander khoá hoặc đổi vai trò một tài khoản → ngắt ngay socket đang mở của tài khoản đó.
+  // Máy đó tự kết nối lại và handleConnection đọc lại DB (bị khoá → bị từ chối; vai trò mới →
+  // vào đúng phòng mới), thay vì giữ phòng cũ tới khi tự mất kết nối.
+  onModuleInit(): void {
+    this.usersService?.khiQuyenTaiKhoanDoi((id) =>
+      this.ngatKetNoiNguoiDung(id),
+    );
+  }
+
+  ngatKetNoiNguoiDung(userId: string): void {
+    this.server.in(`user:${userId}`).disconnectSockets(true);
+  }
 
   async handleConnection(client: Socket): Promise<void> {
     try {
@@ -85,6 +120,9 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
         wardCode: tk.ward_code,
       };
       (client.data as { user: JwtPayload }).user = payload;
+      // Mọi vai trò: để ngắt được socket khi tài khoản bị khoá/đổi vai trò; nạn nhân còn dùng
+      // phòng này để vào phòng SOS vừa tạo (vaoPhongSos).
+      await client.join(`user:${payload.sub}`);
       if (payload.wardCode) {
         // Nạn nhân TỰ KHAI xã lúc đăng ký — nếu vào ward:{xã} sẽ nhận sos:new (tên, SĐT, toạ độ) của
         // mọi nạn nhân khác trong xã. Nạn nhân chỉ vào phòng công khai: cảnh báo đường + vị trí đội.
@@ -100,8 +138,6 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
       if (payload.role === 'victim') {
         // Nạn nhân nhận cập nhật SOS của mình TỨC THÌ (Mục 15.41) qua phòng sos:{id} — phòng này
         // đã có trong mọi lần emit nhưng trước đây không ai join, nạn nhân chỉ biết qua poll 20s.
-        // Phòng user:{id} để đưa máy nạn nhân vào phòng SOS vừa tạo (vaoPhongSos).
-        await client.join(`user:${payload.sub}`);
         try {
           const ds = await this.dataSource.query<{ id: string }[]>(
             `SELECT id FROM sos_requests
@@ -234,6 +270,7 @@ export class SosGateway implements OnGatewayConnection, OnGatewayDisconnect {
   ): Promise<void> {
     const user = (client.data as { user?: JwtPayload }).user;
     if (!user) return; // phòng hờ — handleConnection() đã disconnect nếu JWT không hợp lệ
+    if (!laViTriDoiHopLe(data)) return;
     try {
       await this.rescueTeamsService.updateLocation(
         data.teamId,

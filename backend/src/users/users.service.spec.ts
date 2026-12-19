@@ -169,6 +169,37 @@ describe('UsersService', () => {
     });
   });
 
+  // Socket đang mở của tài khoản vừa bị khoá/đổi vai trò phải bị ngắt ngay (gateway đăng ký nghe).
+  describe('báo tài khoản đổi quyền', () => {
+    it('khoá tài khoản → báo người nghe đúng id, SAU khi lưu', async () => {
+      usersRepo.findOne.mockResolvedValueOnce({ id: 'user-2', isActive: true });
+      const nghe = jest.fn(() => {
+        expect(usersRepo.save).toHaveBeenCalled();
+      });
+      service.khiQuyenTaiKhoanDoi(nghe);
+      await service.updateStatus('user-2', false, 'user-1');
+      expect(nghe).toHaveBeenCalledWith('user-2');
+    });
+
+    it('đổi vai trò → báo người nghe', async () => {
+      usersRepo.findOne.mockResolvedValueOnce({ id: 'user-2', role: 'victim' });
+      const nghe = jest.fn();
+      service.khiQuyenTaiKhoanDoi(nghe);
+      await service.updateRole('user-2', 'rescuer', 'user-1');
+      expect(nghe).toHaveBeenCalledWith('user-2');
+    });
+
+    it('người nghe lỗi không làm hỏng thao tác khoá', async () => {
+      usersRepo.findOne.mockResolvedValueOnce({ id: 'user-2', isActive: true });
+      service.khiQuyenTaiKhoanDoi(() => {
+        throw new Error('socket hỏng');
+      });
+      await expect(
+        service.updateStatus('user-2', false, 'user-1'),
+      ).resolves.toMatchObject({ isActive: false });
+    });
+  });
+
   // F-UI-01 — người dùng tự sửa hồ sơ. Chỉ được đổi TÊN; số điện thoại (tên đăng nhập) và
   // xã/phường (quyết định rescuer xem SOS xã nào) không có đường tự đổi.
   describe('updateMyName', () => {

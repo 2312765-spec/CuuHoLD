@@ -24,6 +24,9 @@ export class UsersService {
     { user: User; expiresAt: number }
   >();
   private readonly now: () => number;
+  // Người nghe khi tài khoản bị khoá/đổi vai trò (SosGateway ngắt socket đang mở của tài khoản đó).
+  // Dạng đăng ký nghe để UsersModule không phải import SosModule (SosModule → AuthModule → UsersModule).
+  private readonly ngheQuyenDoi: ((userId: string) => void)[] = [];
 
   constructor(
     @InjectRepository(User)
@@ -46,6 +49,21 @@ export class UsersService {
       this.authCache.set(id, { user, expiresAt: t + AUTH_CACHE_TTL_MS });
     else this.authCache.delete(id);
     return user;
+  }
+
+  khiQuyenTaiKhoanDoi(nghe: (userId: string) => void): void {
+    this.ngheQuyenDoi.push(nghe);
+  }
+
+  // Người nghe lỗi (VD socket hỏng) không được làm hỏng thao tác khoá/đổi vai trò đã lưu.
+  private baoQuyenDoi(id: string): void {
+    for (const nghe of this.ngheQuyenDoi) {
+      try {
+        nghe(id);
+      } catch {
+        // bỏ qua
+      }
+    }
   }
 
   private quenTaiKhoan(id: string): void {
@@ -178,6 +196,7 @@ export class UsersService {
     const saved = await this.usersRepo.save(user);
     // Xoá SAU khi lưu: xoá trước thì request đến giữa chừng nạp lại bản cũ vào cache 15 giây.
     this.quenTaiKhoan(id);
+    this.baoQuyenDoi(id);
     return saved;
   }
 
@@ -199,6 +218,7 @@ export class UsersService {
     const saved = await this.usersRepo.save(user);
     // Xoá SAU khi lưu: xoá trước thì request đến giữa chừng nạp lại bản cũ vào cache 15 giây.
     this.quenTaiKhoan(id);
+    this.baoQuyenDoi(id);
     return saved;
   }
 }
