@@ -9,6 +9,12 @@ import axios from 'axios';
 import { GisService } from '../gis/gis.service';
 import { HazardsService } from '../hazards/hazards.service';
 import type { CrossedHazard } from '../hazards/hazards.service';
+import {
+  DEFAULT_ROUTE_PROFILE,
+  ROUTE_PROFILE_SPECS,
+  isRouteProfile,
+} from './route-profile';
+import type { RouteProfile } from './route-profile';
 
 export interface RouteInstruction {
   text: string;
@@ -39,12 +45,19 @@ export interface RouteResult {
   crosses_hazard?: boolean;
   // Các vùng cảnh báo bị tuyến cắt vào (chỉ có khi crosses_hazard). Có thể rỗng nếu tra DB lỗi.
   hazards_crossed?: CrossedHazard[];
+  // Phương tiện tuyến này được tính cho (mặc định 'car').
+  profile: RouteProfile;
+  // true khi ORS không có profile đúng phương tiện (xe máy: dùng đường ô tô tránh cao tốc) — giao diện phải
+  // ghi rõ đây là tuyến/thời gian ƯỚC TÍNH. Vắng mặt = tuyến đúng phương tiện.
+  profile_approximate?: true;
 }
 
 export interface FindRouteOptions {
   // true (mặc định): kèm hướng dẫn rẽ tiếng Việt + 1 tuyến thay thế — cho đội cứu hộ đang đi. false: chỉ
   // đường + thời gian (nạn nhân xem đội đang tới) — nhẹ hơn và đỡ tốn quota ORS.
   detailed?: boolean;
+  // Phương tiện: car (mặc định) | motorcycle | foot. Chỉ nhận giá trị trong ROUTE_PROFILES.
+  profile?: RouteProfile;
 }
 
 export interface TravelEstimate {
@@ -115,7 +128,24 @@ interface OrsResponse {
 // endpoint thật ngày 2026-09-22): base URL "https://api.heigit.org/openrouteservice", auth
 // qua header Authorization (không có "Bearer "), POST .../geojson trả GeoJSON FeatureCollection.
 const ORS_BASE_URL = 'https://api.heigit.org/openrouteservice/v2/directions';
-const ORS_PROFILE = 'driving-car';
+// Profile ORS KHÔNG còn là hằng số cố định: tra từ ROUTE_PROFILE_SPECS theo phương tiện (route-profile.ts).
+// Chọn đội cứu hộ tự động (estimateTravel) vẫn tính theo ô tô vì chưa biết đội đi bằng gì.
+const AUTO_ASSIGN_PROFILE = ROUTE_PROFILE_SPECS[DEFAULT_ROUTE_PROFILE];
+
+// Gộp options của ORS: vùng cảnh báo (nếu có) + loại đường phải tránh theo phương tiện. Trả undefined khi
+// không có gì để gửi — bỏ hẳn field `options` thay vì gửi object/mảng rỗng (chưa xác nhận ORS xử lý thế nào).
+function buildOrsOptions(
+  avoidPolygons: AvoidPolygons | null,
+  avoidFeatures: readonly string[],
+): { avoid_polygons?: AvoidPolygons; avoid_features?: string[] } | undefined {
+  const options: {
+    avoid_polygons?: AvoidPolygons;
+    avoid_features?: string[];
+  } = {};
+  if (avoidPolygons) options.avoid_polygons = avoidPolygons;
+  if (avoidFeatures.length > 0) options.avoid_features = [...avoidFeatures];
+  return Object.keys(options).length > 0 ? options : undefined;
+}
 
 // Không throw khi thiếu cấu hình lúc boot (khác JWT_SECRET/DATABASE_URL): ORS_API_KEY có thể
 // điền sau — thiếu chỉ khiến đúng route này trả 503, phần còn lại của backend vẫn chạy bình
@@ -147,17 +177,19 @@ export class RoutingService {
       );
     }
     try {
+      const options = buildOrsOptions(
+        avoidPolygons,
+        AUTO_ASSIGN_PROFILE.avoidFeatures,
+      );
       const res = await axios.post<OrsResponse>(
-        `${ORS_BASE_URL}/${ORS_PROFILE}/geojson`,
+        `${ORS_BASE_URL}/${AUTO_ASSIGN_PROFILE.orsProfile}/geojson`,
         {
           coordinates: [
             [fromLng, fromLat],
             [toLng, toLat],
           ],
           instructions: false,
-          ...(avoidPolygons
-            ? { options: { avoid_polygons: avoidPolygons } }
-            : {}),
+          ...(options ? { options } : {}),
         },
         {
           headers: {
@@ -296,11 +328,15 @@ export class RoutingService {
     toLng: number,
     avoidPolygons: AvoidPolygons | null,
     detailed: boolean,
+    profile: RouteProfile,
   ): Promise<OrsResponse | null> {
     const apiKey = this.config.get<string>('ORS_API_KEY');
+    // Tra từ danh sách trắng — profile (tên ORS) đi vào ĐƯỜNG DẪN URL nên không bao giờ lấy từ chuỗi client gửi.
+    const spec = ROUTE_PROFILE_SPECS[profile];
+    const options = buildOrsOptions(avoidPolygons, spec.avoidFeatures);
     try {
       const res = await axios.post<OrsResponse>(
-        `${ORS_BASE_URL}/${ORS_PROFILE}/geojson`,
+        `${ORS_BASE_URL}/${spec.orsProfile}/geojson`,
         {
           // ORS nhận toạ độ theo chuẩn GeoJSON [lng, lat] — CÙNG chiều với coordinates trả
           // về (khác GraphHopper, nơi request "lat,lng" nhưng response "lng,lat").
@@ -330,10 +366,9 @@ export class RoutingService {
           // options.avoid_polygons nhận GeoJSON Polygon/MultiPolygon (đã xác nhận với ORS thật ngày
           // 2026-10-05, CLAUDE.md Mục 15.14). LƯU Ý: đây là ràng buộc CỨNG — nếu vùng cảnh báo cắt hết các
           // đường ra khỏi điểm xuất phát thì ORS trả 404 mã 2009 (đã gặp ở bản deploy 12/2026), nên
-          // findRoute() phải có nhánh thử lại không né.
-          ...(avoidPolygons
-            ? { options: { avoid_polygons: avoidPolygons } }
-            : {}),
+          // findRoute() phải có nhánh thử lại không né. options.avoid_features (xe máy: "highways") là
+          // tham số khác, CHƯA xác nhận với ORS thật (CLAUDE.md Mục 15.37).
+          ...(options ? { options } : {}),
         },
         {
           headers: {
@@ -362,6 +397,12 @@ export class RoutingService {
     options: FindRouteOptions = {},
   ): Promise<RouteResult> {
     const detailed = options.detailed ?? true;
+    const profile = options.profile ?? DEFAULT_ROUTE_PROFILE;
+    // Chặn TRƯỚC khi làm bất cứ việc gì: profile chỉ được là 1 trong ROUTE_PROFILES (DTO đã kiểm, đây là lớp
+    // phòng thủ thứ hai cho nơi gọi khác như SosService).
+    if (!isRouteProfile(profile)) {
+      throw new BadRequestException('Phương tiện không hợp lệ');
+    }
     // Chặn TRƯỚC khi gọi ORS (đỡ tốn quota free tier) — chỉ tìm đường trong phạm vi tỉnh Lâm
     // Đồng, dùng lại ranh giới 123 xã/phường sẵn có trong PostGIS (wards.boundary), không cần
     // file/bảng riêng nào khác.
@@ -395,6 +436,7 @@ export class RoutingService {
       toLng,
       avoidPolygons,
       detailed,
+      profile,
     );
     let crossesHazard = false;
     if (!data?.features?.[0] && avoidPolygons) {
@@ -412,6 +454,7 @@ export class RoutingService {
         toLng,
         null,
         detailed,
+        profile,
       );
       crossesHazard = true;
     }
@@ -444,6 +487,10 @@ export class RoutingService {
       distance_meters: Math.round(feature.properties.summary.distance),
       duration_seconds: Math.round(feature.properties.summary.duration),
       geometry,
+      profile,
+      ...(ROUTE_PROFILE_SPECS[profile].approximate
+        ? { profile_approximate: true as const }
+        : {}),
       instructions: detailed
         ? steps.map((s) => {
             // way_points[0] là chỉ số vào geometry — geometry đã đảo [lat,lng] ở trên, dùng

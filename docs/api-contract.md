@@ -548,6 +548,7 @@ Role: `rescuer`. Tuyến đường bộ THẬT từ vị trí rescuer tới nạ
 | `fromLng` | ✅ | -180..180 |
 | `toLat` | ✅ | -90..90 — vị trí nạn nhân |
 | `toLng` | ✅ | -180..180 |
+| `profile` | ❌ | Phương tiện: `car` (ô tô, mặc định) \| `motorcycle` (xe máy — **xấp xỉ**) \| `foot` (đi bộ). Giá trị khác → `400`. Xem "Phương tiện" bên dưới |
 
 **200 OK**
 ```json
@@ -556,6 +557,8 @@ Role: `rescuer`. Tuyến đường bộ THẬT từ vị trí rescuer tới nạ
   "data": {
     "distance_meters": 1626,
     "duration_seconds": 145,
+    "profile": "car",            // phương tiện tuyến được tính cho
+    "profile_approximate": true, // optional — CHỈ có với "motorcycle": tuyến/thời gian chỉ là ước tính
     "geometry": [[11.94, 108.44], [11.941, 108.441]],
     "instructions": [{ "text": "Rẽ phải vào Trần Phú", "distance_meters": 500 }],
     "crosses_hazard": true,   // optional — CHỈ có khi không có đường nào tránh được vùng cảnh báo chặn đường (xem dưới)
@@ -590,6 +593,13 @@ là ràng buộc CỨNG: nếu các vùng chặn cắt hết lối ra/vào của
 `ST_DWithin` theo bán kính từng cảnh báo; có thể rỗng nếu tra DB lỗi). Frontend vẽ cam nét đứt thay vì
 xanh liền, không vẽ tuyến thay thế (cũng không né vùng đó) và ghi rõ "xuyên vùng cảnh báo" ở chú thích bản
 đồ + thẻ nhiệm vụ. `503` giờ chỉ còn khi chính lần thử không né cũng không có tuyến.
+
+**Phương tiện (`profile`, từ 2026-12-20, CLAUDE.md Mục 15.37).** Tên `car`/`motorcycle`/`foot` là tên phía app, backend
+tự đổi sang profile OpenRouteService từ một bảng cố định (client không chọn được tên profile ORS):
+`car` → `driving-car`; `foot` → `foot-walking`; `motorcycle` → `driving-car` kèm `options.avoid_features: ["highways"]`
+(ORS không có profile xe máy; xấp xỉ = đường ô tô tránh cao tốc, nên có thể bỏ sót lối nhỏ xe máy đi được và thời gian tính theo
+tốc độ ô tô — vì vậy response có `profile_approximate: true`). Vùng cảnh báo đỏ áp dụng cho cả 3 phương tiện. Chọn đội tự động và
+`GET /api/sos/:id/team-route` luôn tính theo ô tô.
 
 ### GET /api/hazards
 Cảnh báo/chặn đường đang hoạt động (sạt lở, cây đổ, ngập lụt, nguy hiểm khác). Mọi role đã

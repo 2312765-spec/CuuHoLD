@@ -263,7 +263,7 @@ describe('RescuerView — tuyến đi xuyên vùng cảnh báo chặn đường'
     expect(hint).toContain('xuyên vùng cảnh báo')
     expect(hint).toContain('Sạt lở')
     const the = w.get('.sos-card').text()
-    expect(the).toContain('theo đường bộ')
+    expect(the).toContain('theo đường ô tô')
     expect(the).toContain('xuyên vùng cảnh báo')
     // đã có đường bộ ngay trong app → không đẩy người đi sang Google Maps
     expect(w.text()).not.toContain('Google Maps')

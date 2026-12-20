@@ -415,7 +415,7 @@ GET    /api/rescue-teams                 — Danh sách đội (rescuer/commande
 PATCH  /api/rescue-teams/:id/location    — Cập nhật GPS đội, mỗi 30 giây (rescuer)
 PATCH  /api/rescue-teams/:id/status      — Cập nhật trạng thái đội (rescuer)
 
-GET    /api/routing/route                — Tuyến đường bộ OpenRouteService, né cảnh báo đỏ; không né được thì đi xuyên + cờ crosses_hazard (rescuer — Mục 15.35)
+GET    /api/routing/route                — Tuyến đường OpenRouteService theo phương tiện `profile` = car|motorcycle|foot (mặc định car; xe máy chỉ xấp xỉ — Mục 15.37), né cảnh báo đỏ; không né được thì đi xuyên + cờ crosses_hazard (rescuer — Mục 15.35)
 
 GET    /api/hazards                      — Cảnh báo đang hoạt động (JWT)
 GET    /api/hazards/all                  — Mọi cảnh báo, gồm đã gỡ (commander)
@@ -1879,8 +1879,64 @@ nút "Gọi khẩn cấp" nổi không che nút chụp ở khung 412×839. (Quy�
 - [ ] Không giới hạn tổng dung lượng ảnh lưu trong DB (mỗi ảnh ≤ 2MB × 8 ảnh/báo cáo, tối đa 5 báo cáo chờ/người) — theo dõi dung lượng Supabase.
 - [ ] Ngưỡng 30°/10 m/300 m/30 phút/10 phút là hằng số theo cảm tính hợp lý, chưa hiệu chỉnh bằng dữ liệu hiện trường.
 
+### 15.37 Chọn phương tiện cho tuyến đường: ô tô, xe máy, đi bộ (2026-12-20)
+
+Yêu cầu: "làm phần đường cho xe ô tô, xe máy và đi bộ". Trước đây `RoutingService` cố định `driving-car`. Nay rescuer chọn
+phương tiện ở màn hình nhiệm vụ, tuyến + thời gian tính lại theo lựa chọn. Nhánh `claude/festive-keller-m66jv4`.
+
+**Thiết kế**
+- `backend/src/routing/route-profile.ts` — danh sách TRẮNG `ROUTE_PROFILES = car | motorcycle | foot` và bảng
+  `ROUTE_PROFILE_SPECS` đổi tên phía app sang profile ORS: `car` → `driving-car`; `foot` → `foot-walking`;
+  `motorcycle` → `driving-car` + `options.avoid_features: ['highways']` + `approximate: true`. Tên profile ORS đi vào
+  **đường dẫn URL** gọi ORS nên KHÔNG BAO GIỜ lấy từ chuỗi client gửi: DTO `@IsIn(ROUTE_PROFILES)` (400 nếu lạ) và
+  `findRoute` kiểm lại bằng `isRouteProfile` (lớp thứ hai cho nơi gọi nội bộ). Đi bộ KHÔNG gửi `avoid_features` vì ORS từ
+  chối `highways` cho profile đi bộ.
+- `GET /api/routing/route?...&profile=car|motorcycle|foot` (tuỳ chọn, bỏ trống = `car` nên client cũ không đổi hành vi).
+  Response thêm `profile` và (chỉ xe máy) `profile_approximate: true`. Vùng cảnh báo đỏ (`avoid_polygons`) áp dụng cho CẢ 3
+  phương tiện; nhánh "không có đường tránh → thử lại không né, cờ `crosses_hazard`" (Mục 15.35) giữ nguyên `avoid_features`
+  của xe máy khi thử lại (chỉ bỏ `avoid_polygons`).
+- **Chọn đội tự động** (`estimateTravel`, `pickBestTeamByRoad`) và **đường nạn nhân xem đội tới** (`/api/sos/:id/team-route`)
+  vẫn tính theo Ô TÔ: chưa biết đội đi bằng gì, và lựa chọn của rescuer chưa được lưu lên server.
+- Frontend: `RescuerView.vue` có thanh radio "Ô tô | Xe máy | Đi bộ" (`role="radiogroup"`, nút cao 44px, chữ 14px), đổi
+  phương tiện → xoá tuyến cũ ngay + tải lại; lựa chọn nhớ ở localStorage `rescue.phuongTien` qua `utils/khoLuuTru.ts` (tuỳ
+  chọn giao diện — được phép theo Mục 4; giá trị lạ → ô tô). `constants/phuongTien.ts` giữ nhãn, tốc độ ước tính dự phòng
+  (ô tô 40 — khớp backend, xe máy 35, đi bộ 5 km/h; đường chim bay ghi rõ "ước tính N km/h") và chế độ link Google Maps dự
+  phòng (`travelmode=two-wheeler` / `walking`; ô tô giữ nguyên link cũ).
+- **Sửa kèm (lỗi tiềm ẩn lộ ra khi đổi nhanh):** `taiTuyenDuongThat` có số thứ tự lần tải — phản hồi MUỘN của lần tải cũ
+  (đổi ô tô → đi bộ, đổi nhiệm vụ, hoặc đã dừng theo dõi GPS) không còn đè lên tuyến hiện tại.
+- Thẻ nhiệm vụ đổi "theo đường bộ" → "theo đường ô tô" (tránh lẫn "đường bộ" với "đi bộ"); nhãn lấy theo phương tiện CỦA TUYẾN
+  (`route.profile`), không theo lựa chọn hiện tại.
+
+**Giới hạn — nói thẳng, đừng để hội đồng/người dùng hiểu sai**
+- **Xe máy KHÔNG phải tuyến xe máy thật.** Không tìm thấy profile xe máy trong ORS (các profile: `driving-car`,
+  `driving-hgv`, `cycling-*`, `foot-*`, `wheelchair`). Xấp xỉ = đường ô tô tránh cao tốc. Hệ quả: (1) bỏ sót lối nhỏ/hẻm mà
+  xe máy đi được còn ô tô thì không → tuyến có thể dài hơn thực tế; (2) thời gian theo tốc độ ô tô → chỉ để tham khảo.
+  Giao diện luôn ghi "xe máy (ước tính)" + giải thích dưới bản đồ. Muốn đúng phải đổi nhà cung cấp (Valhalla có
+  `motorcycle`/`motor_scooter`; Stadia Maps có API Valhalla nhưng chưa kiểm hạn mức gói miễn phí của key hiện có) — cần lớp
+  trừu tượng nhà cung cấp + làm lại phần né vùng cảnh báo; chưa làm.
+- **`options.avoid_features: ["highways"]` CHƯA xác nhận với ORS thật** (môi trường làm việc không có `ORS_API_KEY` và không
+  gọi được `api.heigit.org`); test chỉ khoá nội dung request gửi đi. Nếu ORS từ chối tham số này, xe máy sẽ nhận `503` và
+  giao diện lùi về đường chim bay — các phương tiện khác không bị ảnh hưởng. **Cần thử một lần với key thật** trước khi demo.
+- Đi bộ trên ORS miễn phí có giới hạn khoảng cách mỗi lượt (mặc định ~100 km); tuyến dài hơn sẽ báo lỗi và rơi vào `503`.
+- Tuyến đi bộ vẫn đọc to hướng dẫn rẽ khi cách điểm rẽ ≤ 60 m (ngưỡng chung cho mọi phương tiện, chưa tinh chỉnh cho đi bộ).
+
+**Kiểm chứng (2026-12-20):** test viết trước, thấy đỏ rồi mới viết mã; đột biến (bỏ `@IsIn`) → 4 test e2e đỏ, khôi phục → xanh.
+Backend: eslint + `tsc --noEmit` sạch, **437** unit (30 suite) + **80** e2e (16 suite; thêm `route-profile.spec.ts`, 8 test
+`RoutingService — phương tiện`, `test/routing-profile.e2e-spec.ts` 9 test qua ValidationPipe + RolesGuard thật). Frontend: eslint +
+`vue-tsc`/build sạch, **520** test (79 file; thêm `phuongTien.spec.ts`, `routingService.spec.ts`, `RescuerViewPhuongTien.spec.ts`).
+Chromium thật (Playwright, khung 412×900, API giả theo `profile`): chọn Ô tô → Xe máy → Đi bộ gửi đúng `car → motorcycle → foot`, thẻ
+ghi "theo đường ô tô / đi xe máy (ước tính) / đi bộ", ghi chú xe máy hiện đúng, F5 vẫn giữ lựa chọn "Đi bộ".
+
+**Còn nợ**
+- [ ] Thử `avoid_features: ["highways"]` và `foot-walking` với `ORS_API_KEY` thật (xem trên); chưa thử trên điện thoại thật.
+- [ ] Lưu phương tiện của đội lên server (VD cột `rescue_teams.vehicle` hoặc gửi cùng GPS) để chọn đội tự động và đường nạn nhân
+  xem đội tới tính đúng phương tiện thay vì mặc định ô tô.
+- [ ] Xe máy đúng nghĩa (Valhalla/GraphHopper `motorcycle`) — cần quyết định nhà cung cấp + kiểm hạn mức miễn phí.
+- [ ] Ngưỡng đọc hướng dẫn rẽ cho đi bộ.
+
 ---
 
+*Phiên bản: 2.27.0 — Cập nhật: 2026-12-20 (Mục 15.37 — chọn phương tiện cho tuyến đường: ô tô / xe máy (xấp xỉ: đường ô tô tránh cao tốc) / đi bộ, `GET /api/routing/route?profile=`, thanh chọn ở màn hình rescuer, danh sách trắng chống ghép tên profile vào URL ORS)*
 *Phiên bản: 2.26.0 — Cập nhật: 2026-12-13 (Mục 15.36 — báo cáo cộng đồng: chỉ chụp trên điện thoại, bắt buộc ≥ 4 ảnh nhiều góc có la bàn + GPS, đối chiếu xác minh `ok|warn|risk` cho commander, quét metadata ảnh AI + cổng cắm bộ chấm điểm ngoài; migration `gis/14-hazard-report-photos.sql`)*
 *Phiên bản: 2.25.0 — Cập nhật: 2026-12-10 (Mục 15.35 — khi cảnh báo chặn mất lối ra: rescuer vẫn có đường bộ (cam, xuyên vùng cảnh báo) thay vì đường chim bay, auto-assign không bỏ SOS `pending`, nạn nhân thấy đường + thời gian đội tới qua `GET /api/sos/:id/team-route`)*
 *Phiên bản: 2.24.0 — Cập nhật: 2026-11-26 (merge PR #15 với main: mục của PR đổi số 15.28–15.30 → 15.32–15.34; tra tên đường chuyển qua backend `GET /api/geocode/reverse`)*

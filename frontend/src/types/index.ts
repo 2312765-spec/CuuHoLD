@@ -339,10 +339,17 @@ export interface ReviewOutcome {
   merged_count: number
 }
 
+// Phương tiện di chuyển của tuyến đường (khớp backend ROUTE_PROFILES): ô tô | xe máy | đi bộ.
+export type RouteProfile = 'car' | 'motorcycle' | 'foot'
+
 // ---- Kết quả GET /api/routing/route (snake_case, giống các response REST khác) ----
 export interface RouteResult {
   distance_meters: number
   duration_seconds: number
+  // Phương tiện tuyến này được tính cho. Vắng mặt ở dữ liệu cũ/backend cũ = ô tô.
+  profile?: RouteProfile
+  // true khi không có profile đúng phương tiện (xe máy: đường ô tô tránh cao tốc) → tuyến + thời gian chỉ là ƯỚC TÍNH.
+  profile_approximate?: true
   // [lat, lng] — backend đã đảo từ GeoJSON [lng, lat] của OpenRouteService, dùng thẳng cho Leaflet.
   geometry: [number, number][]
   // lat/lng: điểm bắt đầu của bước rẽ — dùng để phát hiện rescuer đã tới gần mà đọc to lên.

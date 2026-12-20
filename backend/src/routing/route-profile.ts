@@ -1,0 +1,42 @@
+// Phương tiện di chuyển của tuyến đường (CLAUDE.md Mục 15.37). Tên phía app (`car`/`motorcycle`/`foot`)
+// KHÁC tên profile của OpenRouteService — client chỉ được chọn trong danh sách này, còn tên profile ORS
+// (đi vào ĐƯỜNG DẪN URL gọi ORS) luôn tra từ bảng bên dưới, KHÔNG BAO GIỜ ghép từ chuỗi client gửi.
+
+export const ROUTE_PROFILES = ['car', 'motorcycle', 'foot'] as const;
+export type RouteProfile = (typeof ROUTE_PROFILES)[number];
+
+// Mặc định giữ đúng hành vi cũ (mọi nơi chưa biết phương tiện — chọn đội tự động, đường nạn nhân xem —
+// đều tính theo ô tô).
+export const DEFAULT_ROUTE_PROFILE: RouteProfile = 'car';
+
+export interface RouteProfileSpec {
+  // Profile của ORS: driving-car | foot-walking.
+  orsProfile: string;
+  // options.avoid_features gửi kèm. Mỗi profile ORS chỉ nhận một số giá trị ("highways" dành cho
+  // driving-*; profile đi bộ không nhận) nên KHÔNG dùng chung một danh sách cho mọi phương tiện.
+  avoidFeatures: readonly string[];
+  // true khi ORS không có profile đúng phương tiện này và tuyến chỉ là XẤP XỈ — giao diện phải nói rõ.
+  approximate: boolean;
+}
+
+export const ROUTE_PROFILE_SPECS: Record<RouteProfile, RouteProfileSpec> = {
+  car: { orsProfile: 'driving-car', avoidFeatures: [], approximate: false },
+  foot: { orsProfile: 'foot-walking', avoidFeatures: [], approximate: false },
+  // ORS (bản miễn phí) không có profile xe máy. Xấp xỉ: đường ô tô nhưng tránh cao tốc (xe máy bị cấm vào,
+  // Lâm Đồng có cao tốc Liên Khương – Prenn…). Hệ quả cần nói thẳng: không dùng được các lối nhỏ xe máy đi
+  // được mà ô tô không đi được, và thời gian tính theo tốc độ ô tô.
+  motorcycle: {
+    orsProfile: 'driving-car',
+    avoidFeatures: ['highways'],
+    approximate: true,
+  },
+};
+
+// Type guard cho giá trị đến từ bên ngoài (query string...). Dùng `includes` trên mảng chứ KHÔNG tra thẳng vào
+// object: `ROUTE_PROFILE_SPECS['constructor']` hay `['__proto__']` vẫn trả về thứ gì đó.
+export function isRouteProfile(value: unknown): value is RouteProfile {
+  return (
+    typeof value === 'string' &&
+    (ROUTE_PROFILES as readonly string[]).includes(value)
+  );
+}

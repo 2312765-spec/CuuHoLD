@@ -33,6 +33,14 @@ describe('etaPhut', () => {
   it('không bao giờ hiện 0 phút', () => {
     expect(etaPhut(0)).toBe(1)
   })
+
+  it('nhận tốc độ riêng theo phương tiện: 1 km đi bộ ở 5 km/h = 12 phút', () => {
+    expect(etaPhut(1000, 5)).toBe(12)
+  })
+
+  it('không truyền tốc độ → vẫn 40 km/h như cũ', () => {
+    expect(etaPhut(10000, undefined)).toBe(15)
+  })
 })
 
 describe('dinhDangKhoangCach', () => {

@@ -7,13 +7,18 @@
 
 import { http } from './http'
 import { CONFIG } from '@/config'
-import type { RouteResult } from '@/types'
+import type { RouteProfile, RouteResult } from '@/types'
 import type { ToaDo } from '@/utils/geo'
 
-export async function layTuyenDuongThat(from: ToaDo, to: ToaDo): Promise<RouteResult | null> {
+// profile: phương tiện (mặc định ô tô). Backend chỉ nhận car | motorcycle | foot, giá trị khác bị 400.
+export async function layTuyenDuongThat(
+  from: ToaDo,
+  to: ToaDo,
+  profile: RouteProfile = 'car'
+): Promise<RouteResult | null> {
   try {
     const { data } = await http.get(CONFIG.endpoints.routing, {
-      params: { fromLat: from.lat, fromLng: from.lng, toLat: to.lat, toLng: to.lng },
+      params: { fromLat: from.lat, fromLng: from.lng, toLat: to.lat, toLng: to.lng, profile },
       khongHienToastLoi: true
     })
     return data.data as RouteResult

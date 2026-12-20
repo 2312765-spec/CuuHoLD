@@ -1,0 +1,45 @@
+import { describe, it, expect } from 'vitest'
+import {
+  DANH_SACH_PHUONG_TIEN,
+  PHUONG_TIEN_MAC_DINH,
+  laPhuongTien,
+  thongTinPhuongTien
+} from './phuongTien'
+
+describe('phương tiện di chuyển của rescuer', () => {
+  it('có đúng 3 lựa chọn theo thứ tự ô tô, xe máy, đi bộ; mặc định ô tô (giữ hành vi cũ)', () => {
+    expect(DANH_SACH_PHUONG_TIEN.map((p) => p.id)).toEqual(['car', 'motorcycle', 'foot'])
+    expect(PHUONG_TIEN_MAC_DINH).toBe('car')
+  })
+
+  it('chỉ xe máy là tuyến ước tính (backend dùng đường ô tô tránh cao tốc)', () => {
+    expect(thongTinPhuongTien('car').uocTinh).toBe(false)
+    expect(thongTinPhuongTien('foot').uocTinh).toBe(false)
+    expect(thongTinPhuongTien('motorcycle').uocTinh).toBe(true)
+  })
+
+  it('tốc độ ước tính dự phòng (đường chim bay): đi bộ chậm hơn xe máy, xe máy không nhanh hơn ô tô', () => {
+    const car = thongTinPhuongTien('car').tocDoUocTinhKmh
+    const moto = thongTinPhuongTien('motorcycle').tocDoUocTinhKmh
+    const foot = thongTinPhuongTien('foot').tocDoUocTinhKmh
+    expect(car).toBe(40) // khớp backend GisService.findNearestTeams (SRS F-GIS-01)
+    expect(foot).toBeLessThan(moto)
+    expect(moto).toBeLessThanOrEqual(car)
+  })
+
+  it('chế độ Google Maps dự phòng: ô tô để mặc định, xe máy two-wheeler, đi bộ walking', () => {
+    expect(thongTinPhuongTien('car').googleTravelMode).toBeNull()
+    expect(thongTinPhuongTien('motorcycle').googleTravelMode).toBe('two-wheeler')
+    expect(thongTinPhuongTien('foot').googleTravelMode).toBe('walking')
+  })
+
+  it('laPhuongTien: chỉ nhận 3 giá trị hợp lệ (giá trị đọc từ localStorage có thể bị sửa tay/cũ)', () => {
+    expect(laPhuongTien('car')).toBe(true)
+    expect(laPhuongTien('motorcycle')).toBe(true)
+    expect(laPhuongTien('foot')).toBe(true)
+    expect(laPhuongTien('bicycle')).toBe(false)
+    expect(laPhuongTien('constructor')).toBe(false)
+    expect(laPhuongTien(null)).toBe(false)
+    expect(laPhuongTien(undefined)).toBe(false)
+  })
+})

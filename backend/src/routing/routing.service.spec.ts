@@ -702,3 +702,152 @@ describe('RoutingService', () => {
     });
   });
 });
+
+// Chọn phương tiện (ô tô / xe máy / đi bộ). Đồng thời khoá an ninh: profile đi vào ĐƯỜNG DẪN URL gọi ORS nên
+// service chỉ được tra từ danh sách trắng, không bao giờ ghép chuỗi do client gửi.
+describe('RoutingService — phương tiện di chuyển', () => {
+  const AVOID = {
+    type: 'MultiPolygon' as const,
+    coordinates: [
+      [
+        [
+          [108.44, 11.94],
+          [108.45, 11.94],
+          [108.45, 11.95],
+          [108.44, 11.94],
+        ],
+      ],
+    ],
+  };
+
+  const ORS_OK = {
+    data: {
+      features: [
+        {
+          geometry: {
+            coordinates: [
+              [108.44, 11.94],
+              [108.45, 11.95],
+            ],
+          },
+          properties: { summary: { distance: 1000, duration: 100 } },
+        },
+      ],
+    },
+  };
+
+  function build(avoid: typeof AVOID | null = null): RoutingService {
+    return new RoutingService(
+      buildConfig({ ORS_API_KEY: 'secret' }),
+      buildGisService(),
+      buildHazardsService(avoid),
+    );
+  }
+
+  interface Sent {
+    url: string;
+    body: {
+      options?: { avoid_features?: string[]; avoid_polygons?: unknown };
+    };
+  }
+  function sent(call = 0): Sent {
+    const [url, body] = axiosMock.post.mock.calls[call] as [
+      string,
+      Sent['body'],
+    ];
+    return { url, body };
+  }
+
+  beforeEach(() => {
+    axiosMock.post.mockReset();
+    axiosMock.post.mockResolvedValue(ORS_OK);
+  });
+
+  it('không truyền profile → ô tô (driving-car), không gửi avoid_features, kết quả ghi rõ profile=car', async () => {
+    const r = await build().findRoute(11.94, 108.44, 11.95, 108.45);
+
+    expect(sent().url).toContain('/driving-car/geojson');
+    expect(sent().body.options).toBeUndefined();
+    expect(r.profile).toBe('car');
+    expect(r.profile_approximate).toBeUndefined();
+  });
+
+  it('đi bộ → foot-walking, không gửi avoid_features, profile=foot', async () => {
+    const r = await build().findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'foot',
+    });
+
+    expect(sent().url).toContain('/foot-walking/geojson');
+    expect(sent().body.options).toBeUndefined();
+    expect(r.profile).toBe('foot');
+    expect(r.profile_approximate).toBeUndefined();
+  });
+
+  it('xe máy → đường ô tô nhưng avoid_features=["highways"], đánh dấu profile_approximate', async () => {
+    const r = await build().findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'motorcycle',
+    });
+
+    expect(sent().url).toContain('/driving-car/geojson');
+    expect(sent().body.options).toEqual({ avoid_features: ['highways'] });
+    expect(r.profile).toBe('motorcycle');
+    expect(r.profile_approximate).toBe(true);
+  });
+
+  it('xe máy + có vùng cảnh báo → gửi CẢ avoid_polygons lẫn avoid_features', async () => {
+    await build(AVOID).findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'motorcycle',
+    });
+
+    expect(sent().body.options).toEqual({
+      avoid_polygons: AVOID,
+      avoid_features: ['highways'],
+    });
+  });
+
+  it('đi bộ + có vùng cảnh báo → vẫn né vùng cảnh báo (sạt lở chặn cả người đi bộ)', async () => {
+    await build(AVOID).findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'foot',
+    });
+
+    expect(sent().url).toContain('/foot-walking/geojson');
+    expect(sent().body.options).toEqual({ avoid_polygons: AVOID });
+  });
+
+  it('xe máy: không có đường tránh cảnh báo → thử lại KHÔNG né cảnh báo nhưng VẪN tránh cao tốc', async () => {
+    const khongCoDuong = Object.assign(new Error('404'), {
+      response: { status: 404 },
+    });
+    axiosMock.post
+      .mockRejectedValueOnce(khongCoDuong)
+      .mockResolvedValueOnce(ORS_OK);
+
+    const r = await build(AVOID).findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'motorcycle',
+    });
+
+    expect(sent(0).body.options).toEqual({
+      avoid_polygons: AVOID,
+      avoid_features: ['highways'],
+    });
+    expect(sent(1).body.options).toEqual({ avoid_features: ['highways'] });
+    expect(r.crosses_hazard).toBe(true);
+    expect(r.profile).toBe('motorcycle');
+  });
+
+  it('profile lạ lọt tới service (không qua DTO) → ném lỗi, KHÔNG gọi ORS (không ghép chuỗi vào URL)', async () => {
+    await expect(
+      build().findRoute(11.94, 108.44, 11.95, 108.45, {
+        profile: '../x' as never,
+      }),
+    ).rejects.toThrow();
+    expect(axiosMock.post).not.toHaveBeenCalled();
+  });
+
+  it('estimateTravel (chọn đội tự động) luôn tính theo đường ô tô — không bị profile của rescuer ảnh hưởng', async () => {
+    await build().estimateTravel(11.94, 108.44, 11.95, 108.45, null);
+
+    expect(sent().url).toContain('/driving-car/geojson');
+    expect(sent().body.options).toBeUndefined();
+  });
+});
