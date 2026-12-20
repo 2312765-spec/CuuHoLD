@@ -1,0 +1,8 @@
+# Dữ liệu ảnh và đặc trưng trích sẵn: lớn, và ảnh người dân/ảnh bản quyền không được commit.
+data/
+cache/
+weights/
+.venv/
+__pycache__/
+.pytest_cache/
+# Mô hình (head.npz/head.json/report.json, vài KB) CÓ thể commit sau khi huấn luyện thật.

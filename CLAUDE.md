@@ -2228,8 +2228,56 @@ Máy chủ Valhalla công cộng (nếu dùng) không có SLA, điều khoản c
   (1 truy vấn khoá chính, nhẹ), entry cache nhớ `profile`; đổi phương tiện trong 25 giây thì tính lại ngay, cùng phương tiện vẫn dùng cache (không tốn
   thêm lượt ORS).
 
+### 15.45 Bộ phát hiện ảnh AI chạy cục bộ — `ml/ai-detector` (2026-12-20)
+
+Yêu cầu: tự huấn luyện một mô hình local để cảnh báo ảnh báo cáo cộng đồng do AI tạo (Mục 15.42 chỉ có cổng cắm +
+quét metadata). Nhánh `claude/festive-keller-m66jv4`. Toàn bộ nằm ở `ml/ai-detector/` (Python, **không** thuộc backend
+NestJS, không nằm trong build/CI của dự án); chi tiết + số liệu đầy đủ: `ml/ai-detector/README.md`,
+`ml/ai-detector/artifacts/model/report.json`. TDD: test viết trước, thấy đỏ rồi mới cài (78 test, ruff sạch).
+- **Dây chuyền:** ảnh → chuẩn hoá giống app (`preprocess.py`: cạnh dài ≤ 1280, JPEG q75, bỏ EXIF — khớp
+  `frontend/src/utils/image.ts`) → CLIP ViT-B/32 đóng băng → vector 512 chiều → hồi quy logistic → `ai_probability`.
+  Đầu phân loại lưu `head.npz` + `head.json` (không pickle, nạp bằng `allow_pickle=False`). Dịch vụ `service/app.py`
+  (FastAPI): `POST /detect` nhận byte ảnh thô + `Authorization: Bearer`, trả `{ "ai_probability": 0..1 }` — đúng hợp
+  đồng của `HttpAiImageDetector`; `GET /health`. Mỗi lần suy luận xếp hàng 1 luồng, ảnh ≤ 5 MB.
+- **Nối vào backend:** `AI_IMAGE_DETECTOR_URL=http://127.0.0.1:8088/detect`, `AI_IMAGE_DETECTOR_KEY` (cùng giá trị
+  `DETECTOR_API_KEY` của dịch vụ), `AI_IMAGE_DETECTOR_THRESHOLD=0.634`. **Đã chạy thử đầu-cuối:** dịch vụ thật + mô hình
+  thật + chính lớp `HttpAiImageDetector` của backend (ts-node) cho điểm đúng; khoá sai → `score: null` (không bao giờ
+  thành "sạch"); 401/415/422/413 đúng như thiết kế. **Chưa** thử trên Render/Vercel và chưa thử với ảnh chụp bằng app.
+- **Dữ liệu (tải qua Hugging Face, lưu NGOÀI repo; `data/`, `cache/` bị `.gitignore`):** thật = ImageNet 3500
+  (Tiny-GenImage), Places365 2000, COCO 1500, FloodNet UAV 605; AI = 7 bộ GenImage 2022–23 × 500 + 7 bộ đời mới
+  (SDXL-Turbo, SDXL, SD 1.5, FLUX.1/2/3, Z-Image-Turbo; 64–120 ảnh, 768 px, Apache-2.0). **Không cào mạng xã hội**
+  (điều khoản, bản quyền, ảnh người thật). Đã loại UTSA-flood (ảnh vệ tinh), AI4G (SAR), kinit (LiDAR), Genova
+  (khung hình YouTube, giấy phép "other"). Giấy phép phần lớn phi thương mại → mô hình chỉ dùng cho đồ án/nghiên cứu.
+- **Mạng:** môi trường làm việc phải mở `huggingface.co`, `cdn-lfs.huggingface.co`, `cdn-lfs.hf.co`,
+  `cas-bridge.xethub.hf.co`, `us.aws.cdn.hf.co` (đã duyệt cho môi trường cá nhân `CuuHoLD`) và đặt
+  `HF_HUB_DISABLE_XET=1` (host `cas-server.xethub.hf.co` bị chặn; thiếu biến này tải treo ~7 phút rồi lỗi).
+- **Kết quả trung thực (mô hình đóng gói: đặc trưng `final`, ngưỡng 0.634):**
+  (A) bỏ từng bộ sinh ảnh: AUC 0.966, bắt 82% ở FPR 5% — **lạc quan giả** với bộ đời mới (bộ cùng họ còn trong huấn
+  luyện); **(C) học từ bộ sinh cũ, thử trên bộ đời mới: AUC 0.81, chỉ bắt 19%** (FLUX/Z-Image 10–15%, SD/SDXL 27–33%);
+  (B) báo động nhầm ở nguồn thật lạ: COCO 0.6%, FloodNet UAV 8.9%, Places365 28.9%, ImageNet 40.4% (ảnh nhỏ bị gắn cờ
+  oan); lối tắt kích thước AUC 0.94. **Kết luận: bản nền để chứng minh dây chuyền chạy, CHƯA đủ tin cậy làm bộ lọc;**
+  vì backend chỉ dùng điểm làm cờ cảnh báo cho commander (không tự duyệt/từ chối) nên dùng thử là an toàn, nhưng "không
+  có cờ" ≠ "ảnh thật". Đã thử và không cứu được: đặc trưng nhiều tầng (A tốt hơn, B tệ hơn, C ngang), nén JPEG ngẫu nhiên
+  ảnh AI, cắt gốc 224. Gốc rễ là dữ liệu (ảnh AI công khai ít cảnh, kích thước cố định), không phải thuật toán.
+- **Bài học đánh giá:** gộp "bộ sinh ảnh lạ" với "nguồn ảnh thật lạ" vào cùng một phép đo từng làm SD 1.5 trông như
+  không phát hiện được (AUC 0.476) chỉ vì nguồn thật đi kèm là ảnh UAV chưa từng thấy → tách thành (A)/(B)/(C), mỗi cái
+  bỏ hẳn một nhóm khỏi huấn luyện. Muốn đo "công cụ mới ra" phải bỏ **cả họ** cùng lúc (phép C), không bỏ từng bộ.
+- **Hạn chế quan trọng:** app chỉ nhận ảnh chụp trực tiếp bằng camera, nên cách vượt qua dễ nhất là *chụp lại ảnh AI
+  đang hiện trên màn hình khác* — không có dữ liệu nào về trường hợp này, bộ phát hiện gần như vô hiệu; lớp đối chiếu
+  nhiều góc/la bàn/GPS ở backend (Mục 15.42) mới là phòng tuyến chính. Máy chủ Render free 512 MB **không chạy nổi**
+  PyTorch + CLIP (~1 GB RAM): chạy trên máy riêng của nhóm hoặc máy ≥ 2 GB; backend chịu được dịch vụ tắt (null).
+
+**Còn nợ:**
+- [ ] Thêm ảnh thật chụp bằng chính app (`data/real/anh_hien_truong/`) và ảnh AI từ công cụ người dùng thật sự dùng
+  (ChatGPT, Gemini, Midjourney, Grok…, `data/fake/<tên>/`), huấn luyện lại, chỉ tin khi (B) trên ảnh app ≤ ~10% và (C)
+  bắt được phần lớn. Hiện chưa có dữ liệu nào của hai loại này.
+- [ ] Chọn nơi chạy dịch vụ (máy nhóm / VPS ≥ 2 GB) rồi điền `AI_IMAGE_DETECTOR_*`; hoặc dùng dịch vụ thương mại cắm vào
+  cùng giao diện `/detect`.
+- [ ] Chưa đo độ trễ suy luận trên máy chủ thật (CPU 4 nhân ~25 ảnh/giây khi trích đặc trưng hàng loạt; 8 giây là hạn của backend).
+
 ---
 
+*Phiên bản: 2.33.0 — Cập nhật: 2026-12-20 (Mục 15.45 — bộ phát hiện ảnh AI chạy cục bộ `ml/ai-detector`: CLIP + hồi quy logistic, dịch vụ FastAPI khớp hợp đồng `HttpAiImageDetector`, đo trung thực (A)/(B)/(C): bắt chỉ 19% ảnh của bộ sinh đời mới → bản nền, chưa đủ tin cậy)*
 *Phiên bản: 2.32.0 — Cập nhật: 2026-12-20 (merge `main` vào nhánh `claude/festive-keller-m66jv4`: mục của nhánh đổi số 15.36–15.38 → 15.42–15.44, migration của nhánh đổi `gis/14`/`gis/15` → `gis/17`/`gis/18` vì main đã dùng 14–16; tự phân công theo phương tiện giữ nguyên cùng chuyên môn cấp 4 và ghi đội trong transaction; khoá cache tuyến đội→nạn nhân gồm đội + phương tiện + vị trí đội)*
 *Phiên bản: 2.31.0 — Cập nhật: 2026-12-16 (Mục 15.41 — nạn nhân nhận `sos:updated` qua phòng `sos:{id}`; cấp 4 ưu tiên đội đúng chuyên môn + push NGUY KỊCH cho chỉ huy; bảng Đội cứu hộ trên /map)*
 *Phiên bản: 2.30.0 — Cập nhật: 2026-12-16 (Mục 15.40 — `PATCH /api/sos/:id/reassign` commander đổi đội cho SOS đã giao; dọn cảnh báo thử + đặt lại mật khẩu demo trên DB thật)*
