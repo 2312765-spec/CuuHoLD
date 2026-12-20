@@ -5,11 +5,14 @@
 import { ref, computed, type Ref } from 'vue'
 import type { SosListItem, SosType, SosStatus } from '@/types'
 import { sapXepSos, type CachSapXepSos } from '@/constants/sosMucDo'
+import { oCsv } from '@/utils/oCsv'
 
 export function useSosDashboard(
   sosList: Ref<SosListItem[]>,
   nhanLoai: Record<SosType, string>,
-  nhanTrangThai: Record<SosStatus, string>
+  nhanTrangThai: Record<SosStatus, string>,
+  // Đồng hồ của trang: ca chưa có đội chờ lâu được nâng ưu tiên (sosMucDo.ts) nên thứ tự đổi theo thời gian.
+  bayGio: Ref<number> = ref(Date.now())
 ) {
   const locLoai = ref<SosType | 'all'>('all')
   const locTrangThai = ref<SosStatus | 'all'>('all')
@@ -32,7 +35,7 @@ export function useSosDashboard(
       }
       return true
     })
-    return sapXepSos(loc, sapXep.value)
+    return sapXepSos(loc, sapXep.value, bayGio.value)
   })
 
   const dangLoc = computed(
@@ -51,7 +54,7 @@ export function useSosDashboard(
   }
 
   // Xuất danh sách ĐANG hiển thị (sau lọc) ra CSV. Thêm BOM \uFEFF để Excel đọc đúng
-  // tiếng Việt UTF-8; bọc mọi ô trong dấu "" và nhân đôi " bên trong cho an toàn.
+  // tiếng Việt UTF-8; mỗi ô qua oCsv (bọc "", chặn công thức Excel trong tên do người dùng nhập).
   function xuatCsv(): void {
     const cols = [
       'Mã', 'Loại', 'Trạng thái', 'Nạn nhân', 'SĐT',
@@ -69,8 +72,7 @@ export function useSosDashboard(
       s.location_estimated ? 'Có' : 'Không',
       new Date(s.created_at).toLocaleString('vi-VN')
     ])
-    const boc = (v: string) => `"${String(v).replace(/"/g, '""')}"`
-    const csv = [cols, ...rows].map((r) => r.map(boc).join(',')).join('\r\n')
+    const csv = [cols, ...rows].map((r) => r.map(oCsv).join(',')).join('\r\n')
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')

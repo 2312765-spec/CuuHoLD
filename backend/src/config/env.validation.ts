@@ -40,7 +40,7 @@ export const envValidationSchema = Joi.object({
   // trả 503 khi thiếu, không được chặn boot của cả server vì Quang có thể chưa đăng ký key.
   ORS_API_KEY: Joi.string().allow('').optional(),
 
-  // Valhalla — chỉ để tính tuyến XE MÁY đúng nghĩa (CLAUDE.md Mục 15.38); ORS không có profile xe máy. Không bắt
+  // Valhalla — chỉ để tính tuyến XE MÁY đúng nghĩa (CLAUDE.md Mục 15.44); ORS không có profile xe máy. Không bắt
   // buộc: để trống thì xe máy lùi về đường ô tô tránh cao tốc của ORS (ghi rõ "ước tính"). ROUTE_URL là URL đầy đủ
   // của action `route` (VD https://<máy-chủ>/route); chỉ nhận https vì key đi theo request. KEY (nếu máy chủ yêu
   // cầu) gửi qua tham số `api_key`.
@@ -64,6 +64,9 @@ export const envValidationSchema = Joi.object({
   // Proxy tile (TilesService) — User-Agent gửi lên openstreetmap.fr. Không bắt buộc.
   TILE_PROXY_USER_AGENT: Joi.string().allow('').optional(),
   GEOCODE_USER_AGENT: Joi.string().allow('').optional(),
+
+  // Cloudflare Turnstile (CAPTCHA form đăng ký) — không bắt buộc: trống thì tắt CAPTCHA.
+  TURNSTILE_SECRET_KEY: Joi.string().allow('').optional(),
 
   // Web Push (F-PWA-05) — không bắt buộc, giống ESMS: thiếu thì PushService tắt thông báo đẩy,
   // server vẫn khởi động. Tạo cặp khoá: npx web-push generate-vapid-keys

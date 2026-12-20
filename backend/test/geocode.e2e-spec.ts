@@ -12,6 +12,7 @@ import { App } from 'supertest/types';
 import type { Request } from 'express';
 import { GeocodeController } from '../src/geocode/geocode.controller';
 import { GeocodeService } from '../src/geocode/geocode.service';
+import { TimDiaDiemService } from '../src/geocode/tim-dia-diem.service';
 import { JwtAuthGuard } from '../src/auth/guards/jwt-auth.guard';
 
 describe('HTTP tra tên đường (/api/geocode/reverse)', () => {
@@ -20,11 +21,17 @@ describe('HTTP tra tên đường (/api/geocode/reverse)', () => {
   const geocodeService = {
     reverse: jest.fn<Promise<string | null>, [number, number]>(),
   };
+  const timDiaDiemService = {
+    tim: jest.fn<Promise<unknown[]>, [string]>(),
+  };
 
   beforeAll(async () => {
     const mod = await Test.createTestingModule({
       controllers: [GeocodeController],
-      providers: [{ provide: GeocodeService, useValue: geocodeService }],
+      providers: [
+        { provide: GeocodeService, useValue: geocodeService },
+        { provide: TimDiaDiemService, useValue: timDiaDiemService },
+      ],
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({
@@ -82,5 +89,35 @@ describe('HTTP tra tên đường (/api/geocode/reverse)', () => {
       .query({ lat: 'abc', lng: 108.43 });
     expect(res.status).toBe(400);
     expect(geocodeService.reverse).not.toHaveBeenCalled();
+  });
+
+  // Tìm địa điểm dự phòng cho ô tìm trên /map (mọi vai trò đã đăng nhập).
+  it.each(['victim', 'rescuer', 'commander'])(
+    '%s tìm được địa điểm',
+    async (r) => {
+      role = r;
+      timDiaDiemService.tim.mockResolvedValueOnce([
+        { ten: 'Chợ Đà Lạt', lat: 11.9432, lng: 108.4368, maXa: '24778' },
+      ]);
+      const res = await request(app.getHttpServer())
+        .get('/api/geocode/search')
+        .query({ q: 'Chợ Đà Lạt' });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        success: true,
+        data: [{ ten: 'Chợ Đà Lạt', maXa: '24778' }],
+      });
+      expect(timDiaDiemService.tim).toHaveBeenCalledWith('Chợ Đà Lạt');
+    },
+  );
+
+  it('thiếu q / q quá dài → 400, không gọi service', async () => {
+    let res = await request(app.getHttpServer()).get('/api/geocode/search');
+    expect(res.status).toBe(400);
+    res = await request(app.getHttpServer())
+      .get('/api/geocode/search')
+      .query({ q: 'a'.repeat(101) });
+    expect(res.status).toBe(400);
+    expect(timDiaDiemService.tim).not.toHaveBeenCalled();
   });
 });

@@ -11,6 +11,7 @@ import RescueMap from '@/components/map/RescueMap.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
 import ChonXaPhuong from '@/components/map/ChonXaPhuong.vue'
 import AnhHienTruong from '@/components/sos/AnhHienTruong.vue'
+import MucDoSosPanel from '@/components/sos/MucDoSosPanel.vue'
 import ReportModerationPanel from '@/components/report/ReportModerationPanel.vue'
 import { HAZARD_TYPES, HAZARD_TYPE_LABEL } from '@/constants/hazardLabels'
 import { thongTinPhuongTien } from '@/constants/phuongTien'
@@ -18,7 +19,7 @@ import { useAuthStore } from '@/stores/auth.store'
 import { useToastStore } from '@/stores/toast'
 import { useSocket } from '@/composables/useSocket'
 import { CONFIG } from '@/config'
-import { layDanhSachSos, phanCongDoi, xemChiTietSos } from '@/services/sosService'
+import { layDanhSachSos, phanCongDoi, xemChiTietSos, doiDoiCuuHo } from '@/services/sosService'
 import { timDoiGanNhat, layThongKeSosTheoXa, layHeatmapSos } from '@/services/gisService'
 import { fetchRescueTeams } from '@/services/rescueTeamsService'
 import { layTatCaCanhBao, taoCanhBao, giaiQuyetCanhBao } from '@/services/hazardsService'
@@ -39,6 +40,7 @@ import type {
 import type {
   SosNewPayload,
   SosUpdatedPayload,
+  SosSeverityUpdatedPayload,
   TeamLocationPayload,
   HazardReportNewPayload,
   HazardReportReviewedPayload
@@ -51,6 +53,7 @@ import { useGhimViTri } from '@/composables/useGhimViTri'
 import {
   NHAN_CACH_SAP_XEP,
   NHAN_MUC_DO,
+  NHAN_NGUON_MUC_DO,
   laSosDaKetThuc,
   mucDoSos,
   type CachSapXepSos
@@ -100,9 +103,16 @@ const loadingSos = ref(false)
 const teams = ref<RescueTeam[]>([])
 const selectedSosId = ref<string | null>(null)
 
+// Đồng hồ cho "x phút trước", đánh dấu SOS mới và nâng ưu tiên ca chờ lâu — 30 giây/lần là đủ.
+const bayGio = ref(Date.now())
+const dongHo = setInterval(() => {
+  bayGio.value = Date.now()
+}, 30_000)
+onBeforeUnmount(() => clearInterval(dongHo))
+
 // F-MAP-02 lọc/tìm kiếm + F-DASH-02 xuất CSV — thao tác trên danh sách SOS đang có.
 const { locLoai, locTrangThai, tuKhoa, locXa, sapXep, danhSachLoc, dangLoc, xoaLoc, xuatCsv } =
-  useSosDashboard(sosList, SOS_TYPE_LABEL, SOS_STATUS_LABEL)
+  useSosDashboard(sosList, SOS_TYPE_LABEL, SOS_STATUS_LABEL, bayGio)
 const sapXepOptions = Object.entries(NHAN_CACH_SAP_XEP) as [CachSapXepSos, string][]
 
 // ---------- Thẻ SOS chi tiết: tên xã thay mã số, tên đường, ngày giờ đầy đủ + "x phút trước" ----------
@@ -119,12 +129,6 @@ watch(
   { immediate: true }
 )
 
-// Đồng hồ cho "x phút trước" + đánh dấu SOS mới — 30 giây/lần là đủ, không cần chính xác tới giây.
-const bayGio = ref(Date.now())
-const dongHo = setInterval(() => {
-  bayGio.value = Date.now()
-}, 30_000)
-onBeforeUnmount(() => clearInterval(dongHo))
 
 function ngayGio(iso: string): string {
   const d = new Date(iso)
@@ -153,7 +157,7 @@ function laSosMoi(sos: SosListItem): boolean {
 // Số ca nguy kịch/nặng còn đang mở — hiện ở đầu tab SOS để thấy ngay có bao nhiêu ca gấp.
 const soCaGap = computed(
   () =>
-    sosList.value.filter((s) => !laSosDaKetThuc(s.status) && ['nguy-kich', 'nang'].includes(mucDoSos(s.type)))
+    sosList.value.filter((s) => !laSosDaKetThuc(s.status) && ['nguy-kich', 'nang'].includes(mucDoSos(s, bayGio.value)))
       .length
 )
 const loaiOptions = Object.entries(SOS_TYPE_LABEL) as [SosType, string][]
@@ -235,8 +239,11 @@ const { isConnected, connect } = useSocket({
       lat: data.lat,
       lng: data.lng,
       location_estimated: data.locationEstimated,
+      severity: data.severity,
+      severity_source: 'default',
       victim_name: data.victimName,
-      victim_phone: data.victimPhone
+      victim_phone: data.victimPhone,
+      victim_phone_verified: data.victimPhoneVerified
     }
     sosList.value = [item, ...sosList.value]
     // Đang xem bản đồ nhiệt: thêm điểm mới tại chỗ, không gọi lại API cho mỗi SOS.
@@ -247,6 +254,7 @@ const { isConnected, connect } = useSocket({
     const sos = sosList.value.find((s) => s.id === data.sosId)
     if (sos) sos.status = data.status
   },
+  onSosSeverityUpdated: (data: SosSeverityUpdatedPayload) => apDungMucDo(data),
   onTeamLocation: (data: TeamLocationPayload) => {
     const team = teams.value.find((t) => t.id === data.teamId)
     if (team) {
@@ -284,12 +292,19 @@ const assigningTeamId = ref<string | null>(null)
 // Trước đây SOS nào cũng mở "Phân công đội" rồi tìm đội: đội được giao đang bận nên luôn ra
 // "Không có đội nào sẵn sàng" ngay cạnh nhãn "Đã phân công" — rất dễ hiểu nhầm.
 const coTheGiaoDoi = computed(() => modalSos.value?.status === 'pending')
+// Đổi đội (Mục 15.40): SOS đã giao mà đội chưa tới nơi — đường bị chặn, hỏng xe, hoặc tự phân
+// công chọn tuyến xuyên vùng cảnh báo không đi nổi. Trước đây không có cách nào giao lại.
+const coTheDoiDoi = computed(() => modalSos.value?.status === 'assigned' || modalSos.value?.status === 'in_progress')
+const dangDoiDoi = ref(false)
+const lyDoDoiDoi = ref('')
 
 async function openAssignModal(sos: SosListItem) {
   selectedSosId.value = sos.id
   modalSos.value = sos
   modalChiTiet.value = null
   modalTeams.value = []
+  dangDoiDoi.value = false
+  lyDoDoiDoi.value = ''
   modalOpen.value = true
   modalLoading.value = true
   // Không chờ: danh sách đội gần nhất là việc chính của modal, mô tả/ảnh tải song song.
@@ -309,6 +324,29 @@ async function openAssignModal(sos: SosListItem) {
   } finally {
     modalLoading.value = false
   }
+}
+
+// Mức độ đổi (nạn nhân trả lời câu hỏi / điều phối chỉnh) — qua socket hoặc ngay sau khi chính mình lưu.
+// Cập nhật cả thẻ trong danh sách lẫn modal đang mở (modalSos là cùng object với phần tử trong sosList).
+function apDungMucDo(data: Pick<SosSeverityUpdatedPayload, 'sosId' | 'severity' | 'severitySource' | 'peopleCount'>) {
+  const sos = sosList.value.find((s) => s.id === data.sosId)
+  if (sos) {
+    sos.severity = data.severity
+    sos.severity_source = data.severitySource
+    sos.people_count = data.peopleCount
+  }
+  // Câu trả lời phân loại nằm ở chi tiết — tải lại để modal đang mở hiện đúng lý do mới.
+  if (modalSos.value?.id === data.sosId && data.severitySource === 'triage') {
+    xemChiTietSos(data.sosId)
+      .then((chiTiet) => {
+        if (modalSos.value?.id === data.sosId) modalChiTiet.value = chiTiet
+      })
+      .catch(() => {})
+  }
+}
+
+function nhanNguonMucDo(sos: SosListItem): string {
+  return 'Mức độ ' + NHAN_NGUON_MUC_DO[sos.severity_source ?? 'default']
 }
 
 function onSelectSosFromMap(id: string) {
@@ -611,6 +649,36 @@ function closeModal() {
   selectedSosId.value = null
 }
 
+// Bấm "Đổi đội…": tìm các đội ĐANG RẢNH gần nạn nhân (đội đang làm nhiệm vụ không giao được).
+async function batDauDoiDoi() {
+  if (!modalSos.value) return
+  dangDoiDoi.value = true
+  modalLoading.value = true
+  try {
+    modalTeams.value = await timDoiGanNhat(modalSos.value.lat, modalSos.value.lng)
+  } catch {
+    // http.ts đã hiện toast.
+  } finally {
+    modalLoading.value = false
+  }
+}
+
+async function xacNhanDoiDoi(team: NearestTeam) {
+  if (!modalSos.value) return
+  assigningTeamId.value = team.id
+  try {
+    const result = await doiDoiCuuHo(modalSos.value.id, team.id, lyDoDoiDoi.value)
+    const sos = sosList.value.find((s) => s.id === result.sosId)
+    if (sos) sos.status = result.status
+    toastStore.showToast(`Đã chuyển yêu cầu SOS sang ${team.name}`)
+    closeModal()
+  } catch {
+    // http.ts đã hiện toast (VD: đội vừa bận, đội cũ vừa tới nơi → 400/409).
+  } finally {
+    assigningTeamId.value = null
+  }
+}
+
 async function confirmAssign(team: NearestTeam) {
   if (!modalSos.value) return
   assigningTeamId.value = team.id
@@ -862,7 +930,7 @@ async function confirmAssign(team: NearestTeam) {
               :key="sos.id"
               class="sos-item"
               :class="[
-                `muc-${mucDoSos(sos.type)}`,
+                `muc-${mucDoSos(sos, bayGio)}`,
                 {
                   active: sos.id === selectedSosId,
                   'sos-xong': laSosDaKetThuc(sos.status),
@@ -875,14 +943,24 @@ async function confirmAssign(team: NearestTeam) {
             >
               <div class="sos-item-top">
                 <span class="sos-badge">{{ SOS_TYPE_LABEL[sos.type] }}</span>
-                <span v-if="!laSosDaKetThuc(sos.status)" class="muc-tag" :class="`muc-tag--${mucDoSos(sos.type)}`">
-                  {{ NHAN_MUC_DO[mucDoSos(sos.type)] }}
+                <span
+                  v-if="!laSosDaKetThuc(sos.status)"
+                  class="muc-tag"
+                  :class="`muc-tag--${mucDoSos(sos, bayGio)}`"
+                  :title="nhanNguonMucDo(sos)"
+                >
+                  {{ NHAN_MUC_DO[mucDoSos(sos, bayGio)] }}<template v-if="sos.severity_source === 'commander'"> ✓</template>
                 </span>
                 <span class="sos-status-badge" :class="`st-${sos.status}`">{{ SOS_STATUS_LABEL[sos.status] }}</span>
               </div>
               <div class="sos-victim">
                 {{ sos.victim_name }} ·
                 <a :href="`tel:${sos.victim_phone}`" class="sos-tel" @click.stop>{{ sos.victim_phone }}</a>
+                <span
+                  v-if="sos.victim_phone_verified === false"
+                  class="nhan-chua-xac-minh"
+                  title="Tài khoản tự đăng ký, chưa xác minh số này là của người gửi. Nên gọi lại xác nhận."
+                >SĐT chưa xác minh</span>
               </div>
               <div class="sos-dong">
                 <span aria-hidden="true">📍</span>
@@ -962,6 +1040,7 @@ async function confirmAssign(team: NearestTeam) {
         </div>
         <p v-if="modalSos" class="modal-sub">
           {{ SOS_TYPE_LABEL[modalSos.type] }} — {{ modalSos.victim_name }} ({{ modalSos.victim_phone }})
+          <span v-if="modalSos.victim_phone_verified === false" class="nhan-chua-xac-minh">SĐT chưa xác minh — nên gọi lại xác nhận</span>
         </p>
         <p v-if="modalSos" class="modal-vi-tri">
           📍 <template v-if="tenDuong(modalSos.lat, modalSos.lng)">{{ tenDuong(modalSos.lat, modalSos.lng) }}, </template>
@@ -972,6 +1051,13 @@ async function confirmAssign(team: NearestTeam) {
           ⚠️ Vị trí ước tính — nạn nhân không lấy được GPS chính xác lúc gửi. Đội gần nhất bên
           dưới được tính theo toạ độ này, có thể không sát vị trí thật.
         </p>
+        <MucDoSosPanel
+          v-if="modalSos"
+          :sos="modalSos"
+          :chi-tiet="modalChiTiet"
+          :bay-gio="bayGio"
+          @da-chinh="apDungMucDo"
+        />
         <p v-if="modalChiTiet?.description" class="modal-mo-ta">{{ modalChiTiet.description }}</p>
         <AnhHienTruong v-if="modalChiTiet?.image_url" :sos-id="modalChiTiet.id" />
 
@@ -1008,6 +1094,45 @@ async function confirmAssign(team: NearestTeam) {
             </button>
           </li>
           </ul>
+        </template>
+
+        <template v-if="coTheDoiDoi">
+          <button v-if="!dangDoiDoi" type="button" class="btn btn-ghost nut-doi-doi" @click="batDauDoiDoi">
+            Đổi đội…
+          </button>
+          <div v-else class="doi-doi">
+            <label class="doi-doi-ly-do">
+              Lý do đổi đội (tuỳ chọn, ghi vào lịch sử SOS)
+              <input
+                v-model="lyDoDoiDoi"
+                class="ly-do-doi-doi"
+                maxlength="300"
+                placeholder="VD: đường bị sạt lở chặn, xe hỏng"
+              />
+            </label>
+            <div v-if="modalLoading" class="panel-empty">Đang tìm đội đang rảnh...</div>
+            <div v-else-if="modalTeams.length === 0" class="panel-empty">
+              Không có đội nào đang rảnh gần khu vực này.
+            </div>
+            <ul v-else class="team-list">
+              <li v-for="team in modalTeams" :key="team.id" class="team-item">
+                <div>
+                  <b>{{ team.name }}</b>
+                  <span class="team-meta">
+                    {{ (team.distance_meters / 1000).toFixed(1) }} km · ~{{ team.eta_minutes }} phút · {{ team.leader_name }}
+                  </span>
+                </div>
+                <button
+                  class="btn btn-primary"
+                  :disabled="assigningTeamId === team.id"
+                  @click="xacNhanDoiDoi(team)"
+                >
+                  {{ assigningTeamId === team.id ? 'Đang chuyển...' : 'Giao cho đội này' }}
+                </button>
+              </li>
+            </ul>
+            <p class="doi-doi-chu-thich">Đội cũ sẽ được báo dừng nhiệm vụ và trở về trạng thái rảnh.</p>
+          </div>
         </template>
       </div>
     </div>
@@ -1480,29 +1605,10 @@ async function confirmAssign(team: NearestTeam) {
     box-shadow: inset 0 0 0 3px rgba(185, 28, 28, 0.55);
   }
 }
-.muc-tag {
+/* Màu nhãn mức độ dùng chung ở style.css (.muc-tag) — ở đây chỉ chỉnh vị trí trong thẻ SOS. */
+.sos-item-top .muc-tag {
   margin-right: auto;
   margin-left: 8px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 700;
-}
-.muc-tag--nguy-kich {
-  background: #fee2e2;
-  color: #991b1b;
-}
-.muc-tag--nang {
-  background: #ffedd5;
-  color: #9a3412;
-}
-.muc-tag--vua {
-  background: #fef9c3;
-  color: #854d0e;
-}
-.muc-tag--nhe {
-  background: #f1f5f9;
-  color: #334155;
 }
 .sos-status-badge.st-pending {
   color: #991b1b;
@@ -1526,6 +1632,18 @@ async function confirmAssign(team: NearestTeam) {
 }
 .sos-dong b {
   color: #2a2a24;
+}
+.nhan-chua-xac-minh {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #fef3c7;
+  border: 1px solid #d97706;
+  color: #78350f;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .sos-tel {
   color: #1e40af;
@@ -1880,5 +1998,34 @@ async function confirmAssign(team: NearestTeam) {
   background: rgba(42, 42, 36, 0.05);
   font-size: 14px;
   white-space: pre-wrap;
+}
+.nut-doi-doi {
+  margin-top: 10px;
+}
+.doi-doi {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line, #d6d2c4);
+  display: grid;
+  gap: 8px;
+}
+.doi-doi-ly-do {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ly-do-doi-doi {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--line, #d6d2c4);
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 400;
+}
+.doi-doi-chu-thich {
+  margin: 0;
+  font-size: 13px;
+  color: rgba(42, 42, 36, 0.75);
 }
 </style>

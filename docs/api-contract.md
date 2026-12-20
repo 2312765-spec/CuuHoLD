@@ -112,12 +112,16 @@ public nào tạo được.
 **Body**
 ```json
 {
-  "phone": "0901234567",       // bắt buộc, regex ^0\d{9,10}$
+  "phone": "0901234567",       // bắt buộc, di động VN 10 số: regex ^0[35789]\d{8}$ (từ 2026-12-10)
   "name": "Nguyễn Văn A",      // bắt buộc, 2-100 ký tự
   "password": "matkhau123",    // bắt buộc, tối thiểu 8 ký tự
-  "wardCode": "24823"          // optional — mã xã/phường (ma_xa)
+  "wardCode": "24823",         // optional — mã xã/phường (ma_xa)
+  "captchaToken": "..."        // bắt buộc KHI server có TURNSTILE_SECRET_KEY — token Cloudflare Turnstile
 }
 ```
+Đăng nhập (`POST /api/auth/login`) và tạo tài khoản của commander (`POST /api/users`) giữ regex cũ
+`^0\d{9,10}$` để tài khoản đã có vẫn dùng được. CAPTCHA kiểm TRƯỚC khi đụng DB; Cloudflare không
+gọi được thì cho qua (CLAUDE.md Mục 15.36).
 
 **201 Created**
 ```json
@@ -136,7 +140,11 @@ public nào tạo được.
   }
 }
 ```
-`user` không chứa `passwordHash`. Lỗi: `409` nếu `phone` đã tồn tại.
+`user` không chứa `passwordHash`; có `phoneVerified: false` (chưa xác minh SĐT — chưa có OTP).
+Lỗi: `400` nếu số không phải di động VN, thiếu/sai `captchaToken`; `409` nếu `phone` đã tồn tại.
+
+`GET /api/sos`, `GET /api/sos/:id` trả thêm `victim_phone_verified`; socket `sos:new` thêm
+`victimPhoneVerified` — `false` thì bảng điều phối hiện nhãn "SĐT chưa xác minh".
 
 ### POST /api/auth/login
 Public. `@HttpCode(200)` — trả **200**, không phải 201.
@@ -436,6 +444,48 @@ lên `true` khi `late_cancel_count` đạt ngưỡng 3 (`users.is_flagged`). L�
 trạng thái kết thúc (`resolved`/`cancelled`/`false_alarm`). Message trả về đổi thành
 `"Đã hủy SOS. Cảnh báo: tài khoản đã huỷ trễ nhiều lần và bị đánh dấu."` khi `accountFlagged`.
 
+### PATCH /api/sos/:id/triage
+Role: `victim`, phải là chủ SOS (`403` nếu không). 10 lần/giờ. Câu hỏi nhanh để xếp **mức độ khẩn cấp**
+(CLAUDE.md Mục 15.37, bảng câu hỏi + cách tính: `docs/phan-loai-muc-do-sos.md`). Gửi SAU `POST /api/sos` — không bao
+giờ làm chậm việc gửi SOS.
+
+**Body**
+```json
+{
+  "fireLocation": "forest",   // CHỈ cho SOS loại fire: building | forest. Loại khác gửi → 400
+  "items": ["mac_ket"],        // mã câu đã chọn (≤ 20, mỗi mã ≤ 40 ký tự); mảng rỗng = không câu nào đúng.
+                                // Mã lạ / không thuộc nhóm câu hỏi của loại SOS đó → 400
+  "peopleCount": 2             // optional, số nguyên 1..500; ≥ 3 người thì cấp +1
+}
+```
+Danh mục mã câu hỏi: `backend/src/sos/triage/sos-triage.ts` (frontend có bản sao `constants/sosPhanLoai.ts`, test
+khoá hai bên trùng khít). Cấp = cấp cao nhất trong các câu có cấp đã chọn (không chọn câu nào → cấp mặc định theo
+loại), cộng 1 cho mỗi câu “làm nặng thêm” và khi ≥ 3 người, tối đa 4.
+
+**200 OK**
+```json
+{ "success": true, "message": "Đã ghi nhận thông tin tình huống",
+  "data": { "sosId": "uuid", "severity": 4, "severitySource": "triage", "peopleCount": 2 } }
+```
+Gửi lại được (ghi đè câu trả lời cũ). Nếu điều phối đã chỉnh cấp (`severitySource = commander`) thì câu trả lời
+vẫn được lưu nhưng **cấp giữ nguyên**. SOS đã kết thúc → `400`. Ghi `sos_timeline` action `triage`, phát socket
+`sos:severity-updated`.
+
+### PATCH /api/sos/:id/severity
+Role: `commander`. Điều phối chốt mức độ sau khi gọi xác minh.
+
+**Body**
+```json
+{ "severity": 2, "note": "Đã gọi, đám cháy nhỏ" }   // severity: số nguyên 1|2|3|4; note optional ≤ 200 ký tự
+```
+**200 OK** — `data` cùng dạng `/triage`, `severitySource: "commander"`. SOS đã kết thúc → `400`. Ghi `sos_timeline`
+action `severity_changed` (`note`: “Điều phối chỉnh mức độ: cấp X → cấp Y. Lý do: …”), phát `sos:severity-updated`.
+
+**Các field mức độ trong response SOS** (`GET /api/sos`, `/:id`, `/mine/active`, `POST /api/sos`): `severity` (1–4; SOS
+tạo trước `gis/15` và backend cũ có thể `null`/thiếu → frontend lấy cấp mặc định theo loại), `severity_source`
+(`default` | `triage` | `commander`), `people_count`; chi tiết (`/:id`, `/mine/active`) thêm `triage_answers`
+(`{ fireLocation?, items, peopleCount?, answeredAt }` hoặc `null`). `sos:new` mang `severity`.
+
 ### PATCH /api/sos/:id/assign
 Role: `commander`.
 
@@ -455,6 +505,26 @@ Role: `commander`.
 Lỗi `400` nếu SOS không ở trạng thái `pending`, hoặc đội cứu hộ không `available`.
 Lỗi `404` nếu `sosId`/`teamId` không tồn tại.
 Emit Socket.io `sos:updated` vào room `sos:{sosId}` + `ward:{wardCode}`.
+
+### PATCH /api/sos/:id/reassign
+Role: `commander`. Đổi đội cho SOS đã giao mà đội cũ **chưa tới hiện trường** (CLAUDE.md 15.40).
+```json
+{ "teamId": "uuid-doi-moi", "reason": "Đường bị sạt lở chặn" }
+```
+`reason` tuỳ chọn, ≤ 300 ký tự, ghi vào timeline (`action: "reassigned"`).
+
+**200 OK**
+```json
+{ "success": true, "message": "Đã đổi đội cứu hộ",
+  "data": { "sosId": "uuid", "teamId": "uuid-doi-moi", "previousTeamId": "uuid-doi-cu",
+            "status": "assigned", "wardCode": "24781", "updatedAt": "2026-12-16T05:00:00.000Z" } }
+```
+SOS về `assigned` cho đội mới; đội mới `busy`; đội cũ `available` nếu không còn SOS nào khác. Phát `sos:updated` kèm
+`previousTeamId` (tới cả phòng `team:{đội cũ}`), Web Push cho trưởng đội mới.
+
+Lỗi: `400` id/teamId không phải UUID, lý do quá dài, SOS không ở `assigned`/`in_progress`, chọn lại đội đang giao, đội mới
+không `available`; `403` không phải commander; `404` không có SOS/đội; `409` SOS vừa đổi ở nơi khác (2 người đổi cùng lúc,
+đội cũ vừa báo đã tới) — tải lại rồi thử lại.
 
 ### PATCH /api/sos/:id/status
 Role: `rescuer`, và phải là **leader của đội đang được assign** SOS đó (`403` nếu không
@@ -510,7 +580,7 @@ Tìm đội cứu hộ `available` gần một toạ độ (PostGIS `ST_DWithin`
 `eta_minutes` là ước tính thô theo đường CHIM BAY, không phải routing thật; tính theo `vehicle` của từng đội (ô tô 40, xe máy 35,
 đi bộ 5 km/h — `ROUTE_PROFILE_SPEED_KMH`; đội chưa có phương tiện tính như ô tô). `distance_meters`/`eta_minutes` là SỐ (không còn là
 chuỗi của driver pg). Sự kiện socket `team:location-updated` có `estimatedArrival` tính cùng công thức, theo phương tiện của đội.
-`vehicle` (`car` | `motorcycle` | `foot`, từ 2026-12-20, CLAUDE.md Mục 15.38) là phương tiện đội đã đăng ký — để biết đội
+`vehicle` (`car` | `motorcycle` | `foot`, từ 2026-12-20, CLAUDE.md Mục 15.44) là phương tiện đội đã đăng ký — để biết đội
 đi bằng gì; chọn đội tự động dùng đúng giá trị này khi tính thời gian đi thật.
 
 ### GET /api/gis/sos-heatmap
@@ -541,6 +611,18 @@ cache chung theo toạ độ làm tròn 4 chữ số (~11 m), hàng đợi 1 lư
 `tenDuong`: tên đường (kèm số nhà nếu có), `"Gần <thôn/khu phố>"` khi không có đường, hoặc
 `null` khi không tra được gì. Lỗi: `400` lat/lng sai hoặc **ngoài tỉnh Lâm Đồng**, `403` không
 phải commander, `503` Nominatim lỗi/hàng đợi đầy (không cache — gọi lại sau được).
+
+### GET /api/geocode/search?q=
+Role: `victim`, `rescuer`, `commander`; 20 lượt/phút/người. Tìm địa điểm theo tên — DỰ PHÒNG cho ô
+"Tìm địa điểm" trên `/map` khi file trên máy (`/data/lamdong-places.json`) không có kết quả
+(CLAUDE.md 15.39). Backend gọi OpenRouteService Pelias (cùng `ORS_API_KEY` với tìm đường), khoanh
+trong khung tỉnh, rồi LỌC BỎ kết quả không nằm trong xã/phường nào (PostGIS `wards`) — Pelias trả
+cả nơi ngoài tỉnh cùng tên. Cache 24 giờ theo chuỗi tìm (chữ thường).
+```json
+{ "success": true, "data": [{ "ten": "Thác Datanla", "lat": 11.898659, "lng": 108.449481, "maXa": "24781" }], "message": "OK" }
+```
+Tối đa 5 kết quả; `[]` khi không có. Lỗi: `400` `q` thiếu / < 2 / > 100 ký tự, `401` chưa đăng nhập,
+`503` thiếu `ORS_API_KEY` hoặc ORS lỗi (không cache).
 
 ### GET /api/routing/route
 Role: `rescuer`. Tuyến đường bộ THẬT từ vị trí rescuer tới nạn nhân — gọi OpenRouteService
@@ -599,14 +681,14 @@ là ràng buộc CỨNG: nếu các vùng chặn cắt hết lối ra/vào của
 xanh liền, không vẽ tuyến thay thế (cũng không né vùng đó) và ghi rõ "xuyên vùng cảnh báo" ở chú thích bản
 đồ + thẻ nhiệm vụ. `503` giờ chỉ còn khi chính lần thử không né cũng không có tuyến.
 
-**Phương tiện (`profile`, từ 2026-12-20, CLAUDE.md Mục 15.37).** Tên `car`/`motorcycle`/`foot` là tên phía app, backend
+**Phương tiện (`profile`, từ 2026-12-20, CLAUDE.md Mục 15.43).** Tên `car`/`motorcycle`/`foot` là tên phía app, backend
 tự đổi sang profile OpenRouteService từ một bảng cố định (client không chọn được tên profile ORS):
 `car` → `driving-car`; `foot` → `foot-walking`; `motorcycle` → `driving-car` kèm `options.avoid_features: ["highways"]`
 (ORS không có profile xe máy; xấp xỉ = đường ô tô tránh cao tốc, nên có thể bỏ sót lối nhỏ xe máy đi được và thời gian tính theo
 tốc độ ô tô — vì vậy response có `profile_approximate: true`). Vùng cảnh báo đỏ áp dụng cho cả 3 phương tiện. Chọn đội tự động và
 `GET /api/sos/:id/team-route` giờ tính theo phương tiện ĐỘI đã đăng ký (`PATCH /api/rescue-teams/:id/vehicle`, Mục 4).
 
-**Xe máy đúng nghĩa qua Valhalla (từ 2026-12-20, CLAUDE.md Mục 15.38).** Khi `VALHALLA_ROUTE_URL` được cấu hình, tuyến
+**Xe máy đúng nghĩa qua Valhalla (từ 2026-12-20, CLAUDE.md Mục 15.44).** Khi `VALHALLA_ROUTE_URL` được cấu hình, tuyến
 `motorcycle` tính bằng Valhalla (`costing: motorcycle`, theo thẻ truy cập OSM — VD cao tốc gắn `motorcycle=no` bị tránh) và
 response KHÔNG có `profile_approximate`; vùng cảnh báo đỏ truyền qua `exclude_polygons`. Chưa cấu hình, hoặc Valhalla lỗi/hết hạn
 mức → tự lùi về ORS như mô tả trên (kèm `profile_approximate: true`). Valhalla không có tiếng Việt, nên `instructions[].text`
@@ -654,7 +736,7 @@ ra qua trigger PostGIS (`ST_Contains`), không nhận từ client — null nếu
 xã/phường (vẫn tạo được, chỉ không có ward_code). Phát socket `notification:system` (level
 `warning`) tới `province:lamdong` + `ward:{code}` nếu có.
 
-### Báo cáo cộng đồng (crowdsourcing) — `/api/hazard-reports` 🔒 (CLAUDE.md Mục 15.16, 15.17, 15.36)
+### Báo cáo cộng đồng (crowdsourcing) — `/api/hazard-reports` 🔒 (CLAUDE.md Mục 15.16, 15.17, 15.42)
 Người dân/tình nguyện viên báo sạt lở, cây đổ... từ hiện trường; báo cáo ở trạng thái `pending` và
 **KHÔNG hiện lên bản đồ chung, KHÔNG ảnh hưởng tuyến đường** cho tới khi commander duyệt. Commander
 đang online được báo ngay qua socket (xem "Sự kiện socket" ngay dưới bảng).
@@ -758,7 +840,7 @@ mới nhất trước: `[{ at, kind: "sos"|"hazard", action, actor_name|null, de
 ## 4. Rescue Teams (`/api/rescue-teams`) 🔒
 
 ### GET /api/rescue-teams
-Role: `commander`.
+Role: `rescuer`, `commander`.
 
 **200 OK**
 ```json
@@ -770,13 +852,17 @@ Role: `commander`.
       "specialties": ["flood", "medical"], "ward_code": "24823",
       "lat": 11.9465, "lng": 108.4419,
       "vehicle": "car",
-      "leader_name": "Trần Văn B", "leader_phone": "0901234567"
+      "leader_id": "uuid", "leader_name": "Trần Văn B", "leader_phone": "0901234567",
+      "updated_at": "2026-12-16T05:00:00.000Z",
+      "active_sos_id": "uuid", "active_sos_type": "drowning", "active_sos_status": "in_progress"
     }
   ]
 }
 ```
-`lat`/`lng` có thể là `null` nếu đội chưa từng gửi vị trí (`current_location IS NULL`). `vehicle`
-(`car` | `motorcycle` | `foot`, mặc định `car`) cần migration `gis/15-add-team-vehicle.sql` — **chạy migration TRƯỚC khi
+`lat`/`lng` có thể là `null` nếu đội chưa từng gửi vị trí (`current_location IS NULL`).
+`active_sos_*` (CLAUDE.md 15.41): SOS chưa kết thúc mới nhất giao cho đội — cả 3 là `null` khi đội rảnh.
+`updated_at` đổi cả khi đội gửi GPS lẫn khi đổi trạng thái. `vehicle`
+(`car` | `motorcycle` | `foot`, mặc định `car`) cần migration `gis/18-add-team-vehicle.sql` — **chạy migration TRƯỚC khi
 triển khai backend mới**, nếu không các truy vấn đọc cột này lỗi 500.
 
 ### PATCH /api/rescue-teams/:id/location
@@ -797,7 +883,7 @@ Emit Socket.io `team:location-updated` vào `ward:{wardCode}` + `province:lamdon
 ### PATCH /api/rescue-teams/:id/vehicle
 Role: `rescuer`, phải là **leader** của đội đó (`403` nếu không phải, `404` nếu `id` không tồn tại, `400` nếu `id` không phải
 UUID). Lưu phương tiện của đội lên server để chọn đội tự động (`POST /api/sos`) và đường nạn nhân xem đội tới
-(`GET /api/sos/:id/team-route`) tính đúng phương tiện thay vì mặc định ô tô — CLAUDE.md Mục 15.38.
+(`GET /api/sos/:id/team-route`) tính đúng phương tiện thay vì mặc định ô tô — CLAUDE.md Mục 15.44.
 
 **Body**: `{ "vehicle": "motorcycle" }` — enum `car | motorcycle | foot`; giá trị khác (hoặc có field lạ) → `400`.
 
@@ -870,6 +956,10 @@ không có error event nào bắn ra — phía frontend chỉ thấy `disconnect
 Room được tự động join theo JWT payload, **frontend không tự `emit('join', ...)`**:
 - `ward:{wardCode}` — nếu user có `wardCode`
 - `province:lamdong` — nếu `role === 'commander'`
+
+`sos:severity-updated` (CLAUDE.md Mục 15.37) — `{ sosId, severity, severitySource, peopleCount, wardCode, assignedTeamId?,
+updatedAt }`, gửi cùng các phòng với `sos:updated`. Là event RIÊNG (không gộp vào `sos:updated`) vì các handler
+`sos:updated` hiện toast “đổi trạng thái”.
 
 Danh sách event + payload: dùng đúng `SOCKET_EVENTS` từ `shared/socket-events.types.ts`,
 không tự định nghĩa lại tên event hay field (xem checklist tích hợp Phase 1/4 tại

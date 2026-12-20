@@ -20,7 +20,7 @@ export async function capNhatViTriDoi(
 }
 
 // PATCH /api/rescue-teams/:id/vehicle (role rescuer, leader đội đó). Lưu phương tiện của đội để backend chọn đội tự
-// động và vẽ đường đội → nạn nhân đúng phương tiện (CLAUDE.md Mục 15.38).
+// động và vẽ đường đội → nạn nhân đúng phương tiện (CLAUDE.md Mục 15.44).
 export async function capNhatPhuongTienDoi(
   teamId: string,
   vehicle: RouteProfile

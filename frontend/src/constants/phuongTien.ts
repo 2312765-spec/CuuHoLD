@@ -1,4 +1,4 @@
-// Phương tiện di chuyển của rescuer khi xem đường tới nạn nhân (CLAUDE.md Mục 15.37).
+// Phương tiện di chuyển của rescuer khi xem đường tới nạn nhân (CLAUDE.md Mục 15.43).
 // `id` trùng ROUTE_PROFILES của backend (backend/src/routing/route-profile.ts) — đổi một bên phải đổi bên kia.
 
 import type { RouteProfile } from '@/types'

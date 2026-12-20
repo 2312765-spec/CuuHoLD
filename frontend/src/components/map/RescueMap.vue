@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { thoatHtml } from '@/utils/thoatHtml'
 // Bản đồ Leaflet cho DashboardView (commander) và RescuerView (rescuer) — vẽ marker SOS
 // (màu theo status), marker đội cứu hộ, và (tuỳ chọn) đường từ vị trí rescuer tới nạn nhân.
 // Tách riêng khỏi useLeafletMap vì composable đó gắn với dữ liệu minh hoạ
@@ -146,7 +147,7 @@ function buildThongKeXaLayer() {
       fillColor: mauTheoMucDo(tyLe),
       fillOpacity: 0.55
     })
-      .bindTooltip(`${p.ward_name}: ${p.incident_count} vụ`, { direction: 'top' })
+      .bindTooltip(`${thoatHtml(p.ward_name)}: ${p.incident_count} vụ`, { direction: 'top' })
       .addTo(thongKeXaLayer)
   }
 }
@@ -161,7 +162,7 @@ function buildHazardLayer() {
     // ĐỎ = chặn đường (tuyến đi sẽ né), VÀNG = cẩn trọng (chỉ cảnh báo, không đổi tuyến).
     const dang = h.severity === 'caution' ? MAU_CANH_BAO.vang : MAU_CANH_BAO.do
     const nhan = `${h.severity === 'caution' ? 'Cẩn trọng' : 'Chặn đường'}: ${HAZARD_LABEL[h.type]}${
-      h.description ? ' — ' + h.description : ''
+      h.description ? ' — ' + thoatHtml(h.description) : ''
     }`
     L.circle([h.lat, h.lng], {
       radius: h.radius_meters,
@@ -202,7 +203,7 @@ function buildReportLayer() {
       }),
       keyboard: false
     })
-      .bindTooltip(`Chờ duyệt: ${HAZARD_LABEL[r.type]} — ${r.reporter_name}`, { direction: 'top' })
+      .bindTooltip(`Chờ duyệt: ${HAZARD_LABEL[r.type]} — ${thoatHtml(r.reporter_name)}`, { direction: 'top' })
       .on('click', () => emit('select-report', r.id))
       .addTo(reportLayer)
   }
@@ -292,7 +293,7 @@ function taoMarkerSos(sos: SosTrenBanDo, isSelected: boolean): MarkerSos {
   // Tooltip dùng nhãn tiếng Việt, bỏ dấu gạch thừa khi thiếu tên nạn nhân, có class riêng
   // để canh chữ đẹp (không dính viền như tooltip mặc định Leaflet).
   const tenNan = sos.victim_name?.trim()
-  const noiDung = `${tenNan ? tenNan + ' · ' : ''}${SOS_TYPE_LABEL[sos.type]} (${SOS_STATUS_LABEL[sos.status]})`
+  const noiDung = `${tenNan ? thoatHtml(tenNan) + ' · ' : ''}${SOS_TYPE_LABEL[sos.type]} (${SOS_STATUS_LABEL[sos.status]})`
   marker.bindTooltip(noiDung, { direction: 'top', className: 'rescue-tooltip' })
   marker.on('click', () => emit('select-sos', sos.id))
   return marker
@@ -391,7 +392,7 @@ function taoMarkerDoi(team: RescueTeam | NearestTeam, lat: number, lng: number):
     fillColor: team.status === 'available' ? '#2563eb' : '#94a3b8',
     fillOpacity: 0.9
   })
-  let tooltip = `${team.name} (${RESCUE_TEAM_STATUS_LABEL[team.status]})`
+  let tooltip = `${thoatHtml(team.name)} (${RESCUE_TEAM_STATUS_LABEL[team.status]})`
   if ('distanceToVictim' in team && team.distanceToVictim != null && team.estimatedArrival != null) {
     tooltip += ` — cách nạn nhân ~${dinhDangKhoangCach(team.distanceToVictim)} · ETA ~${team.estimatedArrival} phút`
   }

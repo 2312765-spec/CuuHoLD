@@ -1,4 +1,4 @@
-// Màn hình rescuer: chọn phương tiện (ô tô / xe máy / đi bộ) cho tuyến tới nạn nhân (CLAUDE.md Mục 15.37).
+// Màn hình rescuer: chọn phương tiện (ô tô / xe máy / đi bộ) cho tuyến tới nạn nhân (CLAUDE.md Mục 15.43).
 // Khoá: tuyến được tải lại theo phương tiện, lựa chọn được nhớ, kết quả muộn của phương tiện cũ không đè
 // kết quả mới, xe máy luôn bị gắn nhãn "ước tính", và link Google Maps dự phòng đúng chế độ.
 
@@ -265,7 +265,7 @@ describe('RescuerView — chọn phương tiện', () => {
   })
 })
 
-// Phương tiện của đội LƯU TRÊN SERVER (CLAUDE.md Mục 15.38): server là nguồn đúng — chọn đội tự động và đường nạn nhân
+// Phương tiện của đội LƯU TRÊN SERVER (CLAUDE.md Mục 15.44): server là nguồn đúng — chọn đội tự động và đường nạn nhân
 // xem đều dựa vào nó. Bộ chọn phải hiện cả khi chưa có nhiệm vụ (lúc nhận SOS đội đang rảnh, phải đặt từ trước).
 describe('RescuerView — phương tiện của đội lưu trên server', () => {
   async function mountVoi(doi: RescueTeam, coNhiemVu = true): Promise<VueWrapper> {

@@ -11,7 +11,7 @@ describe('GisService', () => {
   });
 
   describe('findNearestTeams', () => {
-    it('trả kèm vehicle của đội (CLAUDE.md Mục 15.38) và vẫn truyền tham số theo thứ tự lng, lat', async () => {
+    it('trả kèm vehicle của đội (CLAUDE.md Mục 15.44) và vẫn truyền tham số theo thứ tự lng, lat', async () => {
       dataSource.query.mockResolvedValueOnce([]);
 
       await service.findNearestTeams(11.94, 108.44, 10000, 3);
@@ -78,6 +78,39 @@ describe('GisService', () => {
       const result = await service.isPointInProvince(21.0, 105.8);
 
       expect(result).toBe(false);
+    });
+  });
+
+  describe('findWardCodes', () => {
+    it('1 câu SQL cho mọi điểm, mảng lng TRƯỚC lat SAU; giữ đúng thứ tự, ngoài tỉnh → null', async () => {
+      // Postgres trả theo ORDINALITY (1-based), có thể không theo thứ tự — hàm phải tự xếp lại.
+      dataSource.query.mockResolvedValueOnce([
+        { i: '2', ward_code: null },
+        { i: '1', ward_code: '24778' },
+      ]);
+
+      const result = await service.findWardCodes([
+        { lat: 11.94, lng: 108.44 },
+        { lat: 10.48, lng: 107.21 },
+      ]);
+
+      expect(result).toEqual(['24778', null]);
+      expect(dataSource.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = dataSource.query.mock.calls[0] as [
+        string,
+        unknown[],
+      ];
+      expect(sql).toContain('ST_Contains');
+      expect(sql).toContain('ST_MakePoint(p.lng, p.lat)');
+      expect(params).toEqual([
+        [108.44, 107.21],
+        [11.94, 10.48],
+      ]);
+    });
+
+    it('danh sách rỗng → không gọi DB', async () => {
+      expect(await service.findWardCodes([])).toEqual([]);
+      expect(dataSource.query).not.toHaveBeenCalled();
     });
   });
 

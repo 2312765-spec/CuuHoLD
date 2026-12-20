@@ -24,6 +24,9 @@ export class UsersService {
     { user: User; expiresAt: number }
   >();
   private readonly now: () => number;
+  // Người nghe khi tài khoản bị khoá/đổi vai trò (SosGateway ngắt socket đang mở của tài khoản đó).
+  // Dạng đăng ký nghe để UsersModule không phải import SosModule (SosModule → AuthModule → UsersModule).
+  private readonly ngheQuyenDoi: ((userId: string) => void)[] = [];
 
   constructor(
     @InjectRepository(User)
@@ -48,6 +51,21 @@ export class UsersService {
     return user;
   }
 
+  khiQuyenTaiKhoanDoi(nghe: (userId: string) => void): void {
+    this.ngheQuyenDoi.push(nghe);
+  }
+
+  // Người nghe lỗi (VD socket hỏng) không được làm hỏng thao tác khoá/đổi vai trò đã lưu.
+  private baoQuyenDoi(id: string): void {
+    for (const nghe of this.ngheQuyenDoi) {
+      try {
+        nghe(id);
+      } catch {
+        // bỏ qua
+      }
+    }
+  }
+
   private quenTaiKhoan(id: string): void {
     this.authCache.delete(id);
   }
@@ -67,6 +85,8 @@ export class UsersService {
       // khai không được phép tạo tài khoản rescuer/commander.
       role: 'victim',
       wardCode: dto.wardCode,
+      // Chưa có OTP nên không biết người đăng ký có giữ số này không.
+      phoneVerified: false,
     });
     try {
       return await this.usersRepo.save(user);
@@ -114,6 +134,8 @@ export class UsersService {
       passwordHash,
       role: dto.role,
       wardCode: dto.wardCode ?? null,
+      // Commander tự tạo tài khoản cho người mình biết (thường là đội cứu hộ) → coi như đã xác minh.
+      phoneVerified: true,
     });
     try {
       return await this.usersRepo.save(user);
@@ -174,6 +196,7 @@ export class UsersService {
     const saved = await this.usersRepo.save(user);
     // Xoá SAU khi lưu: xoá trước thì request đến giữa chừng nạp lại bản cũ vào cache 15 giây.
     this.quenTaiKhoan(id);
+    this.baoQuyenDoi(id);
     return saved;
   }
 
@@ -195,6 +218,7 @@ export class UsersService {
     const saved = await this.usersRepo.save(user);
     // Xoá SAU khi lưu: xoá trước thì request đến giữa chừng nạp lại bản cũ vào cache 15 giây.
     this.quenTaiKhoan(id);
+    this.baoQuyenDoi(id);
     return saved;
   }
 }

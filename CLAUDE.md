@@ -234,8 +234,10 @@ rescue-gis-lamdong/
 │   ├── 06-seed-demo-users.sql          07-add-location-estimated.sql
 │   ├── 08-fix-stuck-team-data.sql      09-add-dam-rong-2.sql  09-create-road-hazards.sql
 │   ├── 10-hazard-reports-and-severity.sql   11-hazard-reports-dedupe.sql
-│   └── 12-create-sos-images.sql        13-create-push-subscriptions.sql
-│       14-hazard-report-photos.sql   (nhiều ảnh/báo cáo + cờ xác minh — Mục 15.36)
+│   ├── 12-create-sos-images.sql        13-create-push-subscriptions.sql
+│   ├── 14-add-phone-verified.sql       15-add-sos-severity.sql   16-fix-severity-source-check.sql
+│   └── 17-hazard-report-photos.sql     18-add-team-vehicle.sql
+│       (17: nhiều ảnh/báo cáo + cờ xác minh — Mục 15.42; 18: phương tiện của đội — Mục 15.44)
 │      (KHÔNG có gis/queries.sql — SQL PostGIS viết thẳng trong các *.service.ts, có tham số)
 │
 ├── backend/src/                       ← NestJS, mỗi thư mục 1 module
@@ -345,6 +347,10 @@ users.is_flagged BOOLEAN DEFAULT false           -- gis/05: chỉ cảnh báo, K
 sos_requests.location_estimated BOOLEAN DEFAULT false  -- gis/07: GPS lỗi/kém/báo hộ ghim tay
 road_hazards.severity VARCHAR(10) DEFAULT 'blocked'    -- gis/10: 'blocked' (đỏ, tuyến né) | 'caution' (vàng)
 hazard_reports.duplicate_of UUID → hazard_reports.id   -- gis/11: gộp báo cáo trùng ≤100m
+sos_requests.severity SMALLINT 1..4 (NULL được)        -- gis/15: mức độ khẩn cấp (Mục 15.37)
+sos_requests.severity_source VARCHAR(10) DEFAULT 'default'  -- gis/15: 'default' | 'triage' | 'commander'
+sos_requests.people_count SMALLINT 1..500              -- gis/15: số người cần cứu (nạn nhân khai)
+sos_requests.triage_answers JSONB                      -- gis/15: câu trả lời phân loại của nạn nhân
 ```
 
 ### Bảng mới (2026-09 → 10)
@@ -362,7 +368,7 @@ reviewed_by, reviewed_at, review_note, hazard_id → road_hazards, duplicate_of,
 -- sos_images (gis/12): ảnh hiện trường SOS, 1 ảnh/SOS, ≤ 2MB, jpeg/png/webp
 sos_id PK → sos_requests ON DELETE CASCADE, mime_type, data BYTEA, size_bytes, created_at
 
--- hazard_report_images (gis/14): 4–8 ảnh/báo cáo (position, data BYTEA ≤2MB, sha256, hướng la bàn, GPS, ai_signals/ai_score);
+-- hazard_report_images (gis/17): 4–8 ảnh/báo cáo (position, data BYTEA ≤2MB, sha256, hướng la bàn, GPS, ai_signals/ai_score);
 --   hazard_reports thêm verification_level ('ok'|'warn'|'risk', NULL = báo cáo cũ) + verification_flags TEXT[]
 
 -- push_subscriptions (gis/13): thiết bị đã bật thông báo đẩy
@@ -374,7 +380,7 @@ Mọi bảng mới bật RLS và **không** có policy → chỉ backend (DATABA
 
 ## 7. API Endpoints
 
-> Cập nhật 2026-10-15 theo đúng 43 route trong code (+ `/api/tiles` 2026-11-25 = 44, + `/api/geocode/reverse` 2026-11-26 = 45). Chi tiết request/response: `docs/api-contract.md`.
+> Cập nhật 2026-10-15 theo đúng 43 route trong code (+ `/api/tiles` 2026-11-25 = 44, + `/api/geocode/reverse` 2026-11-26 = 45, + `/triage` + `/severity` 2026-12-13 = 47, + `/api/geocode/search` 2026-12-16 = 48, + `/reassign` 2026-12-16 = 49). Chi tiết request/response: `docs/api-contract.md`.
 > "JWT" = mọi role đã đăng nhập.
 
 ```
@@ -400,7 +406,10 @@ GET    /api/sos/mine/history             — Lịch sử SOS của tôi (victim)
 GET    /api/sos/:id                      — Chi tiết SOS + timeline (JWT, kiểm quyền theo role)
 GET    /api/sos/:id/team-route           — Đường bộ + thời gian đến của đội được giao tới nạn nhân (victim, chủ SOS — Mục 15.35)
 PATCH  /api/sos/:id/cancel               — Victim huỷ SOS (victim)
+PATCH  /api/sos/:id/triage               — Nạn nhân trả lời câu hỏi nhanh → tính mức độ 1–4 (victim, chủ SOS — Mục 15.37)
+PATCH  /api/sos/:id/severity             — Điều phối chỉnh mức độ khẩn cấp (commander — Mục 15.37)
 PATCH  /api/sos/:id/assign               — Phân công đội (commander)
+PATCH  /api/sos/:id/reassign             — Đổi đội cho SOS đã giao, đội cũ chưa tới nơi (commander — Mục 15.40)
 PATCH  /api/sos/:id/status               — Cập nhật tiến độ (rescuer)
 POST   /api/sos/:id/image                — Đính ảnh hiện trường (victim)
 GET    /api/sos/:id/image                — Xem ảnh hiện trường (JWT, cùng quyền với chi tiết SOS)
@@ -410,6 +419,7 @@ GET    /api/gis/sos-heatmap              — Số SOS theo xã (commander)
 GET    /api/gis/stats                    — Thống kê tổng quan (commander)
 
 GET    /api/geocode/reverse              — Tên đường gần toạ độ, Nominatim qua backend có cache (commander — Mục 15.32)
+GET    /api/geocode/search               — Tìm địa điểm theo tên, ORS Pelias lọc trong tỉnh (JWT, dự phòng — Mục 15.39)
 
 GET    /api/rescue-teams                 — Danh sách đội (rescuer/commander)
 PATCH  /api/rescue-teams/:id/location    — Cập nhật GPS đội, mỗi 30 giây (rescuer)
@@ -450,6 +460,8 @@ GET    /api/system/activity              — Nhật ký hoạt động (commande
 'sos:updated'          // SosUpdatedPayload — trạng thái SOS đổi (tạo/tự phân công, phân công tay,
                        //   rescuer đổi tiến độ, victim HUỶ — Mục 15.26)
 'team:location-updated'// TeamLocationPayload — GPS đội cứu hộ
+'sos:severity-updated' // SosSeverityUpdatedPayload — mức độ khẩn cấp đổi (nạn nhân trả lời / điều phối chỉnh),
+                       //   cùng phòng với sos:updated; event riêng để không hiện toast "đổi trạng thái" (Mục 15.37)
 'notification:system'  // SystemNotificationPayload — tạo/gỡ cảnh báo chặn đường
 'hazard-report:new'     // HazardReportNewPayload — báo cáo cộng đồng mới/được gộp (CHỈ province:lamdong)
 'hazard-report:reviewed'// HazardReportReviewedPayload — commander vừa duyệt/từ chối (CHỈ province:lamdong)
@@ -471,9 +483,10 @@ ward:{ward_code}            — mọi user có wardCode (rescuer/commander/victi
 team:{team_id}              — leader của đội đó (mọi đội leader phụ trách, join lúc connect;
                                 xem Mục 15.10 — đội có thể được giao SOS ở xã KHÁC ward của leader,
                                 phân công theo khoảng cách GPS chứ không theo ranh giới xã)
-sos:{sos_id}                — có trong danh sách phòng nhận sos:updated nhưng HIỆN KHÔNG AI JOIN.
-                                Victim theo dõi SOS của mình bằng poll GET /api/sos/:id mỗi 20 giây
-                                (Mục 15.11) — muốn victim nhận qua socket phải thêm join phòng này.
+sos:{sos_id}                — victim chủ SOS (join lúc connect cho mọi SOS chưa kết thúc của mình, và
+                                ngay khi tạo SOS qua phòng user:{id} — Mục 15.41). Poll 20 giây vẫn giữ
+                                làm dự phòng khi mất socket.
+user:{user_id}              — victim (join lúc connect); chỉ dùng để đưa máy nạn nhân vào sos:{id} mới.
 ```
 Gateway gộp mọi phòng vào **1 lần emit** để ai thuộc nhiều phòng chỉ nhận 1 lần (Mục 15.26).
 
@@ -1432,7 +1445,7 @@ chế độ Mật độ ẩn marker và giữ cảnh báo, 0 lỗi console; `/ma
 - [ ] Bản đồ nhiệm vụ của rescuer (tuyến ORS + nút "Vị trí của tôi" + ảnh hiện trường) CHƯA xem bằng trình duyệt sau
   merge — DB không có SOS nào đang hoạt động, không tạo SOS thật để khỏi gửi SMS (xem 15.11). Chỉ có unit test.
 - [ ] Chạy `gis/12-create-sos-images.sql` trên Supabase rồi thử gửi SOS kèm ảnh thật (15.21).
-- [ ] Mật khẩu 3 tài khoản demo (Mục 12) trên DB thật đã khác `demo1234` — cập nhật Mục 12 hoặc chạy lại `gis/06`.
+- [x] Mật khẩu 3 tài khoản demo (Mục 12) trên DB thật đã khác `demo1234` — cập nhật Mục 12 hoặc chạy lại `gis/06`. — **Đã đặt lại về `demo1234` (2026-12-16, người dùng duyệt, Mục 15.40).**
 - [ ] Header Dashboard giờ có 10 nút/liên kết nên xuống 2 dòng ở 1366px (cao ~162px) — cân nhắc gom vào menu.
 
 ### 15.24 Backend cho 3 tính năng frontend đang ẩn (2026-10-15) — lịch sử SOS, hồ sơ, thông báo đẩy
@@ -1546,7 +1559,7 @@ tốt hơn SRS → sửa tài liệu:
   bản đồ: 123 → 124 feature.
 
 **Còn mở (cần quyết định, không phải lệch tài liệu):** victim chưa nhận `sos:updated` qua socket (phòng
-`sos:{id}` không ai join) — đang dùng poll 20s, chạy được; muốn real-time thì thêm join.
+`sos:{id}` không ai join) — đang dùng poll 20s, chạy được; muốn real-time thì thêm join. — **Đã làm (2026-12-16, Mục 15.41).**
 
 ### 15.28 Chuẩn bị deploy Render + Vercel (2026-11-25)
 
@@ -1810,21 +1823,219 @@ SELECT) + gọi lại ORS thật, không đoán. Nhánh `fix/duong-di-khi-bi-can
   - [ ] **Quota ORS:** mỗi SOS đang có đội tốn ≤1 lượt tuyến/25 giây (+1 lượt "thử lại không né" khi bị chặn), cộng
     lượt của rescuer (30 giây) và lúc tạo SOS (tới 3+5 đội) — free tier có hạn mức theo ngày/phút: đủ demo, chưa đủ
     cho nhiều SOS đồng thời. Cache nằm trong RAM từng instance backend.
-  - [ ] **Commander chưa đổi được đội của SOS đã giao** — với SOS giao qua tuyến xuyên vùng cảnh báo mà người điều
+  - [x] **Commander chưa đổi được đội của SOS đã giao** — **Đã làm (2026-12-16): `PATCH /api/sos/:id/reassign`, Mục 15.40.** — với SOS giao qua tuyến xuyên vùng cảnh báo mà người điều
     phối thấy không đi nổi, chưa có cách giao lại.
   - [ ] Đầu tuyến ORS là điểm trên đường gần đội nhất (ORS "snap", mặc định tới 350 m) nên có thể lệch chấm đội vài
     chục–vài trăm mét; trên điện thoại, thẻ theo dõi (cao thêm do dòng cảnh báo) có thể che chấm đội — kéo bản đồ là thấy.
   - [ ] Cảnh báo bán kính lớn đặt sát vị trí đội/nạn nhân làm ORS "không có đường tránh" — có thể nới
     `avoid_polygons` cho vùng chứa điểm đầu/cuối (chưa làm, cần quyết định nghiệp vụ).
 
-### 15.36 Báo cáo cộng đồng: chỉ chụp trên điện thoại, ≥ 4 ảnh nhiều góc, đối chiếu xác minh + cảnh báo ảnh do AI tạo (2026-12-13)
+### 15.36 Hạn chế đăng ký bằng số điện thoại bất kỳ — bước 1, chưa có OTP (2026-12-10)
+
+Trước đây `POST /api/auth/register` chỉ kiểm số dạng `0` + 9–10 chữ số → ai cũng đăng ký được bằng số
+của người khác, và script đăng ký hàng loạt chỉ vướng rate limit 3/giờ/IP. Chưa làm được OTP vì eSMS
+đang bị nhà mạng từ chối tin (docs/ket-qua-kiem-thu-va-hieu-nang.md, TC-12). Nhánh `feature/han-che-dang-ky-sdt`.
+- **Chỉ số di động Việt Nam:** `RegisterDto` regex `^0[35789]\d{8}$` (10 số, đầu 03/05/07/08/09), câu lỗi
+  tiếng Việt. Frontend `utils/soDienThoai.ts` chuẩn hoá (bỏ khoảng trắng/dấu, `+84`→`0`) và báo lỗi trước
+  khi gửi. `LoginDto`/`AdminCreateUserDto` CỐ Ý giữ regex cũ để tài khoản đã có vẫn đăng nhập được.
+- **CAPTCHA Cloudflare Turnstile** (miễn phí): `auth/captcha.service.ts` kiểm token qua `siteverify` TRƯỚC khi
+  đụng DB. Bật bằng `TURNSTILE_SECRET_KEY` (backend) + `VITE_TURNSTILE_SITE_KEY` (frontend) — phải bật CÙNG
+  LÚC; trống = tắt. Cloudflare không gọi được (mạng lỗi) → **cho qua** + log: chặn người dân tạo tài khoản lúc
+  thiên tai vì dịch vụ ngoài lỗi tệ hơn lọt vài tài khoản rác. Token dùng 1 lần — `TurnstileWidget.vue` tự xin
+  token mới sau mỗi lần gửi lỗi. CAPTCHA chỉ chặn bot, **không** chứng minh người dùng giữ số.
+- **Cờ `users.phone_verified`** (`gis/14-add-phone-verified.sql`): tự đăng ký → `false`; commander tạo ở trang
+  Người dùng → `true`; migration đặt `true` cho rescuer/commander đã có. `GET /api/sos`, `/api/sos/:id` trả
+  `victim_phone_verified`, socket `sos:new` trả `victimPhoneVerified` (sửa đủ 3 bản `socket-events.types.ts`).
+  Bảng điều phối, modal SOS, màn hình đội cứu hộ hiện nhãn vàng **"SĐT chưa xác minh"** khi cờ là `false`
+  (backend cũ không gửi cờ → không hiện). **Không chặn gửi SOS** (cùng lý do Mục 15.1 với `is_flagged`).
+- ⚠️ **Chạy `gis/14` trên Supabase TRƯỚC khi deploy backend này:** TypeORM SELECT mọi cột của entity `User`,
+  thiếu cột `phone_verified` là mọi truy vấn users lỗi 500 — đăng nhập hỏng hết.
+
+**Kiểm chứng (TDD đỏ → xanh):** BE 303 unit (thêm `captcha.service.spec.ts` 5 + đăng ký/SOS/users) + 62 e2e
+(`auth-register.e2e-spec.ts`: 4 số sai → 400, CAPTCHA sai → 400 không đụng DB), lint/build sạch. FE 434 test
+(thêm `soDienThoai.spec.ts`, 4 test `AuthModal`, 1 test nhãn ở `DashboardChiTietSos`), lint/build sạch.
+Thật: `CaptchaService` gọi Cloudflare với khoá thử `1x…AA` → qua, `2x…AA` → 400; Chrome headless + khoá thử
+site `1x00000000000000000000AA`: ô "Thành công!" hiện, số bàn `0212345678` bị chặn không gửi, `035 123 4567`
+gửi thành `0351234567` kèm token (API giả). `RescuerView.spec.ts` (đổi tiến độ) đỏ 1 lần khi chạy cả bộ
+song song, chạy riêng và chạy lại cả bộ 2 lần đều xanh — nghi chập chờn do thời gian, chưa điều tra.
+
+**Còn nợ:**
+- [ ] Chạy `gis/14` trên Supabase; tạo site Turnstile (khai báo tên miền Vercel), đặt 2 khoá trên Render + Vercel.
+- [ ] Chưa chạy với DB thật (cột chưa có trên Supabase) và chưa thử trên điện thoại thật.
+- [ ] Widget Turnstile rộng cố định 300 px — màn hình < 360 px có thể tràn modal.
+- [ ] Bước 2: OTP qua SMS/Zalo khi eSMS gửi được → `phone_verified = true`; tài khoản victim cũ vẫn `false`.
+- [ ] Trình duyệt không tải được script Cloudflare (bị chặn mạng) → không đăng ký được (backend chỉ cho qua khi
+  CHÍNH backend không gọi được Cloudflare).
+
+### 15.37 Phân loại mức độ khẩn cấp SOS cấp 1–4 (2026-12-13)
+
+Giảng viên yêu cầu phân tích sâu từng loại SOS theo mức độ (VD cháy, cháy rừng cấp 1–4). Nghiên cứu nguồn chính thống
++ bảng câu hỏi: `docs/phan-loai-muc-do-sos.md` (QĐ 18/2021/QĐ-TTg, NĐ 156/2018 Điều 46 cấp dự báo cháy rừng, START,
+MPDS...). Nhánh `feature/phan-loai-muc-do-sos` (cắt từ `main` `5c29c1b`, đã merge lại `main` sau PR #22 — Mục 15.36). TDD: mọi test mới viết trước, chạy đỏ rồi mới viết code.
+- **Thang 4 cấp:** 4 Nguy kịch · 3 Nghiêm trọng · 2 Trung bình · 1 Thấp. Cấp mặc định theo loại = đúng bảng cũ
+  (`sosMucDo.ts` trước đây) — SOS bỏ qua câu hỏi xếp y như trước, không ca nào bị hạ cấp.
+- **Câu hỏi hỏi SAU khi SOS đã gửi** (`SosPhanLoaiPanel.vue` trên `/map`), bỏ qua được (nhớ theo id SOS qua
+  `utils/khoLuuTru.ts`), không hiện khi SOS còn trong hàng đợi offline. Cháy hỏi "Cháy ở đâu?" trước (nhà/rừng — 2
+  bộ câu khác nhau, cháy rừng mặc định cấp 3); không thêm loại SOS mới. Có số người (≥ 3 → +1), nút gọi 114 (cháy) /
+  115 (y tế, đuối nước), sạt lở "chỉ chặn đường" gợi ý dùng báo cáo chặn đường.
+- **Backend tính cấp** (`backend/src/sos/triage/sos-triage.ts`, TS thuần): cấp cao nhất trong các câu có cấp đã chọn,
+  +1 mỗi câu "làm nặng thêm" và khi ≥ 3 người, tối đa 4. Frontend có bản sao `constants/sosPhanLoai.ts` chỉ để hiện
+  câu hỏi; `sosPhanLoai.spec.ts` import thẳng file backend — **sửa một bên mà quên bên kia là CI đỏ**.
+- **Điều phối chốt cấp** (`MucDoSosPanel.vue` trong modal Dashboard): thấy câu trả lời bằng câu chữ, chỉnh cấp + lý do.
+  Đã chỉnh tay thì nạn nhân trả lời lại cũng KHÔNG đổi cấp (vẫn lưu câu trả lời). Mọi thay đổi ghi `sos_timeline`
+  (`triage` / `severity_changed`) và phát `sos:severity-updated` (event riêng — handler `sos:updated` hiện toast).
+- **Chống bỏ quên ca cấp thấp** (chỉ hiển thị + xếp, không đổi DB): ca `pending` cấp 1 chờ ≥ 60 phút, cấp 2 chờ ≥ 30
+  phút được xếp như cấp trên, modal ghi rõ lý do. Dashboard đồng hồ 30 giây nên thứ tự tự đổi.
+- Rescuer thấy nhãn mức độ + số người trên thẻ nhiệm vụ. Nhãn `.muc-tag` chuyển lên `style.css` dùng chung.
+- **Thứ tự deploy:** chạy `gis/15-add-sos-severity.sql` trên Supabase TRƯỚC khi deploy backend. Cột `severity` cố ý
+  cho NULL để backend cũ vẫn INSERT được; frontend gặp NULL/thiếu thì lấy cấp mặc định theo loại.
+
+**Kiểm chứng:** BE 27 suite / 363 unit (`sos-triage.spec.ts` 55, `sos-severity.service.spec.ts` 13) + e2e
+`sos-severity` + `sos-socket` + `sos-team-route` 20/20 (HTTP thật, RolesGuard thật), lint/build sạch. FE 70 file /
+451 test, eslint + `vue-tsc` + build sạch. **Chưa chạy trên trình duyệt thật / DB thật** (chưa chạy `gis/15`).
+
+**Lỗi thật sau khi chạy `gis/15` (2026-12-13):** bấm "Gửi thông tin" → toast "Máy chủ đang gặp sự cố". Đọc ràng buộc trên
+DB thật (chỉ SELECT): CHECK của `severity_source` lưu `E'\r\ntriage'` — dòng SQL bị ngắt NGAY TRONG chuỗi lúc dán vào
+Supabase SQL Editor, nên mọi `UPDATE ... severity_source = 'triage'` bị DB từ chối → 500. File trong repo đúng, test
+không bắt được vì không chạy migration thật. Sửa: `gis/16-fix-severity-source-check.sql` (dựng lại ràng buộc, mỗi giá
+trị một dòng, cuối file tự kiểm). **Bài học:** dán migration xong thì đọc lại `pg_get_constraintdef` của các CHECK mới.
+
+**Còn nợ / giới hạn:**
+- [ ] Chạy `gis/16` trên Supabase (gis/15 đã chạy, nhưng ràng buộc bị hỏng như trên); thử trọn luồng trên điện thoại (gửi SOS → trả lời → Dashboard đổi cấp tức thì).
+- [ ] Câu trả lời do nạn nhân tự khai, có thể phóng đại — chỉ là cấp ban đầu, điều phối phải gọi xác minh.
+- [x] Chưa dùng cấp để chọn đội theo chuyên môn (`specialties`) hay gửi push riêng cho ca cấp 4 (tài liệu mục 6.3–6.4). — **Đã làm (2026-12-16, Mục 15.41)**, chỉ lúc tự phân công khi tạo SOS.
+- [ ] Ngưỡng nâng cấp 60/30 phút và câu hỏi chưa được giảng viên duyệt (4 câu hỏi ở tài liệu mục 9).
+
+### 15.38 Giao diện điện thoại + bỏ marker minh hoạ, thanh thống kê và bảng chú thích ở /map (2026-12-03)
+
+Nhánh `fix/giao-dien-dien-thoai`, chỉ frontend.
+- **Bỏ dữ liệu minh hoạ**: `stores/mapData.ts` không còn 5 "điểm tiếp nhận" và 3 "báo cáo sự cố" giả — bắt đầu
+  rỗng, chỉ có đội cứu hộ thật từ API (rescuer/commander). `useLeafletMap` vẽ lại lớp đội khi danh sách tải xong
+  (trước đây lớp dựng 1 lần lúc khởi tạo, chỉ đúng nhờ có sẵn dữ liệu giả). Test `mapData.spec.ts` (đỏ → xanh).
+- **Bỏ `MapStats` (thanh "N điểm hiển thị · 124 xã…") và `MapLegend` (bảng chú thích)** khỏi `/map` ở mọi màn hình,
+  xoá luôn 2 file + CSS. Nút zoom/"Vị trí của tôi" kéo lên ngay dưới thanh trên (margin 70px). Hệ quả: 2 tab
+  "Điểm cứu trợ"/"Báo cáo sự cố" của `/map` giờ rỗng với khách/victim (chỉ rescuer/commander thấy đội).
+- **Điện thoại (≤720px), khối cuối `style.css`**: thanh trên các trang làm việc = dòng tiêu đề + 1 hàng nút vuốt
+  ngang (trước xuống 3–4 dòng, tên người dùng gãy mỗi chữ một dòng); bảng người dùng cuộn ngang trong khung;
+  ô số liệu SOS 3 cột; dòng ghi công Leaflet 1 dòng chữ 10px. `MapTopBar`: tab không còn bị đẩy ra ngoài màn hình.
+  `QuickCallBar`: chỉ còn nút tròn 📞 trên điện thoại. Máy tính (≥721px) không đổi.
+- **"Vị trí của tôi" bị bảng thông tin che (điện thoại)**: trước đây căn chấm xanh vào giữa khung, mà bảng
+  (~240px, góc trên trái) phủ đúng giữa khung. Giờ `useViTriCuaToi.canGiua` đo bảng sau `nextTick` và đặt chấm vào
+  giữa phần trống bên dưới/bên phải (`utils/diemTranhVungChe.ts`, có test); máy tính bảng không chạm giữa → như cũ.
+- Kiểm chứng: 397 test, eslint, vue-tsc sạch; ảnh chụp Chrome headless 390×844 (8 trang) và 1366×768 (/map,
+  /dashboard, /users) với API giả. Chưa thử điện thoại thật.
+
+### 15.39 3 tab trên /map làm lại: Địa điểm, Cảnh báo đường, Đội cứu hộ (2026-12-16)
+
+Nhánh `feature/ban-do-tim-dia-diem`. Trước đây 3 tab "Ranh giới / Điểm cứu trợ / Báo cáo sự cố" chỉ bật/tắt lớp
+marker minh hoạ — sau Mục 15.38 (bỏ dữ liệu giả) gần như không làm gì. TDD: test viết trước, chạy đỏ rồi mới viết
+code (trừ `TimDiaDiem.spec.ts` — viết trước nhưng chưa chạy đỏ trước khi có component).
+- **Tab "Địa điểm"** (`components/map/TimDiaDiem.vue`, thay `ChonXaPhuong` trên `/map`; Dashboard vẫn dùng `ChonXaPhuong`):
+  gợi ý theo TỪNG CHỮ gõ, tìm không dấu, chạy cả khi mất mạng, từ file đóng gói `public/data/lamdong-places.json`
+  (10.209 địa điểm OSM: đường/hẻm, thôn, y tế, trường, chợ, cơ quan, du lịch, thờ tự; 0,5 MB, gzip ~155 KB; tải khi mở
+  ô tìm; service worker cache `place-data`). Sinh bằng `npm run build:places` (Overpass → lọc trong 124 xã → gộp đoạn
+  đường cùng tên trong xã). Chọn → bay tới (z17) + 1 chấm marker có tên; chọn xã → bay tới khung xã. **Không có số nhà**
+  (OSM Việt Nam gần như không có) — ghi rõ cuối ô tìm. Không ra kết quả → "Tìm rộng hơn" (cần đăng nhập) gọi
+  `GET /api/geocode/search` (`geocode/tim-dia-diem.service.ts`): ORS **Pelias** (`api.heigit.org/pelias/v1/search`, cùng
+  `ORS_API_KEY`, 3000 lượt/ngày), khoanh khung tỉnh, rồi `GisService.findWardCodes()` (1 câu SQL `unnest`) **lọc bỏ** kết
+  quả ngoài tỉnh — Pelias trả cả nơi trùng tên ở tỉnh khác. Cache 24 giờ, 20 lượt/phút/người. ⛔ KHÔNG dùng Nominatim
+  cho gợi ý theo chữ gõ: chính sách Nominatim cấm autocomplete, và DNS Viettel chặn `openstreetmap.org` (Mục 15.12).
+- **Tab "Cảnh báo đường"** (`components/map/CanhBaoDuongPanel.vue`): danh sách cảnh báo đã duyệt (cùng dữ liệu đang vẽ)
+  xếp gần tâm bản đồ nhất trước, bấm → bay tới; "Báo cáo của tôi" (trạng thái + ghi chú người duyệt); nút báo cáo mới.
+  Khách: mời đăng nhập. Nút nổi "Báo cáo sạt lở" ẩn ở tab này (bảng đã có nút). Điện thoại: bảng nằm ngay trên cụm SOS.
+  Khoảng cách đo từ **vị trí người dùng** (nút "Vị trí của tôi" phát `vi-tri`) → ghi "Cách bạn …". Chưa có vị trí thì đo
+  từ tâm bản đồ ("Cách tâm bản đồ …"), và tâm chỉ đổi khi kéo đi > 500 m (`capNhatDiemThamChieu`, `utils/geo.ts`) —
+  bản đầu cập nhật mỗi lần `moveend` nên zoom bằng con lăn (phóng quanh con trỏ, tâm dịch) làm nhảy số (người dùng báo).
+- **Tab "Đội cứu hộ"** (đổi tên "Điểm cứu trợ"): chỉ rescuer/commander thấy (`utils/lopBanDo.ts`); vai trò khác mở
+  `?layer=diem-cuutro` thì về tab Địa điểm.
+- 2 bảng mới luôn nền trắng → thêm `.cbd`, `.tim-dd` vào 3 danh sách "vùng luôn nền sáng" ở `style.css` (lộ ra khi chụp
+  ở chế độ tối: tiêu đề chữ kem trên nền trắng); `vungNenSang.spec.ts` khoá. Thẻ trang chủ (`FeatureCards.vue`) viết lại.
+
+**Kiểm chứng:** BE 379 unit + e2e `geocode` 8/8, lint/build sạch (`app.e2e-spec.ts` đỏ sẵn — cần DB). FE 495 test, lint
++ `vue-tsc` + build sạch. Thật: `findWardCodes` trên Supabase (chỉ SELECT); `GET /api/geocode/search?q=Thác Datanla` qua
+backend chạy máy với ORS thật → 4 kết quả trong tỉnh. Chrome headless (backend máy + DB thật, JWT ký tạm cho victim demo,
+đã xoá): 390×844 và 1366×768 — gợi ý "cho da lat" → Chợ Đà Lạt + chấm; danh sách cảnh báo xếp đúng, bấm bay tới;
+"nha tho con ga" không có trong file → "Tìm rộng hơn" trả kết quả máy chủ; nạn nhân không thấy tab Đội cứu hộ; 0 lỗi JS.
+
+**Còn nợ / giới hạn:**
+- [ ] Chưa thử trên điện thoại thật; file địa điểm chưa cập nhật định kỳ (chạy lại `build:places` khi cần).
+- [ ] Pelias đôi khi trả kết quả kém liên quan (VD "nha tho con ga" → "Nhà Thờ" ở xã khác) — chỉ là dự phòng.
+- [x] Tab "Đội cứu hộ" vẫn chỉ là lớp marker đội, chưa có bảng danh sách. — **Đã làm (2026-12-16, Mục 15.41).**
+
+### 15.40 Commander đổi đội cho SOS đã giao + dọn dữ liệu thử trên DB thật (2026-12-16)
+
+Nhánh `feature/doi-doi-cuu-ho`. TDD: test viết trước, chạy đỏ rồi mới viết code.
+- **`PATCH /api/sos/:id/reassign`** (commander, body `{ teamId, reason? }`, lý do ≤ 300 ký tự): trước đây `assign()` chỉ
+  nhận SOS `pending` nên SOS đã tự phân công (kể cả qua tuyến xuyên vùng cảnh báo — Mục 15.35) thì không giao lại được.
+  Chỉ đổi khi SOS `assigned`/`in_progress` (đội cũ chưa tới hiện trường); đội mới phải `available`; chọn lại đội cũ → 400.
+  SOS về `assigned` cho đội mới (đội mới bắt đầu từ đầu), đội mới `busy`, đội cũ về `available` NẾU không còn SOS nào
+  khác đang giao cho nó. UPDATE SOS có điều kiện `assigned_team_id = đội cũ AND status IN (assigned, in_progress)` —
+  hai người đổi cùng lúc hoặc đội cũ vừa báo "đã tới" → 409, không ghi đè. Timeline `reassigned`: "Đổi đội: A → B.
+  Lý do: …". Socket `sos:updated` có thêm `previousTeamId` (sửa đủ 3 bản `socket-events.types.ts`), gateway bắn thêm
+  phòng `team:{đội cũ}` → RescuerView đội cũ bỏ thẻ + toast "đã chuyển cho đội khác". Đội mới nhận Web Push. Xoá cache
+  tuyến đội của nạn nhân (Mục 15.35) để nạn nhân không thấy đường đội cũ thêm 25 giây.
+- FE: modal Dashboard có nút "Đổi đội…" cho SOS `assigned`/`in_progress` → ô lý do + danh sách đội rảnh gần nhất.
+- **Dọn DB thật (người dùng duyệt từng việc, 1 transaction):** gỡ 2 cảnh báo đỏ thử của "Test Commander" (`is_active=false`,
+  vẫn còn lịch sử); đặt lại mật khẩu 3 tài khoản demo (Mục 12) về `demo1234` (bcrypt cost 12, đã kiểm `compare`). Giữ báo
+  cáo chờ duyệt của người dùng. `gis/16` đã chạy từ trước (đọc lại `pg_get_constraintdef`: đúng) — không chạy lại.
+- Phần frontend do một fork chạy song song làm; lúc đó `sos.controller.ts` bị ghi route 2 lần — đã khôi phục và ghi lại 1 lần.
+
+**Kiểm chứng:** BE 391 unit + `test/sos-reassign.e2e-spec.ts` 5/5 (RolesGuard thật, UUID, ValidationPipe), lint/build sạch
+(`app.e2e-spec.ts` đỏ sẵn — cần DB). FE 500 test, eslint + build sạch. **Chưa thử trên trình duyệt / DB thật** (cần SOS thật
+đang giao — làm được với `SMS_DRY_RUN=true`).
+
+**Còn nợ:**
+- [ ] Thử thật: tạo SOS → tự giao đội A → đổi sang đội B; kiểm máy đội A mất thẻ, đội B nhận, nạn nhân thấy đường đội B.
+- [ ] Không có bước xác nhận trước khi đổi (bấm "Giao cho đội này" là đổi ngay).
+
+### 15.41 Nạn nhân nhận cập nhật qua socket + cấp 4 ưu tiên đội đúng chuyên môn + bảng Đội cứu hộ (2026-12-16)
+
+Nhánh `feature/dieu-phoi-muc-do-realtime` (cắt từ `feature/doi-doi-cuu-ho`). TDD: test viết trước, chạy đỏ rồi mới
+viết code. Không có migration.
+- **Nạn nhân nhận tức thì qua socket.** Trước đây phòng `sos:{id}` có trong mọi lần emit nhưng KHÔNG AI join (Mục 8,
+  15.27) — nạn nhân chỉ biết qua poll 20 giây. `SosGateway.handleConnection`: victim join `user:{id}` + `sos:{id}` cho
+  mọi SOS chưa kết thúc của mình (1 câu SELECT; tra DB lỗi → vẫn giữ kết nối, còn poll dự phòng). SOS vừa tạo:
+  `SosService.create()` gọi `gateway.vaoPhongSos(victimId, sosId)` (`server.in('user:{id}').socketsJoin`) — mọi máy
+  đang mở của nạn nhân vào phòng. FE `useSos.capNhatTuSocket`: đổi trạng thái hoặc ĐỔI ĐỘI (Mục 15.40) → tải lại
+  chi tiết + tuyến đội NGAY; đổi đội thì xoá tuyến/cờ "đang di chuyển" của đội cũ trước. Poll 20 giây giữ nguyên.
+- **Cấp 4 ưu tiên đội đúng chuyên môn** (`sos/chuyen-mon.ts`: lũ/đuối nước → `flood`, y tế → `medical`, tai nạn →
+  `accident`, cháy → `fire`, sạt lở → `landslide`). Lúc tự phân công, ca cấp 4: trong CÙNG bán kính xét trước các đội
+  có chuyên môn đó; đi được (đường sạch/chưa có cảnh báo) thì giao, timeline ghi "ưu tiên đội đúng chuyên môn". Không
+  có / bị chặn / chỉ có đường xuyên cảnh báo → chọn như cũ trên mọi đội của bán kính đó. **Không** vượt sang bán kính
+  xa hơn chỉ để tìm đội chuyên. ⚠️ Chỉ áp lúc TẠO SOS với cấp mặc định theo loại (đuối nước, cháy, sạt lở = 4);
+  nạn nhân trả lời câu hỏi nâng lên 4 SAU khi đã giao đội thì không đổi đội. DB demo: 3 đội đều `flood/medical/
+  accident`, chưa đội nào `fire`/`landslide` → 2 loại này luôn lùi về chọn như cũ.
+- **Push riêng cho chỉ huy khi ca cấp 4 chưa có đội**: `PushService.baoSosMoiChuaCoDoi(sosId, type, severity?)` —
+  cấp 4 tiêu đề "SOS NGUY KỊCH (cấp 4) chưa có đội nhận". Gửi khi tạo SOS cấp 4 không có đội, VÀ khi nạn nhân trả lời
+  (`/triage`) hoặc điều phối chỉnh (`/severity`) làm SOS `pending` chưa có đội lên cấp 4 từ cấp thấp hơn (vốn đã 4 →
+  không gửi lại). Cùng tag `sos-{id}` nên thay chỗ thông báo thường, không chồng 2 cái.
+- **Bảng "Đội cứu hộ"** (`components/map/DoiCuuHoPanel.vue`, tab Đội cứu hộ trên `/map`, chỉ rescuer/commander):
+  đếm sẵn sàng/đang bận, mỗi đội: trạng thái, cách bạn/tâm bản đồ (gần trước, chưa có GPS xuống cuối), nhiệm vụ đang
+  làm (loại + tiến độ), lần cập nhật cuối, trưởng đội + nút gọi; bấm → bay tới. `GET /api/rescue-teams` trả thêm
+  `updated_at`, `active_sos_id/type/status` (LEFT JOIN LATERAL SOS chưa kết thúc mới nhất; đã chạy thử chỉ đọc trên
+  Supabase). Store `mapData`: `doiCuuHo` (dữ liệu gốc), `diemCuuTro` thành computed, `capNhatViTriDoi` từ socket
+  `team:location-updated`; bảng đang mở thì tải lại mỗi 30 giây (socket không báo đổi trạng thái đội). `.dch` thêm vào 3
+  danh sách "vùng luôn nền sáng".
+
+**Kiểm chứng:** BE 405 unit + e2e 86 qua (`app.e2e-spec.ts` đỏ sẵn — cần DB; `sos-socket.e2e-spec.ts` thêm test Socket.IO
+THẬT: `vaoPhongSos` → máy nạn nhân nhận `sos:updated`), lint/build sạch. FE 510 test, eslint + build sạch. **Chưa thử trên
+trình duyệt** (bảng đội, nạn nhân nhận socket thật) và chưa thử push trên điện thoại.
+
+**Còn nợ:**
+- [ ] Ca lên cấp 4 sau khi đã giao đội: chưa gợi ý commander đổi sang đội đúng chuyên môn.
+- [ ] Gợi ý đội trong modal phân công tay (`GET /api/gis/nearest-teams`) chưa xếp theo chuyên môn.
+- [ ] `updated_at` của đội đổi cả khi đổi trạng thái, không riêng GPS — "cập nhật X phút trước" không hẳn là tuổi vị trí.
+
+---
+
+### 15.42 Báo cáo cộng đồng: chỉ chụp trên điện thoại, ≥ 4 ảnh nhiều góc, đối chiếu xác minh + cảnh báo ảnh do AI tạo (2026-12-13)
 
 Yêu cầu của người dùng: ảnh báo cáo chặn đường do 1 tấm chụp thì quá chủ quan → chỉ cho chụp trên điện thoại, **≥ 4
 ảnh ở 4 góc khác nhau** (hoặc quay 360°) để commander xác minh nhanh hơn; thêm bộ kiểm tra "ảnh có do AI tạo không" để
 **cảnh báo** commander. Nhánh `claude/festive-keller-m66jv4`.
 
 **Đã làm**
-- **Migration `gis/14-hazard-report-photos.sql` — ⚠️ cần tự chạy trên Supabase, SAU `11`** (agent không chạy migration):
+- **Migration `gis/17-hazard-report-photos.sql` — ⚠️ cần tự chạy trên Supabase, SAU `11`** (agent không chạy migration):
   bảng `hazard_report_images` (1 hàng/ảnh: `position` 1..8, `data` BYTEA ≤ 2MB, `sha256`, giờ chụp, hướng la bàn,
   toạ độ + sai số, `ai_signals`, `ai_score`, `ai_provider`; xoá theo báo cáo — `ON DELETE CASCADE`; RLS bật không
   policy) + 2 cột `hazard_reports.verification_level` (`ok|warn|risk`, `NULL` = báo cáo cũ) và `verification_flags`.
@@ -1885,7 +2096,7 @@ nút "Gọi khẩn cấp" nổi không che nút chụp ở khung 412×839. (Quy�
 - [ ] Không giới hạn tổng dung lượng ảnh lưu trong DB (mỗi ảnh ≤ 2MB × 8 ảnh/báo cáo, tối đa 5 báo cáo chờ/người) — theo dõi dung lượng Supabase.
 - [ ] Ngưỡng 30°/10 m/300 m/30 phút/10 phút là hằng số theo cảm tính hợp lý, chưa hiệu chỉnh bằng dữ liệu hiện trường.
 
-### 15.37 Chọn phương tiện cho tuyến đường: ô tô, xe máy, đi bộ (2026-12-20)
+### 15.43 Chọn phương tiện cho tuyến đường: ô tô, xe máy, đi bộ (2026-12-20)
 
 Yêu cầu: "làm phần đường cho xe ô tô, xe máy và đi bộ". Trước đây `RoutingService` cố định `driving-car`. Nay rescuer chọn
 phương tiện ở màn hình nhiệm vụ, tuyến + thời gian tính lại theo lựa chọn. Nhánh `claude/festive-keller-m66jv4`.
@@ -1902,7 +2113,7 @@ phương tiện ở màn hình nhiệm vụ, tuyến + thời gian tính lại t
   phương tiện; nhánh "không có đường tránh → thử lại không né, cờ `crosses_hazard`" (Mục 15.35) giữ nguyên `avoid_features`
   của xe máy khi thử lại (chỉ bỏ `avoid_polygons`).
 - **Chọn đội tự động** (`estimateTravel`, `pickBestTeamByRoad`) và **đường nạn nhân xem đội tới** (`/api/sos/:id/team-route`)
-  ban đầu tính theo Ô TÔ vì chưa lưu phương tiện của đội lên server. ⚠️ **Đã sửa cùng ngày — xem Mục 15.38** (cột
+  ban đầu tính theo Ô TÔ vì chưa lưu phương tiện của đội lên server. ⚠️ **Đã sửa cùng ngày — xem Mục 15.44** (cột
   `rescue_teams.vehicle`); dòng này giữ làm lịch sử.
 - Frontend: `RescuerView.vue` có thanh radio "Ô tô | Xe máy | Đi bộ" (`role="radiogroup"`, nút cao 44px, chữ 14px), đổi
   phương tiện → xoá tuyến cũ ngay + tải lại; lựa chọn nhớ ở localStorage `rescue.phuongTien` qua `utils/khoLuuTru.ts` (tuỳ
@@ -1915,7 +2126,7 @@ phương tiện ở màn hình nhiệm vụ, tuyến + thời gian tính lại t
   (`route.profile`), không theo lựa chọn hiện tại.
 
 **Giới hạn — nói thẳng, đừng để hội đồng/người dùng hiểu sai**
-- ⚠️ **Đã giải quyết một phần ở Mục 15.38 (Valhalla): đoạn này mô tả trạng thái KHI CHƯA cấu hình Valhalla — đó vẫn là
+- ⚠️ **Đã giải quyết một phần ở Mục 15.44 (Valhalla): đoạn này mô tả trạng thái KHI CHƯA cấu hình Valhalla — đó vẫn là
   hành vi dự phòng.** **Xe máy KHÔNG phải tuyến xe máy thật.** Không tìm thấy profile xe máy trong ORS (các profile: `driving-car`,
   `driving-hgv`, `cycling-*`, `foot-*`, `wheelchair`). Xấp xỉ = đường ô tô tránh cao tốc. Hệ quả: (1) bỏ sót lối nhỏ/hẻm mà
   xe máy đi được còn ô tô thì không → tuyến có thể dài hơn thực tế; (2) thời gian theo tốc độ ô tô → chỉ để tham khảo.
@@ -1933,7 +2144,7 @@ phương tiện ở màn hình nhiệm vụ, tuyến + thời gian tính lại t
   `ROUTE_PROFILE_SPECS` không gửi tham số này cho đi bộ. Né vùng cảnh báo qua `RoutingService` với cả 3 phương tiện:
   vùng 150 m và 600 m đặt giữa tuyến → ô tô/xe máy đi vòng 18,2 → 20,4 km, đi bộ 20,5 → 18,7 km (đi bộ có đường tắt
   không đi qua vùng đó); `estimateTravel` xe máy 18.155 m / 1.911 s. **Giới hạn của phép thử:** xe máy qua ORS vẫn chỉ là
-  xấp xỉ (đường ô tô tránh cao tốc, thời gian theo tốc độ ô tô) — muốn đúng nghĩa dùng Valhalla (Mục 15.38).
+  xấp xỉ (đường ô tô tránh cao tốc, thời gian theo tốc độ ô tô) — muốn đúng nghĩa dùng Valhalla (Mục 15.44).
   ⚠️ Key đã được dán vào khung chat nên coi như đã lộ ra ngoài repo: **nên tạo key mới trên openrouteservice.org rồi huỷ
   key cũ** trước khi demo. Key không được ghi vào file nào và không commit (đã `grep` toàn repo).
 - Đi bộ trên ORS miễn phí có giới hạn khoảng cách mỗi lượt (mặc định ~100 km); tuyến dài hơn sẽ báo lỗi và rơi vào `503`.
@@ -1948,16 +2159,16 @@ ghi "theo đường ô tô / đi xe máy (ước tính) / đi bộ", ghi chú xe
 
 **Còn nợ**
 - [x] Thử `avoid_features: ["highways"]` và `foot-walking` với `ORS_API_KEY` thật — **xong 2026-12-20, xem bullet trên.** Chưa thử trên điện thoại thật.
-- [x] Lưu phương tiện của đội lên server — **xong, Mục 15.38.**
-- [x] Xe máy đúng nghĩa (Valhalla `motorcycle`) — **xong phần mã, Mục 15.38** (cần chọn nhà cung cấp + cấu hình thì mới có hiệu lực).
+- [x] Lưu phương tiện của đội lên server — **xong, Mục 15.44.**
+- [x] Xe máy đúng nghĩa (Valhalla `motorcycle`) — **xong phần mã, Mục 15.44** (cần chọn nhà cung cấp + cấu hình thì mới có hiệu lực).
 - [ ] Ngưỡng đọc hướng dẫn rẽ cho đi bộ.
 
-### 15.38 Phương tiện của đội lưu trên server + xe máy đúng nghĩa qua Valhalla (2026-12-20)
+### 15.44 Phương tiện của đội lưu trên server + xe máy đúng nghĩa qua Valhalla (2026-12-20)
 
-Hoàn thành 3 việc còn nợ của Mục 15.37: (1) chọn đội tự động và đường nạn nhân xem đội tới phải tính theo phương tiện đội đi,
+Hoàn thành 3 việc còn nợ của Mục 15.43: (1) chọn đội tự động và đường nạn nhân xem đội tới phải tính theo phương tiện đội đi,
 không mặc định ô tô; (2) xe máy đúng nghĩa; (3) thử với key thật. Nhánh `claude/festive-keller-m66jv4`.
 
-**1. Phương tiện của đội — cột `rescue_teams.vehicle` (`gis/15-add-team-vehicle.sql`)**
+**1. Phương tiện của đội — cột `rescue_teams.vehicle` (`gis/18-add-team-vehicle.sql`)**
 - ⚠️ **Migration cần tự chạy trên Supabase, SAU `14`, và PHẢI chạy TRƯỚC khi triển khai backend mới**: `GisService.findNearestTeams`
   và `GET /api/rescue-teams` đọc `rt.vehicle`, thiếu cột thì lỗi 500. Phần tạo SOS được bọc để lỗi chọn đội không làm mất SOS
   (SOS giữ `pending` + ghi log) và `findTeamRoute` tự lùi về ô tô nếu không đọc được phương tiện — nhưng đừng dựa vào đó.
@@ -1971,7 +2182,7 @@ không mặc định ô tô; (2) xe máy đúng nghĩa; (3) thử với key th�
 - ORS bản miễn phí không có profile xe máy; Valhalla có `costing: motorcycle` (BETA, theo thẻ truy cập OSM nên cao tốc gắn
   `motorcycle=no` — kiểu cao tốc Việt Nam — tự bị tránh, không cần danh sách tay).
 - Bật bằng biến môi trường `VALHALLA_ROUTE_URL` (URL đầy đủ của action `route`, chỉ `https`) và `VALHALLA_API_KEY` (tuỳ chọn, gửi qua
-  `api_key`). Chưa đặt URL → `profile=motorcycle` chạy như Mục 15.37 (ORS xấp xỉ, `profile_approximate: true`). Trang Hệ thống có dòng
+  `api_key`). Chưa đặt URL → `profile=motorcycle` chạy như Mục 15.43 (ORS xấp xỉ, `profile_approximate: true`). Trang Hệ thống có dòng
   "Tuyến xe máy (Valhalla)".
 - Chỉ xe máy dùng Valhalla; ô tô/đi bộ luôn ORS. `RoutingService` chuẩn hoá cả hai nhà cung cấp về `NormalizedRoute`
   (`route.types.ts`); logic chung "không có đường tránh cảnh báo → thử lại không né + `crosses_hazard`" dùng cho cả hai.
@@ -2012,19 +2223,27 @@ Máy chủ Valhalla công cộng (nếu dùng) không có SLA, điều khoản c
   `DashboardView` ghi phương tiện từng đội ("Ô tô" / "Xe máy" / "Đi bộ"; backend cũ chưa có `vehicle` thì không ghi gì), `NearestTeam.vehicle?` có
   ở type frontend; `phuongTien.spec.ts` khoá tốc độ FE trùng backend. ⚠️ ETA vẫn là **đường chim bay** chia tốc độ, không phải tuyến thật — chỉ để
   chỉ huy so sánh nhanh; danh sách vẫn **xếp theo khoảng cách** (không xếp theo ETA), nên đội đi bộ ở gần có thể đứng trước đội ô tô ở xa hơn — chỉ huy
-  nhìn ETA để chọn. Query `updateLocation` giờ đọc `rescue_teams.vehicle` nên **phụ thuộc migration `gis/15`** như `findNearestTeams` (chạy `gis/15` trước khi deploy).
+  nhìn ETA để chọn. Query `updateLocation` giờ đọc `rescue_teams.vehicle` nên **phụ thuộc migration `gis/18`** như `findNearestTeams` (chạy `gis/18` trước khi deploy).
 - [x] Cache RAM 25 giây của `team-route` tách theo phương tiện — **xong (2026-12-20)**: `findTeamRoute` tra `vehicle` của đội TRƯỚC khi xét cache
   (1 truy vấn khoá chính, nhẹ), entry cache nhớ `profile`; đổi phương tiện trong 25 giây thì tính lại ngay, cùng phương tiện vẫn dùng cache (không tốn
   thêm lượt ORS).
 
 ---
 
-*Phiên bản: 2.28.2 — Cập nhật: 2026-12-20 (Mục 15.38 — ETA của chỉ huy (danh sách đội gợi ý + `estimatedArrival` qua socket) tính theo phương tiện của đội, modal phân công hiện phương tiện, cache tuyến đội → nạn nhân tách theo phương tiện)*
-*Phiên bản: 2.28.1 — Cập nhật: 2026-12-20 (Mục 15.37 — đã kiểm chứng `avoid_features:["highways"]` (xe máy xấp xỉ) và `foot-walking` với ORS thật; ghi kết quả đo + nhắc đổi key đã lộ trong chat)*
-*Phiên bản: 2.28.0 — Cập nhật: 2026-12-20 (Mục 15.38 — phương tiện của đội lưu trên server (migration `gis/15-add-team-vehicle.sql`, `PATCH /api/rescue-teams/:id/vehicle`) để chọn đội + đường nạn nhân xem tính đúng; xe máy đúng nghĩa qua Valhalla (`VALHALLA_ROUTE_URL`), chỉ dẫn rẽ tiếng Việt tự sinh, kiểm chứng với động cơ Valhalla thật trên mạng đường giả)*
-*Phiên bản: 2.27.0 — Cập nhật: 2026-12-20 (Mục 15.37 — chọn phương tiện cho tuyến đường: ô tô / xe máy (xấp xỉ: đường ô tô tránh cao tốc) / đi bộ, `GET /api/routing/route?profile=`, thanh chọn ở màn hình rescuer, danh sách trắng chống ghép tên profile vào URL ORS)*
-*Phiên bản: 2.26.0 — Cập nhật: 2026-12-13 (Mục 15.36 — báo cáo cộng đồng: chỉ chụp trên điện thoại, bắt buộc ≥ 4 ảnh nhiều góc có la bàn + GPS, đối chiếu xác minh `ok|warn|risk` cho commander, quét metadata ảnh AI + cổng cắm bộ chấm điểm ngoài; migration `gis/14-hazard-report-photos.sql`)*
+*Phiên bản: 2.32.0 — Cập nhật: 2026-12-20 (merge `main` vào nhánh `claude/festive-keller-m66jv4`: mục của nhánh đổi số 15.36–15.38 → 15.42–15.44, migration của nhánh đổi `gis/14`/`gis/15` → `gis/17`/`gis/18` vì main đã dùng 14–16; tự phân công theo phương tiện giữ nguyên cùng chuyên môn cấp 4 và ghi đội trong transaction; khoá cache tuyến đội→nạn nhân gồm đội + phương tiện + vị trí đội)*
+*Phiên bản: 2.31.0 — Cập nhật: 2026-12-16 (Mục 15.41 — nạn nhân nhận `sos:updated` qua phòng `sos:{id}`; cấp 4 ưu tiên đội đúng chuyên môn + push NGUY KỊCH cho chỉ huy; bảng Đội cứu hộ trên /map)*
+*Phiên bản: 2.30.0 — Cập nhật: 2026-12-16 (Mục 15.40 — `PATCH /api/sos/:id/reassign` commander đổi đội cho SOS đã giao; dọn cảnh báo thử + đặt lại mật khẩu demo trên DB thật)*
+*Phiên bản: 2.29.0 — Cập nhật: 2026-12-16 (Mục 15.39 — tab Địa điểm tìm theo từng chữ gõ từ file OSM + dự phòng `GET /api/geocode/search` (ORS Pelias), tab Cảnh báo đường, tab Đội cứu hộ chỉ rescuer/commander)*
+*Phiên bản: 2.28.0 — Cập nhật: 2026-12-15 (Mục 15.38, merge PR #24 — đổi số từ 15.35 — giao diện điện thoại; bỏ marker minh hoạ, MapStats, MapLegend)*
+*Phiên bản: 2.27.0 — Cập nhật: 2026-12-13 (Mục 15.37 — mức độ khẩn cấp SOS cấp 1–4: câu hỏi nhanh sau khi gửi, điều phối chỉnh cấp, `PATCH /api/sos/:id/triage|severity`, socket `sos:severity-updated`, migration `gis/15`)*
+*Phiên bản: 2.26.0 — Cập nhật: 2026-12-10 (Mục 15.36 — đăng ký chỉ nhận số di động VN, CAPTCHA Turnstile, cờ `phone_verified` + nhãn "SĐT chưa xác minh" trên thẻ SOS)*
+*(Nhánh claude/festive-keller, số mục cũ)* *Phiên bản: 2.28.2 — Cập nhật: 2026-12-20 (Mục 15.38 — ETA của chỉ huy (danh sách đội gợi ý + `estimatedArrival` qua socket) tính theo phương tiện của đội, modal phân công hiện phương tiện, cache tuyến đội → nạn nhân tách theo phương tiện)*
+*(Nhánh claude/festive-keller, số mục cũ)* *Phiên bản: 2.28.1 — Cập nhật: 2026-12-20 (Mục 15.37 — đã kiểm chứng `avoid_features:["highways"]` (xe máy xấp xỉ) và `foot-walking` với ORS thật; ghi kết quả đo + nhắc đổi key đã lộ trong chat)*
+*(Nhánh claude/festive-keller, số mục cũ)* *Phiên bản: 2.28.0 — Cập nhật: 2026-12-20 (Mục 15.38 — phương tiện của đội lưu trên server (migration `gis/15-add-team-vehicle.sql`, `PATCH /api/rescue-teams/:id/vehicle`) để chọn đội + đường nạn nhân xem tính đúng; xe máy đúng nghĩa qua Valhalla (`VALHALLA_ROUTE_URL`), chỉ dẫn rẽ tiếng Việt tự sinh, kiểm chứng với động cơ Valhalla thật trên mạng đường giả)*
+*(Nhánh claude/festive-keller, số mục cũ)* *Phiên bản: 2.27.0 — Cập nhật: 2026-12-20 (Mục 15.37 — chọn phương tiện cho tuyến đường: ô tô / xe máy (xấp xỉ: đường ô tô tránh cao tốc) / đi bộ, `GET /api/routing/route?profile=`, thanh chọn ở màn hình rescuer, danh sách trắng chống ghép tên profile vào URL ORS)*
+*(Nhánh claude/festive-keller, số mục cũ)* *Phiên bản: 2.26.0 — Cập nhật: 2026-12-13 (Mục 15.36 — báo cáo cộng đồng: chỉ chụp trên điện thoại, bắt buộc ≥ 4 ảnh nhiều góc có la bàn + GPS, đối chiếu xác minh `ok|warn|risk` cho commander, quét metadata ảnh AI + cổng cắm bộ chấm điểm ngoài; migration `gis/14-hazard-report-photos.sql`)*
 *Phiên bản: 2.25.0 — Cập nhật: 2026-12-10 (Mục 15.35 — khi cảnh báo chặn mất lối ra: rescuer vẫn có đường bộ (cam, xuyên vùng cảnh báo) thay vì đường chim bay, auto-assign không bỏ SOS `pending`, nạn nhân thấy đường + thời gian đội tới qua `GET /api/sos/:id/team-route`)*
+
 *Phiên bản: 2.24.0 — Cập nhật: 2026-11-26 (merge PR #15 với main: mục của PR đổi số 15.28–15.30 → 15.32–15.34; tra tên đường chuyển qua backend `GET /api/geocode/reverse`)*
 *Phiên bản: 2.23.0 — Cập nhật: 2026-11-25 (Mục 15.31 — nguồn tile chính Stadia Maps `outdoors`, openstreetmap.fr dự phòng qua cầu dao chung với proxy)*
 *Phiên bản: 2.22.0 — Cập nhật: 2026-11-25 (Mục 15.30 — chia sẻ phiên đăng nhập giữa các tab qua BroadcastChannel; ghi lý do không dùng cookie httpOnly với tên miền mặc định)*

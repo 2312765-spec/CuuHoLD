@@ -44,6 +44,7 @@ Biến môi trường (Environment):
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | khoá mới + `mailto:<email nhóm>` |
 | `TILE_PROXY_USER_AGENT` | (tuỳ chọn) chỉ cần khi bật proxy tile — VD `ten-ung-dung/1.0 (mailto:<email nhóm>)` |
 | `GEOCODE_USER_AGENT` | (tuỳ chọn) User-Agent gửi Nominatim khi tra tên đường; trống → dùng `TILE_PROXY_USER_AGENT` |
+| `TURNSTILE_SECRET_KEY` | (tuỳ chọn) khoá bí mật Cloudflare Turnstile — CAPTCHA form đăng ký (CLAUDE.md Mục 15.36). Trống = tắt |
 
 Kiểm tra: `curl https://<be>.onrender.com/api/health` → `"database": "up"`. Log Render phải có dòng
 cảnh báo `SMS DRY RUN` lúc khởi động.
@@ -58,6 +59,9 @@ cảnh báo `SMS DRY RUN` lúc khởi động.
 - **Nguồn tile Stadia Maps** (CLAUDE.md Mục 15.31): `VITE_TILE_STADIA=true` + `VITE_STADIA_API_KEY=<key>`
   (key lấy ở Stadia → Client Dashboard → Property). Key nằm trong bundle — đặt giới hạn tên miền phía
   Stadia. Stadia lỗi/hết hạn mức → tự chuyển sang openstreetmap.fr. Bật Stadia thì để proxy tile tắt.
+- **CAPTCHA đăng ký** (CLAUDE.md Mục 15.36): `VITE_TURNSTILE_SITE_KEY=<site key>` — tạo ở Cloudflare →
+  Turnstile, khai báo tên miền Vercel. Đặt CÙNG LÚC với `TURNSTILE_SECRET_KEY` trên Render: chỉ có
+  khoá bí mật mà frontend chưa có site key thì mọi lượt đăng ký bị `400`.
 - FE và BE **phải** ở 2 tên miền khác nhau: rewrite của Vercel không proxy được WebSocket, Socket.IO
   nối thẳng tới Render.
 

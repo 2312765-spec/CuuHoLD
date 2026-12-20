@@ -18,7 +18,7 @@ import type { ValhallaManeuverLike } from './vietnamese-instructions';
 // Hợp đồng với tài liệu API Valhalla (đã đối chiếu): request {locations:[{lat,lon}], costing, exclude_polygons,
 // units, directions_type}; response trip.summary{length km, time s}, trip.legs[0].shape (polyline precision 6),
 // legs[0].maneuvers[]{type, street_names, length km, begin_shape_index}; lỗi HTTP 400 kèm error_code.
-// ⚠️ Mới kiểm với mô phỏng theo tài liệu, CHƯA gọi máy chủ Valhalla thật nào (CLAUDE.md Mục 15.38).
+// ⚠️ Mới kiểm với mô phỏng theo tài liệu, CHƯA gọi máy chủ Valhalla thật nào (CLAUDE.md Mục 15.44).
 
 const TIMEOUT_MS = 8000;
 

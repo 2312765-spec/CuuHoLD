@@ -41,7 +41,7 @@ export class RescueTeam {
 
   @Column({ default: 'offline' }) status: RescueTeamStatus;
 
-  // Phương tiện của đội (gis/15): quyết định đường/thời gian đến khi chọn đội tự động và khi nạn nhân xem đội đang tới.
+  // Phương tiện của đội (gis/18): quyết định đường/thời gian đến khi chọn đội tự động và khi nạn nhân xem đội đang tới.
   @Column({ type: 'varchar', length: 12, default: 'car' })
   vehicle: RouteProfile;
 

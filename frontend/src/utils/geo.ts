@@ -32,3 +32,12 @@ export function dinhDangKhoangCach(met: number): string {
   if (Math.round(met) < 1000) return `${Math.round(met)} m`
   return `${(met / 1000).toFixed(1)} km`
 }
+
+// Tâm bản đồ làm điểm đo khoảng cách (khi chưa có vị trí người dùng): chỉ đổi khi dời xa hơn
+// ngưỡng. Zoom bằng con lăn/hai ngón phóng quanh con trỏ nên tâm dịch đi vài trăm mét — nếu cập
+// nhật mỗi lần thì khoảng cách trong danh sách nhảy số dù người dùng chỉ zoom.
+export const NGUONG_DOI_DIEM_THAM_CHIEU_M = 500
+export function capNhatDiemThamChieu(cu: ToaDo | null, moi: ToaDo): ToaDo {
+  if (!cu || khoangCachMet(cu, moi) > NGUONG_DOI_DIEM_THAM_CHIEU_M) return moi
+  return cu
+}

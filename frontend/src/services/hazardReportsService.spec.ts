@@ -1,4 +1,4 @@
-// Báo cáo cộng đồng nhiều ảnh — khoá cấu hình request (CLAUDE.md Mục 15.36):
+// Báo cáo cộng đồng nhiều ảnh — khoá cấu hình request (CLAUDE.md Mục 15.42):
 // http.ts đặt mặc định Content-Type: application/json; axios 1.x gặp FormData + header JSON sẽ tự đổi
 // FormData thành JSON → mọi ảnh biến mất mà KHÔNG báo lỗi. Nên phải ghi rõ multipart.
 import { describe, it, expect, vi, beforeEach } from 'vitest'

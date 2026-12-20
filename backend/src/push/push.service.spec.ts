@@ -184,6 +184,23 @@ describe('PushService', () => {
       );
     });
 
+    it('ca cấp 4 (nguy kịch) chưa có đội → tiêu đề nói rõ NGUY KỊCH', async () => {
+      dataSource.query.mockResolvedValueOnce([{ id: 'c1' }]);
+      await service.baoSosMoiChuaCoDoi('sos-1', 'fire', 4);
+      const [, tin] = gui.mock.calls[0];
+      expect(tin.title).toContain('NGUY KỊCH');
+      expect(tin.tag).toBe('sos-sos-1');
+    });
+
+    it('ca dưới cấp 4 → tiêu đề thường', async () => {
+      dataSource.query.mockResolvedValueOnce([{ id: 'c1' }]);
+      await service.baoSosMoiChuaCoDoi('sos-1', 'flood', 3);
+      expect(gui).toHaveBeenCalledWith(
+        ['c1'],
+        expect.objectContaining({ title: 'SOS mới chưa có đội nhận' }),
+      );
+    });
+
     it('đội được giao nhiệm vụ → trưởng đội, mở /rescuer', async () => {
       dataSource.query.mockResolvedValueOnce([{ leader_id: 'r1' }]);
       await service.baoDoiDuocGiao('sos-1', 'team-1', 'medical');

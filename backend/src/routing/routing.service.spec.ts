@@ -853,7 +853,7 @@ describe('RoutingService — phương tiện di chuyển', () => {
   });
 });
 
-// Mỗi đội có phương tiện riêng (rescue_teams.vehicle, CLAUDE.md Mục 15.38): chọn đội tự động phải tính thời gian
+// Mỗi đội có phương tiện riêng (rescue_teams.vehicle, CLAUDE.md Mục 15.44): chọn đội tự động phải tính thời gian
 // đi theo ĐÚNG phương tiện của từng đội, không mặc định ô tô.
 describe('RoutingService.pickBestTeamByRoad — phương tiện từng đội', () => {
   const AVOID = {
@@ -1017,7 +1017,7 @@ describe('RoutingService.estimateTravel — phương tiện', () => {
   });
 });
 
-// Xe máy ĐÚNG NGHĨA qua Valhalla (CLAUDE.md Mục 15.38): chỉ khi đã cấu hình VALHALLA_ROUTE_URL. Lỗi Valhalla → lùi về
+// Xe máy ĐÚNG NGHĨA qua Valhalla (CLAUDE.md Mục 15.44): chỉ khi đã cấu hình VALHALLA_ROUTE_URL. Lỗi Valhalla → lùi về
 // ORS xấp xỉ (có cờ profile_approximate) chứ không để rescuer mất đường; ô tô/đi bộ không bao giờ chạm Valhalla.
 describe('RoutingService — xe máy qua Valhalla', () => {
   const AVOID = {

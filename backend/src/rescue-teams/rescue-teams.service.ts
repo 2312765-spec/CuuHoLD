@@ -12,6 +12,7 @@ import type { TeamLocationPayload } from '../common/socket-events.types';
 import type { RescueTeamStatus } from './rescue-team.entity';
 import { estimateEtaMinutes, isRouteProfile } from '../routing/route-profile';
 import type { RouteProfile } from '../routing/route-profile';
+import type { SosStatus, SosType } from '../sos/sos.entity';
 
 export interface RescueTeamListRow {
   id: string;
@@ -19,13 +20,18 @@ export interface RescueTeamListRow {
   status: RescueTeamStatus;
   specialties: string[];
   ward_code: string;
-  // Phương tiện của đội (gis/15) — dùng chọn đội tự động và đường nạn nhân xem.
+  // Phương tiện của đội (gis/18) — dùng chọn đội tự động và đường nạn nhân xem.
   vehicle: RouteProfile;
   lat: number | null;
   lng: number | null;
   leader_id: string;
   leader_name: string;
   leader_phone: string;
+  updated_at: Date;
+  // Nhiệm vụ đang làm (SOS chưa kết thúc mới nhất giao cho đội) — null khi đội rảnh (Mục 15.41).
+  active_sos_id: string | null;
+  active_sos_type: SosType | null;
+  active_sos_status: SosStatus | null;
 }
 
 export interface UpdateTeamLocationResult {
@@ -77,8 +83,17 @@ export class RescueTeamsService {
         ST_Y(rt.current_location::geometry) AS lat,
         ST_X(rt.current_location::geometry) AS lng,
         rt.leader_id AS leader_id,
-        u.name AS leader_name, u.phone AS leader_phone
+        u.name AS leader_name, u.phone AS leader_phone,
+        rt.updated_at,
+        nv.id AS active_sos_id, nv.type AS active_sos_type, nv.status AS active_sos_status
       FROM rescue_teams rt JOIN users u ON u.id = rt.leader_id
+      LEFT JOIN LATERAL (
+        SELECT s.id, s.type, s.status FROM sos_requests s
+        WHERE s.assigned_team_id = rt.id
+          AND s.status NOT IN ('resolved', 'cancelled', 'false_alarm')
+        ORDER BY s.created_at DESC
+        LIMIT 1
+      ) nv ON true
       ORDER BY rt.name
     `);
   }
@@ -173,7 +188,7 @@ export class RescueTeamsService {
   }
 
   // Trưởng đội đặt phương tiện của đội (ô tô / xe máy / đi bộ). Lưu trên server để chọn đội tự động và đường nạn
-  // nhìn thấy tính đúng phương tiện (CLAUDE.md Mục 15.38). Ownership giống updateLocation/updateStatus.
+  // nhìn thấy tính đúng phương tiện (CLAUDE.md Mục 15.44). Ownership giống updateLocation/updateStatus.
   async updateVehicle(
     teamId: string,
     vehicle: RouteProfile,

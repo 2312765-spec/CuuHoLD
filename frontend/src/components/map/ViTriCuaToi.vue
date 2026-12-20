@@ -22,13 +22,20 @@ const props = withDefaults(
 // khi bản đồ đã huỷ). Đối tượng Leaflet luôn dùng bản gốc.
 const mapGoc = computed(() => (props.map ? toRaw(props.map) : null))
 
+const khung = shallowRef<HTMLElement | null>(null)
+
 const viTri = useViTriCuaToi(
   mapGoc,
-  props.nguonNgoai === undefined ? undefined : toRef(props, 'nguonNgoai')
+  props.nguonNgoai === undefined ? undefined : toRef(props, 'nguonNgoai'),
+  () => khung.value
 )
 const { daBat, dangLay, loi, dangTheoDoi, dangChinh, doChinhXacThap, viTriChinhTay } = viTri
 
-const khung = shallowRef<HTMLElement | null>(null)
+// Báo vị trí đang hiển thị (GPS hoặc đã chỉnh tay) ra ngoài — MapView dùng để đo khoảng cách
+// danh sách cảnh báo từ chỗ người dùng. Chỉ ở trong trình duyệt, không gửi đi đâu.
+const emit = defineEmits<{ 'vi-tri': [toaDo: { lat: number; lng: number } | null] }>()
+watch(viTri.viTriHienThi, (d) => emit('vi-tri', d ? { lat: d.lat, lng: d.lng } : null))
+
 let control: L.Control | null = null
 
 watch(

@@ -41,6 +41,11 @@ export class User {
   @Column({ name: 'is_flagged', default: false })
   isFlagged: boolean;
 
+  // gis/14: false = số điện thoại chưa được xác minh là của người đăng ký (đăng ký công khai
+  // chưa có OTP). Chỉ để chỉ huy biết nên gọi lại xác nhận — KHÔNG chặn gửi SOS.
+  @Column({ name: 'phone_verified', default: false })
+  phoneVerified: boolean;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

@@ -1,4 +1,4 @@
--- gis/14-hazard-report-photos.sql
+-- gis/17-hazard-report-photos.sql
 -- Báo cáo sạt lở/chặn đường: từ 1 ảnh → NHIỀU ảnh (≥ 4 góc) kèm dữ liệu đo lúc chụp và kết quả
 -- xác minh. Chạy SAU 11-hazard-reports-dedupe.sql. Chỉ THÊM (IF NOT EXISTS) — không đổi/xoá dữ liệu
 -- cũ: báo cáo cũ vẫn giữ ảnh trong hazard_reports.image_data và vẫn xem được bình thường.

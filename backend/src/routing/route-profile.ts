@@ -1,4 +1,4 @@
-// Phương tiện di chuyển của tuyến đường (CLAUDE.md Mục 15.37). Tên phía app (`car`/`motorcycle`/`foot`)
+// Phương tiện di chuyển của tuyến đường (CLAUDE.md Mục 15.43). Tên phía app (`car`/`motorcycle`/`foot`)
 // KHÁC tên profile của OpenRouteService — client chỉ được chọn trong danh sách này, còn tên profile ORS
 // (đi vào ĐƯỜNG DẪN URL gọi ORS) luôn tra từ bảng bên dưới, KHÔNG BAO GIỜ ghép từ chuỗi client gửi.
 
@@ -51,7 +51,7 @@ export const ROUTE_PROFILE_SPEED_KMH: Record<RouteProfile, number> = {
 };
 
 // Số phút ước tính đi hết `distanceMeters` mét theo đường chim bay bằng phương tiện `vehicle`, làm tròn phút gần
-// nhất. Phương tiện thiếu/lạ (dữ liệu cũ chưa chạy gis/15, chuỗi lạ) → tính như ô tô, giữ đúng hành vi trước đây.
+// nhất. Phương tiện thiếu/lạ (dữ liệu cũ chưa chạy gis/18, chuỗi lạ) → tính như ô tô, giữ đúng hành vi trước đây.
 export function estimateEtaMinutes(
   distanceMeters: number,
   vehicle: unknown,

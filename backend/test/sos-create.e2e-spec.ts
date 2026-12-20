@@ -13,6 +13,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { ConfigService } from '@nestjs/config';
 import { ThrottlerModule, minutes } from '@nestjs/throttler';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -78,8 +79,8 @@ const USERS: Record<string, FakeUser> = {
   },
 };
 
-// Token chỉ để mang `sub`: UserThrottlerGuard (APP_GUARD, chạy trước JwtAuthGuard) decode
-// header để chia bucket theo user — đúng như production. Chữ ký không được kiểm ở test này.
+// UserThrottlerGuard (APP_GUARD, chạy trước JwtAuthGuard) kiểm chữ ký rồi chia bucket theo user —
+// đúng như production; khoá 'test' khớp ConfigService giả bên dưới.
 const token = (id: string): string => `Bearer ${sign({ sub: id }, 'test')}`;
 
 const INJECTION = "'; DROP TABLE users; --";
@@ -87,7 +88,11 @@ const INJECTION = "'; DROP TABLE users; --";
 describe('HTTP gửi SOS — TC-05, TC-06, TC-10, TC-13', () => {
   let app: INestApplication<App>;
   const queries: { sql: string; params: unknown[] }[] = [];
-  const gateway = { emitNewSos: jest.fn(), emitSosUpdated: jest.fn() };
+  const gateway = {
+    emitNewSos: jest.fn(),
+    emitSosUpdated: jest.fn(),
+    vaoPhongSos: jest.fn(),
+  };
   const notifications = { sendSosSms: jest.fn().mockResolvedValue(undefined) };
   const push = {
     baoSosMoiChuaCoDoi: jest.fn().mockResolvedValue(undefined),
@@ -128,6 +133,7 @@ describe('HTTP gửi SOS — TC-05, TC-06, TC-10, TC-13', () => {
       providers: [
         SosService,
         { provide: APP_GUARD, useClass: UserThrottlerGuard },
+        { provide: ConfigService, useValue: { get: () => 'test' } },
         { provide: getRepositoryToken(SosRequest), useValue: {} },
         { provide: DataSource, useValue: dataSource },
         { provide: SosGateway, useValue: gateway },

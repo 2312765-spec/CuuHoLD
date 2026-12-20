@@ -144,7 +144,7 @@ describe('SosTrackerPanel — đường bộ thật của đội đang tới', (
     expect(text).not.toContain('Theo đường bộ')
   })
 
-  // Đội có thể đi xe máy / đi bộ (rescue_teams.vehicle, CLAUDE.md Mục 15.38): nhãn phải nói đúng đội đi bằng gì,
+  // Đội có thể đi xe máy / đi bộ (rescue_teams.vehicle, CLAUDE.md Mục 15.44): nhãn phải nói đúng đội đi bằng gì,
   // không để nạn nhân tưởng đội chạy ô tô.
   it('đội đi bộ → ghi "Đội đi bộ", không ghi "Theo đường bộ" (dễ nhầm với đi bộ)', () => {
     const text = mo({ ...TUYEN, profile: 'foot' }).text()

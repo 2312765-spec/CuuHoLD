@@ -7,10 +7,14 @@ export type {
   SosStatus,
   UserRole,
   RescueTeamStatus,
-  HazardType
+  HazardType,
+  SosSeverity,
+  SosSeveritySource
 } from '@/shared/socket-events.types'
 
 import type {
+  SosSeverity,
+  SosSeveritySource,
   SosType,
   SosStatus,
   RescueTeamStatus,
@@ -30,6 +34,12 @@ export interface SosRequest {
   // true nếu toạ độ chỉ là ước tính (GPS thất bại/bị từ chối quyền) — không phải vị trí
   // thật, rescuer/commander cần biết để không hoàn toàn tin vào ghim trên bản đồ.
   location_estimated: boolean
+  // Mức độ khẩn cấp 1–4 (CLAUDE.md Mục 15.37). Backend cũ không trả → frontend lấy cấp mặc định theo loại.
+  severity?: SosSeverity | null
+  severity_source?: SosSeveritySource
+  people_count?: number | null
+  // Câu trả lời phân loại của nạn nhân (null = chưa trả lời / bỏ qua).
+  triage_answers?: TriageAnswers | null
   created_at: string
   updated_at: string
   resolved_at: string | null
@@ -42,6 +52,8 @@ export interface SosRequest {
   team_lng?: number | null
   victim_name?: string
   victim_phone?: string
+  // false = SĐT nạn nhân chưa xác minh (CLAUDE.md Mục 15.36). Không có = backend cũ, coi như không biết.
+  victim_phone_verified?: boolean
   // Lịch sử các mốc xử lý — backend trả kèm khi GET /sos/:id.
   timeline?: SosTimelineRow[]
 }
@@ -64,6 +76,30 @@ export interface CreateSosResult {
   created_at: string
   cancel_deadline: string
   location_estimated: boolean
+  severity?: SosSeverity
+}
+
+// Khớp sos_requests.triage_answers (JSONB) — xem backend TriageAnswers.
+export interface TriageAnswers {
+  fireLocation?: 'building' | 'forest'
+  items: string[]
+  peopleCount?: number
+  answeredAt: string
+}
+
+// Body PATCH /api/sos/:id/triage.
+export interface TriageSosBody {
+  fireLocation?: 'building' | 'forest'
+  items: string[]
+  peopleCount?: number
+}
+
+// Response PATCH /api/sos/:id/triage và /severity.
+export interface SosSeverityResult {
+  sosId: string
+  severity: SosSeverity
+  severitySource: SosSeveritySource
+  peopleCount: number | null
 }
 
 // ---- SOS tóm tắt: khớp response GET /api/sos (danh sách) ----
@@ -76,8 +112,15 @@ export interface SosListItem {
   lat: number
   lng: number
   location_estimated: boolean
+  severity?: SosSeverity | null
+  severity_source?: SosSeveritySource
+  people_count?: number | null
   victim_name: string
   victim_phone: string
+  // false = SĐT chưa xác minh — chỉ huy nên gọi lại xác nhận. Không có = backend cũ.
+  victim_phone_verified?: boolean
+  // Đội được giao (null = chưa giao). Không có = backend cũ.
+  assigned_team_id?: string | null
 }
 
 // ---- Lịch sử SOS cá nhân: khớp GET /api/sos/mine/history (F-UI-02, snake_case) ----
@@ -109,7 +152,7 @@ export interface RescueTeam {
   status: RescueTeamStatus
   specialties: string[]
   ward_code: string
-  // Phương tiện của đội (rescue_teams.vehicle, gis/15). Vắng mặt = backend cũ chưa có cột này → coi là ô tô và
+  // Phương tiện của đội (rescue_teams.vehicle, gis/18). Vắng mặt = backend cũ chưa có cột này → coi là ô tô và
   // KHÔNG gọi API lưu phương tiện (route đó chưa tồn tại ở backend cũ).
   vehicle?: RouteProfile
   lat: number | null
@@ -117,6 +160,12 @@ export interface RescueTeam {
   leader_id: string
   leader_name: string
   leader_phone: string
+  // Lần cập nhật cuối của đội (vị trí hoặc trạng thái) và nhiệm vụ đang làm — Mục 15.41. Tuỳ chọn
+  // để frontend vẫn chạy với backend cũ chưa trả các cột này.
+  updated_at?: string
+  active_sos_id?: string | null
+  active_sos_type?: SosType | null
+  active_sos_status?: SosStatus | null
   // Không có trong response REST — chỉ gán từ socket team:location-updated khi đội có SOS active.
   distanceToVictim?: number
   estimatedArrival?: number
@@ -180,7 +229,7 @@ export interface NearestTeam {
   name: string
   status: RescueTeamStatus
   specialties: string[]
-  // Phương tiện của đội (rescue_teams.vehicle, gis/15). Vắng mặt = backend cũ chưa có cột → KHÔNG ghi phương tiện
+  // Phương tiện của đội (rescue_teams.vehicle, gis/18). Vắng mặt = backend cũ chưa có cột → KHÔNG ghi phương tiện
   // (không bịa). `eta_minutes` do backend tính theo đúng phương tiện này (ô tô 40, xe máy 35, đi bộ 5 km/h).
   vehicle?: RouteProfile
   lat: number
@@ -389,6 +438,11 @@ export interface AssignSosResult {
   status: SosStatus
   wardCode: string
   updatedAt: string
+}
+
+// ---- Kết quả PATCH /api/sos/:id/reassign — đổi đội (Mục 15.40) ----
+export interface ReassignSosResult extends AssignSosResult {
+  previousTeamId: string
 }
 
 // ---- Kết quả PATCH /api/sos/:id/status (camelCase) ----

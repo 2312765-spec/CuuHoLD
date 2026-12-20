@@ -13,7 +13,11 @@ import type {
   AssignSosResult,
   UpdateSosStatusResult,
   TrangLichSuSos,
-  RouteResult
+  TriageSosBody,
+  SosSeverityResult,
+  SosSeverity,
+  RouteResult,
+  ReassignSosResult
 } from '@/types'
 
 // POST /api/sos (role victim). KHÔNG gửi wardCode — backend tự suy từ lat/lng.
@@ -106,9 +110,27 @@ export async function huySos(
 }
 
 // PATCH /api/sos/:id/assign (role commander). Response data camelCase — khác create/findAll.
+// Mức độ khẩn cấp (CLAUDE.md Mục 15.37). Nạn nhân trả lời câu hỏi phân loại SAU khi SOS đã gửi.
+export async function guiPhanLoaiSos(id: string, body: TriageSosBody): Promise<SosSeverityResult> {
+  const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/triage`, body)
+  return data.data
+}
+
+export async function chinhMucDoSos(id: string, severity: SosSeverity, note?: string): Promise<SosSeverityResult> {
+  const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/severity`, { severity, note })
+  return data.data
+}
+
 export async function phanCongDoi(id: string, teamId: string): Promise<AssignSosResult> {
   const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/assign`, { teamId })
   return data.data as AssignSosResult
+}
+
+// PATCH /api/sos/:id/reassign (role commander) — đổi đội cho SOS đã giao mà đội cũ chưa tới nơi.
+export async function doiDoiCuuHo(id: string, teamId: string, lyDo?: string): Promise<ReassignSosResult> {
+  const reason = lyDo?.trim()
+  const { data } = await http.patch(`${CONFIG.endpoints.sos}/${id}/reassign`, reason ? { teamId, reason } : { teamId })
+  return data.data as ReassignSosResult
 }
 
 // PATCH /api/sos/:id/status (role rescuer, leader đội được assign).

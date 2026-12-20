@@ -9,7 +9,7 @@
 // khi thiếu ORS_API_KEY/ORS lỗi mạng. Link Google Maps CHỈ là phương án dự phòng: ẩn khi đường
 // bộ thật đã vẽ được trên bản đồ của app, chỉ hiện khi app không có đường bộ (xem
 // hienLinkDuPhong, CLAUDE.md Mục 15.18).
-// Phương tiện (CLAUDE.md Mục 15.37): rescuer chọn ô tô / xe máy / đi bộ — tuyến được tính lại theo lựa chọn,
+// Phương tiện (CLAUDE.md Mục 15.43): rescuer chọn ô tô / xe máy / đi bộ — tuyến được tính lại theo lựa chọn,
 // lựa chọn được nhớ trên máy. Xe máy chỉ là XẤP XỈ (ORS không có profile xe máy), giao diện luôn nói rõ.
 
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
@@ -32,12 +32,13 @@ import {
   thongTinPhuongTien
 } from '@/constants/phuongTien'
 import { HAZARD_TYPE_LABEL } from '@/constants/hazardLabels'
+import { MUC_DO_THEO_CAP, NHAN_MUC_DO, capSos } from '@/constants/sosMucDo'
 import RescueMap from '@/components/map/RescueMap.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
 import { diemTuViTriTrinhDuyet, type DiemGps } from '@/utils/locViTri'
 import AnhHienTruong from '@/components/sos/AnhHienTruong.vue'
 import type { SosRequest, SosType, SosStatus, RescueTeam, RouteResult, RouteProfile, Hazard } from '@/types'
-import type { SosUpdatedPayload } from '@/shared/socket-events.types'
+import type { SosSeverityUpdatedPayload, SosUpdatedPayload } from '@/shared/socket-events.types'
 
 const authStore = useAuthStore()
 const toastStore = useToastStore()
@@ -167,7 +168,12 @@ async function taiDanhSachNhiemVu(): Promise<void> {
   loadingSos.value = true
   try {
     const summaries = await layDanhSachSos(ACTIVE_STATUSES.join(','))
-    const details = await Promise.all(summaries.map((s) => xemChiTietSos(s.id)))
+    // Danh sách gồm cả SOS cùng xã của đội khác — chỉ tải chi tiết SOS của đội mình (backend cũ
+    // không trả assigned_team_id thì vẫn tải hết như trước, lọc sau).
+    const cuaDoiMinh = summaries.filter(
+      (s) => s.assigned_team_id === undefined || s.assigned_team_id === myTeamId.value
+    )
+    const details = await Promise.all(cuaDoiMinh.map((s) => xemChiTietSos(s.id)))
     sosList.value = details.filter((d) => d.assigned_team_id === myTeamId.value)
   } finally {
     loadingSos.value = false
@@ -198,10 +204,26 @@ async function capNhat(sos: SosRequest): Promise<void> {
 
 // ---------- Socket.IO — cập nhật thời gian thực ----------
 const { isConnected, connect } = useSocket({
+  // Mức độ đổi (nạn nhân trả lời câu hỏi / điều phối chỉnh) — cập nhật nhãn trên thẻ nhiệm vụ (Mục 15.37).
+  onSosSeverityUpdated: (data: SosSeverityUpdatedPayload) => {
+    const sos = sosList.value.find((s) => s.id === data.sosId)
+    if (!sos) return
+    sos.severity = data.severity
+    sos.severity_source = data.severitySource
+    sos.people_count = data.peopleCount
+  },
   onSosUpdated: async (data: SosUpdatedPayload) => {
     if (!myTeamId.value) return
 
     const existing = sosList.value.find((s) => s.id === data.sosId)
+    // Điều phối đổi SOS sang đội khác (Mục 15.40) — đội cũ phải biết để dừng di chuyển.
+    if (existing && data.assignedTeamId && data.assignedTeamId !== myTeamId.value) {
+      boSosKhoiDanhSach(data.sosId)
+      toastStore.showToast(
+        `Nhiệm vụ ${SOS_TYPE_LABEL[existing.type]} (${existing.victim_name ?? 'nạn nhân'}) đã được điều phối chuyển cho đội khác. Đội có thể dừng di chuyển tới điểm này.`
+      )
+      return
+    }
     if (existing) {
       if (!ACTIVE_STATUSES.includes(data.status)) {
         boSosKhoiDanhSach(data.sosId)
@@ -597,10 +619,16 @@ onUnmounted(() => {
             >
               <div class="sos-card-top">
                 <span class="sos-badge">{{ SOS_TYPE_LABEL[sos.type] }}</span>
+                <span class="muc-tag" :class="`muc-tag--${MUC_DO_THEO_CAP[capSos(sos)]}`">
+                  {{ NHAN_MUC_DO[MUC_DO_THEO_CAP[capSos(sos)]] }}<template v-if="sos.people_count"> · {{ sos.people_count }} người</template>
+                </span>
                 <span class="sos-status-badge">{{ SOS_STATUS_LABEL[sos.status] }}</span>
               </div>
 
-              <div class="sos-victim">{{ sos.victim_name }} · {{ sos.victim_phone }}</div>
+              <div class="sos-victim">
+                {{ sos.victim_name }} · {{ sos.victim_phone }}
+                <span v-if="sos.victim_phone_verified === false" class="nhan-chua-xac-minh">SĐT chưa xác minh</span>
+              </div>
 
               <p v-if="sos.location_estimated" class="sos-location-warn">
                 ⚠️ Vị trí ước tính — nạn nhân không lấy được GPS chính xác, gọi điện xác nhận vị trí thật nếu có thể
@@ -838,6 +866,10 @@ onUnmounted(() => {
   justify-content: space-between;
   margin-bottom: 8px;
 }
+/* Nhãn mức độ (style.css .muc-tag) nằm ngay sau loại sự cố. */
+.sos-card-top .muc-tag {
+  margin: 0 auto 0 8px;
+}
 .sos-badge {
   font-size: 13px;
   font-weight: 600;
@@ -853,6 +885,17 @@ onUnmounted(() => {
   font-size: 16px;
   font-weight: 500;
   margin-bottom: 6px;
+}
+.nhan-chua-xac-minh {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #fef3c7;
+  border: 1px solid #d97706;
+  color: #78350f;
+  font-size: 13px;
+  font-weight: 600;
 }
 .sos-location-warn {
   font-size: 13px;

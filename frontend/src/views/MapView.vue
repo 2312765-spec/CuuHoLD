@@ -12,15 +12,18 @@ import { useOfflineQueueStore } from '@/stores/offlineQueue'
 import { layViTriHienTai } from '@/utils/geolocation'
 import { CONFIG } from '@/config'
 import { layCanhBaoDangHoatDong } from '@/services/hazardsService'
-import type { MapLayerKey } from '@/types'
+import type { Hazard, MapLayerKey, RescueTeam } from '@/types'
 import MapTopBar from '@/components/map/MapTopBar.vue'
-import MapStats from '@/components/map/MapStats.vue'
-import MapLegend from '@/components/map/MapLegend.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
-import ChonXaPhuong from '@/components/map/ChonXaPhuong.vue'
+import TimDiaDiem from '@/components/map/TimDiaDiem.vue'
+import CanhBaoDuongPanel from '@/components/map/CanhBaoDuongPanel.vue'
+import DoiCuuHoPanel from '@/components/map/DoiCuuHoPanel.vue'
+import { lopHopLe } from '@/utils/lopBanDo'
+import { capNhatDiemThamChieu, type ToaDo } from '@/utils/geo'
 import SosButton from '@/components/sos/SosButton.vue'
 import SosConfirmDialog from '@/components/sos/SosConfirmDialog.vue'
 import SosTrackerPanel from '@/components/sos/SosTrackerPanel.vue'
+import SosPhanLoaiPanel from '@/components/sos/SosPhanLoaiPanel.vue'
 import AuthModal from '@/components/AuthModal.vue'
 import { useAuthStore } from '@/stores/auth.store'
 import { useSos } from '@/composables/useSos'
@@ -239,7 +242,11 @@ async function guiAnhSauSos(sosId: string, anh: Blob) {
   }
 }
 const route = useRoute()
-const activeLayer = computed<MapLayerKey>(() => (route.query.layer as MapLayerKey) || 'ranh-gioi')
+// Tab không hợp lệ với vai trò (VD nạn nhân mở ?layer=diem-cuutro) → về tab Địa điểm (utils/lopBanDo.ts).
+const activeLayer = computed<MapLayerKey>(() => lopHopLe(route.query.layer, authStore.role))
+// Nút nổi "Báo cáo sạt lở" ẩn ở tab Cảnh báo đường — bảng của tab đã có nút này (và nút nổi sẽ
+// bị bảng che trên điện thoại).
+const coNutBaoCao = computed(() => authStore.isLoggedIn && activeLayer.value !== 'bao-cao')
 
 const mapDataStore = useMapDataStore()
 const toastStore = useToastStore()
@@ -327,6 +334,8 @@ const { isConnected, connect } = useSocket({
   onTeamLocation: (data) => {
     // Đội cứu hộ gửi vị trí mới → nếu là đội của SOS mình đang theo dõi, đánh dấu "đang di chuyển".
     sos.danhDauDoiDiChuyen(data.teamId)
+    // Bảng + chấm đội trên tab "Đội cứu hộ" (rescuer/commander) đi theo vị trí mới.
+    if (coTheXemDoiCuuHo.value) mapDataStore.capNhatViTriDoi(data.teamId, data.lat, data.lng)
   },
   // Commander vừa tạo/duyệt/gỡ cảnh báo (backend bắn vào xã của cảnh báo) → vẽ lại ngay, không
   // phải F5. Trước đây trang này không nghe sự kiện này nên báo cáo được duyệt không hiện tới khi
@@ -345,8 +354,48 @@ function taiCanhBaoKhiQuayLai(): void {
   if (document.visibilityState === 'visible') void taiCanhBaoDuong(true)
 }
 
-// Bộ chọn xã/phường: chỉ bay bản đồ tới xã đó (trang này không có danh sách để lọc).
-const xaDangXem = ref('')
+// Tab "Cảnh báo đường": danh sách cùng dữ liệu đang vẽ trên bản đồ, xếp theo khoảng cách tới
+// VỊ TRÍ NGƯỜI DÙNG (nút "Vị trí của tôi"); chưa có vị trí thì tới tâm bản đồ — tâm chỉ đổi khi
+// kéo đi xa (capNhatDiemThamChieu), để zoom không làm nhảy số.
+const canhBaoDuong = ref<Hazard[]>([])
+const tamBanDo = ref<ToaDo | null>(null)
+const viTriNguoiDung = ref<ToaDo | null>(null)
+const diemDoCanhBao = computed<ToaDo | null>(() => viTriNguoiDung.value ?? tamBanDo.value)
+watch(mapInstance, (m) => {
+  if (!m) return
+  const capNhat = (): void => {
+    const c = m.getCenter()
+    tamBanDo.value = capNhatDiemThamChieu(tamBanDo.value, { lat: c.lat, lng: c.lng })
+  }
+  capNhat()
+  m.on('moveend', capNhat)
+})
+function bayToiCanhBao(h: Hazard): void {
+  mapInstance.value?.flyTo([h.lat, h.lng], 16, { duration: 0.8 })
+}
+function bayToiDoi(t: RescueTeam): void {
+  if (t.lat == null || t.lng == null) return
+  mapInstance.value?.flyTo([t.lat, t.lng], 16, { duration: 0.8 })
+}
+
+// Tab "Đội cứu hộ" (Mục 15.41): trạng thái/nhiệm vụ của đội đổi khi phân công — socket chỉ báo vị
+// trí, nên tải lại danh sách định kỳ trong lúc bảng đang mở.
+const CHU_KY_TAI_DOI_MS = 30_000
+// Khai báo sớm (watcher bên dưới chạy ngay lúc setup); onMounted gán true sau lần khởi tạo đầu.
+let daKhoiTaoLanDau = false
+let henTaiDoi: ReturnType<typeof setInterval> | null = null
+watch(
+  () => activeLayer.value === 'diem-cuutro' && coTheXemDoiCuuHo.value,
+  (moBang) => {
+    if (henTaiDoi) clearInterval(henTaiDoi)
+    henTaiDoi = null
+    if (!moBang) return
+    // Lần đầu (immediate, lúc vào trang) onMounted đã tải — chỉ đặt hẹn giờ.
+    if (daKhoiTaoLanDau) void mapDataStore.taiDiemCuuTroTuServer()
+    henTaiDoi = setInterval(() => void mapDataStore.taiDiemCuuTroTuServer(), CHU_KY_TAI_DOI_MS)
+  },
+  { immediate: true }
+)
 
 // ---------- Đồng bộ state theo phiên đăng nhập ----------
 // Mọi thứ thuộc về PHIÊN (SOS đang theo dõi, marker của nó, kết nối socket mang JWT) phải
@@ -395,10 +444,9 @@ async function khoiTaoTheoRole(): Promise<void> {
 }
 
 // ---------- Khởi tạo / dọn dẹp bản đồ theo vòng đời component ----------
-// Chặn watcher bên dưới chạy trước khi mount xong: lần khởi tạo đầu tiên do onMounted lo
-// (nó đọc trạng thái đăng nhập tại thời điểm chạy nên đã bao luôn ca người dùng bấm đăng
-// nhập trong lúc initMap còn đang tải ranh giới).
-let daKhoiTaoLanDau = false
+// Cờ daKhoiTaoLanDau (khai báo ở trên, cạnh tab Đội cứu hộ) chặn watcher bên dưới chạy trước khi
+// mount xong: lần khởi tạo đầu tiên do onMounted lo (nó đọc trạng thái đăng nhập tại thời điểm
+// chạy nên đã bao luôn ca người dùng bấm đăng nhập trong lúc initMap còn đang tải ranh giới).
 // Hàm gỡ listener online/offline mà offlineQueueStore.khoiTao() đăng ký — phải gọi lúc
 // unmount, nếu không mỗi lần vào lại /map là chồng thêm một listener nữa.
 let huyLangNgheHangDoi: (() => void) | null = null
@@ -407,11 +455,14 @@ let huyLangNgheHangDoi: (() => void) | null = null
 // đăng nhập; đăng xuất thì xoá khỏi bản đồ. Lỗi mạng/server không chặn xem bản đồ.
 async function taiCanhBaoDuong(imLang = false): Promise<void> {
   if (!authStore.isLoggedIn) {
+    canhBaoDuong.value = []
     capNhatCanhBaoDuong([])
     return
   }
   try {
-    capNhatCanhBaoDuong(await layCanhBaoDangHoatDong(imLang))
+    const ds = await layCanhBaoDangHoatDong(imLang)
+    canhBaoDuong.value = ds
+    capNhatCanhBaoDuong(ds)
   } catch {
     // Interceptor http.ts đã hiện toast lỗi mạng/server.
   }
@@ -457,6 +508,8 @@ watch(
 )
 
 onUnmounted(() => {
+  if (henTaiDoi) clearInterval(henTaiDoi)
+  henTaiDoi = null
   if (henTaiCanhBao) clearInterval(henTaiCanhBao)
   henTaiCanhBao = null
   document.removeEventListener('visibilitychange', taiCanhBaoKhiQuayLai)
@@ -472,17 +525,35 @@ watch(activeLayer, (layer) => {
 </script>
 
 <template>
-  <div class="map-page" :class="{ 'co-nut-sos': coNutSos, 'co-nut-bao-cao': authStore.isLoggedIn }">
+  <div class="map-page" :class="{ 'co-nut-sos': coNutSos, 'co-nut-bao-cao': coNutBaoCao }">
     <MapTopBar @open-auth="isAuthOpen = true" />
-    <MapStats />
     <div id="map"></div>
     <!-- Mọi vai trò (kể cả khách): xem mình đang ở đâu, không gửi gì đi. -->
-    <ViTriCuaToi :map="mapInstance" />
-    <ChonXaPhuong v-model="xaDangXem" :map="mapInstance" />
-    <MapLegend />
+    <ViTriCuaToi :map="mapInstance" @vi-tri="viTriNguoiDung = $event" />
+    <!-- Tab Địa điểm: tìm đường/hẻm/thôn/chợ... (file trên máy, dự phòng qua máy chủ) + chấm marker. -->
+    <TimDiaDiem v-if="activeLayer === 'ranh-gioi'" :map="mapInstance" :dang-nhap="authStore.isLoggedIn" />
+    <!-- Tab Cảnh báo đường: danh sách cảnh báo đã duyệt + báo cáo của tôi (có sẵn nút báo cáo). -->
+    <CanhBaoDuongPanel
+      v-if="activeLayer === 'bao-cao'"
+      :hazards="canhBaoDuong"
+      :dang-nhap="authStore.isLoggedIn"
+      :goc="diemDoCanhBao"
+      :goc-la-vi-tri-cua-toi="viTriNguoiDung !== null"
+      :co-nut-sos="coNutSos"
+      @chon="bayToiCanhBao"
+      @dang-nhap="isAuthOpen = true"
+    />
+    <!-- Tab Đội cứu hộ (chỉ rescuer/commander): danh sách đội, trạng thái, khoảng cách, nhiệm vụ. -->
+    <DoiCuuHoPanel
+      v-if="activeLayer === 'diem-cuutro' && coTheXemDoiCuuHo"
+      :teams="mapDataStore.doiCuuHo"
+      :goc="diemDoCanhBao"
+      :goc-la-vi-tri-cua-toi="viTriNguoiDung !== null"
+      @chon="bayToiDoi"
+    />
     <!-- Báo cáo sạt lở / chặn đường từ hiện trường — mọi người dùng đã đăng nhập (người dân,
          tình nguyện viên). Cần đăng nhập vì báo cáo gắn với người gửi để quản trị viên xác minh. -->
-    <RouterLink v-if="authStore.isLoggedIn" to="/report" class="report-fab">
+    <RouterLink v-if="coNutBaoCao" to="/report" class="report-fab">
       Báo cáo sạt lở / chặn đường
     </RouterLink>
     <!-- Nút SOS nổi — chỉ hiện cho người dân (victim). Ẩn khi có SOS chưa kết thúc HOẶC
@@ -528,6 +599,14 @@ watch(activeLayer, (layer) => {
       :dang-huy="sos.dangHuy.value"
       @huy="moCancelDialog"
       @dong="sos.dongTheoDoi"
+    />
+    <!-- Câu hỏi nhanh để xếp mức độ khẩn cấp — chỉ hiện SAU khi SOS đã tới server (CLAUDE.md Mục 15.37). -->
+    <SosPhanLoaiPanel
+      v-if="sos.activeSos.value && sos.canHoiPhanLoai.value"
+      :type="sos.activeSos.value.type"
+      :dang-gui="sos.dangGuiPhanLoai.value"
+      @gui="sos.guiPhanLoai"
+      @bo-qua="sos.boQuaPhanLoai"
     />
 
     <!-- Dialog chọn lý do huỷ -->

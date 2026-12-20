@@ -7,6 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import * as webpush from 'web-push';
 import type { SosStatus, SosType } from '../sos/sos.entity';
+import type { SosSeverity } from '../common/socket-events.types';
 import type { PushSubscriptionDto } from './dto/push-subscription.dto';
 
 // F-PWA-05 — Web Push (CLAUDE.md Mục 15.22). Gửi qua dịch vụ push của trình duyệt (FCM, Mozilla,
@@ -133,7 +134,13 @@ export class PushService {
     }
   }
 
-  async baoSosMoiChuaCoDoi(sosId: string, type: SosType): Promise<void> {
+  // severity = 4 (nguy kịch): tiêu đề riêng để chỉ huy nhận ra ngay trên màn hình khoá (Mục 15.41).
+  // Cùng tag `sos-{id}` nên thông báo cấp 4 thay chỗ thông báo thường của cùng SOS, không chồng 2 cái.
+  async baoSosMoiChuaCoDoi(
+    sosId: string,
+    type: SosType,
+    severity?: SosSeverity,
+  ): Promise<void> {
     if (!this.khoaCongKhai) return;
     try {
       const ds = await this.dataSource.query<{ id: string }[]>(
@@ -142,8 +149,14 @@ export class PushService {
       await this.guiChoNguoiDung(
         ds.map((d) => d.id),
         {
-          title: 'SOS mới chưa có đội nhận',
-          body: `${NHAN_LOAI[type]} — cần phân công đội cứu hộ.`,
+          title:
+            severity === 4
+              ? 'SOS NGUY KỊCH (cấp 4) chưa có đội nhận'
+              : 'SOS mới chưa có đội nhận',
+          body:
+            severity === 4
+              ? `${NHAN_LOAI[type]} — nguy hiểm tính mạng, cần phân công NGAY.`
+              : `${NHAN_LOAI[type]} — cần phân công đội cứu hộ.`,
           url: '/dashboard',
           tag: `sos-${sosId}`,
         },

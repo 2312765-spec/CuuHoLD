@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useRoute } from 'vue-router'
-import type { MapLayerKey, LayerTab } from '@/types'
+import { computed } from 'vue'
+import type { MapLayerKey } from '@/types'
+import { cacTabBanDo, lopHopLe } from '@/utils/lopBanDo'
 import { useAuthStore } from '@/stores/auth.store'
 import { coLichSuSos } from '@/constants/tinhNangBackend'
 
@@ -11,15 +13,11 @@ const authStore = useAuthStore()
 // Lịch sử SOS cần GET /api/sos/mine/history — backend chưa có, ẩn nút tới khi bật cờ.
 const choLichSu = coLichSuSos()
 
-const tabs: LayerTab[] = [
-  { key: 'ranh-gioi', label: 'Ranh giới' },
-  { key: 'diem-cuutro', label: 'Điểm cứu trợ' },
-  { key: 'bao-cao', label: 'Báo cáo sự cố' }
-]
+// Tab theo vai trò (utils/lopBanDo.ts): "Đội cứu hộ" chỉ cho rescuer/commander.
+const tabs = computed(() => cacTabBanDo(authStore.role))
 
 function isActive(key: MapLayerKey): boolean {
-  const current = (route.query.layer as string) || 'ranh-gioi'
-  return current === key
+  return lopHopLe(route.query.layer, authStore.role) === key
 }
 </script>
 
@@ -59,7 +57,7 @@ function isActive(key: MapLayerKey): boolean {
 
 <style scoped>
 /* Ép thanh trên về MỘT hàng gọn, không rớt dòng (đè map-style.css qua scoped). Nhờ vậy
-   chiều cao ổn định ~60px, không đè lên .map-stats (top:60px). Tab dài thì cuộn ngang. */
+   chiều cao ổn định ~60px (54px trên điện thoại). Tab dài thì cuộn ngang. */
 .map-top{ flex-wrap:nowrap; gap:12px; overflow:hidden; }
 .map-back{ flex-shrink:0; }
 .map-back .brand{ white-space:nowrap; }
@@ -84,7 +82,13 @@ function isActive(key: MapLayerKey): boolean {
   .map-top{ gap:10px; padding:0 14px; height:54px; }
   .map-back .brand{ display:none; }
   .map-user{ display:none; }
-  .layer-tabs a{ padding:6px 12px; font-size:12px; }
-  .map-top-right .sos-btn{ padding:7px 12px; font-size:12px; }
+  /* Thứ tự: ← | tab (cuộn ngang, chiếm phần còn lại) | nút tài khoản. Trước đây map-style.css đặt
+     order cho .map-top-right đứng TRƯỚC tab và tab rộng 100% → tab bị đẩy ra ngoài màn hình. */
+  .map-back{ order:0; }
+  .layer-tabs{ order:1; flex:1 1 auto; min-width:0; width:auto; }
+  .map-top-right{ order:2; margin-left:0; }
+  .layer-tabs a{ padding:6px 12px; font-size:13px; }
+  .map-top-right .sos-btn{ padding:7px 12px; font-size:13px; }
+  .map-ho-so-icon{ width:34px; height:34px; }
 }
 </style>

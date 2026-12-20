@@ -28,8 +28,8 @@ export class AuthController {
   @Post('register')
   @Throttle({ default: { limit: 3, ttl: hours(1) } })
   @ApiOperation({ summary: 'Đăng ký tài khoản' })
-  async register(@Body() dto: RegisterDto) {
-    const result = await this.authService.register(dto);
+  async register(@Body() dto: RegisterDto, @Ip() ip: string) {
+    const result = await this.authService.register(dto, ip);
     return { success: true, data: result, message: 'Đăng ký thành công' };
   }
 

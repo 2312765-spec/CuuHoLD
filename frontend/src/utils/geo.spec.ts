@@ -3,7 +3,7 @@
 // không thấy 2 con số ETA khác nhau cho cùng một quãng đường.
 
 import { describe, it, expect } from 'vitest'
-import { khoangCachMet, etaPhut, dinhDangKhoangCach } from './geo'
+import { khoangCachMet, etaPhut, dinhDangKhoangCach, capNhatDiemThamChieu } from './geo'
 
 describe('khoangCachMet', () => {
   it('trả 0 khi 2 điểm trùng nhau', () => {
@@ -52,5 +52,21 @@ describe('dinhDangKhoangCach', () => {
   it('từ 1 km trở lên → km, 1 chữ số thập phân', () => {
     expect(dinhDangKhoangCach(1000)).toBe('1.0 km')
     expect(dinhDangKhoangCach(1626)).toBe('1.6 km')
+  })
+})
+
+describe('capNhatDiemThamChieu — tâm bản đồ chỉ đổi khi kéo đi xa', () => {
+  it('chưa có điểm cũ → lấy điểm mới', () => {
+    expect(capNhatDiemThamChieu(null, { lat: 11.94, lng: 108.44 })).toEqual({ lat: 11.94, lng: 108.44 })
+  })
+
+  it('dời < 500 m (VD zoom bằng con lăn quanh con trỏ) → giữ điểm cũ, số không nhảy', () => {
+    const cu = { lat: 11.94, lng: 108.44 }
+    expect(capNhatDiemThamChieu(cu, { lat: 11.943, lng: 108.44 })).toBe(cu)
+  })
+
+  it('dời > 500 m → lấy điểm mới', () => {
+    const moi = { lat: 11.95, lng: 108.44 }
+    expect(capNhatDiemThamChieu({ lat: 11.94, lng: 108.44 }, moi)).toBe(moi)
   })
 })

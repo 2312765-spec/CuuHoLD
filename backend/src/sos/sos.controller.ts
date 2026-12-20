@@ -37,14 +37,19 @@ import type {
   CancelSosResult,
   SosDetailResult,
   AssignSosResult,
+  ReassignSosResult,
   UpdateSosStatusResult,
   SosHistoryPage,
+  SosSeverityResult,
 } from './sos.service';
 import { CreateSosDto } from './dto/create-sos.dto';
 import { CancelSosDto } from './dto/cancel-sos.dto';
 import { SosHistoryQueryDto } from './dto/sos-history-query.dto';
 import { AssignSosDto } from './dto/assign-sos.dto';
+import { ReassignSosDto } from './dto/reassign-sos.dto';
 import { UpdateSosStatusDto } from './dto/update-sos-status.dto';
+import { TriageSosDto } from './dto/triage-sos.dto';
+import { SetSeverityDto } from './dto/set-severity.dto';
 import type { User } from '../users/user.entity';
 import type { RouteResult } from '../routing/routing.service';
 
@@ -142,7 +147,7 @@ export class SosController {
   @Roles('victim')
   @ApiOperation({ summary: 'Victim hủy SOS' })
   async cancel(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelSosDto,
     @Req() req: AuthenticatedRequest,
   ): Promise<ApiResponse<CancelSosResult>> {
@@ -227,18 +232,52 @@ export class SosController {
   @Get(':id')
   @ApiOperation({ summary: 'Chi tiết SOS + timeline' })
   async findById(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Req() req: AuthenticatedRequest,
   ): Promise<ApiResponse<SosDetailResult>> {
     const data = await this.sosService.findById(id, req.user);
     return { success: true, data, message: 'OK' };
   }
 
+  // Mức độ khẩn cấp (docs/phan-loai-muc-do-sos.md, CLAUDE.md Mục 15.37).
+  @Patch(':id/triage')
+  @Roles('victim')
+  @Throttle({ default: { limit: 10, ttl: hours(1) } })
+  @ApiOperation({
+    summary:
+      'Nạn nhân trả lời câu hỏi phân loại mức độ (sau khi đã gửi SOS) → hệ thống tính cấp 1–4',
+  })
+  async submitTriage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: TriageSosDto,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ApiResponse<SosSeverityResult>> {
+    const data = await this.sosService.submitTriage(id, dto, req.user);
+    return { success: true, data, message: 'Đã ghi nhận thông tin tình huống' };
+  }
+
+  @Patch(':id/severity')
+  @Roles('commander')
+  @ApiOperation({ summary: 'Điều phối chỉnh mức độ khẩn cấp của SOS' })
+  async setSeverity(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SetSeverityDto,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ApiResponse<SosSeverityResult>> {
+    const data = await this.sosService.setSeverity(
+      id,
+      dto.severity,
+      dto.note,
+      req.user,
+    );
+    return { success: true, data, message: 'Đã cập nhật mức độ khẩn cấp' };
+  }
+
   @Patch(':id/assign')
   @Roles('commander')
   @ApiOperation({ summary: 'Commander phân công đội cứu hộ' })
   async assign(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AssignSosDto,
     @Req() req: AuthenticatedRequest,
   ): Promise<ApiResponse<AssignSosResult>> {
@@ -246,11 +285,31 @@ export class SosController {
     return { success: true, data, message: 'Đã phân công đội cứu hộ' };
   }
 
+  @Patch(':id/reassign')
+  @Roles('commander')
+  @ApiOperation({
+    summary:
+      'Commander đổi đội cho SOS đã giao (đội cũ chưa tới nơi) — đội cũ trả về rảnh',
+  })
+  async reassign(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReassignSosDto,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ApiResponse<ReassignSosResult>> {
+    const data = await this.sosService.reassign(
+      id,
+      dto.teamId,
+      dto.reason ?? null,
+      req.user,
+    );
+    return { success: true, data, message: 'Đã đổi đội cứu hộ' };
+  }
+
   @Patch(':id/status')
   @Roles('rescuer')
   @ApiOperation({ summary: 'Rescuer cập nhật tiến độ SOS' })
   async updateStatus(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateSosStatusDto,
     @Req() req: AuthenticatedRequest,
   ): Promise<ApiResponse<UpdateSosStatusResult>> {

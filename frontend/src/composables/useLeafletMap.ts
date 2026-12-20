@@ -3,9 +3,10 @@
 // chấm tròn), và nội dung popup được RENDER BẰNG COMPONENT VUE THẬT (MarkerPopupCard.vue)
 // thay vì chuỗi HTML tĩnh — có thể bấm nút, gọi thẳng action của Pinia store.
 
-import { h, render, ref, shallowRef } from 'vue'
+import { h, render, ref, shallowRef, watch } from 'vue'
 import L from 'leaflet'
 import { apDungGioiHanTinh } from '@/utils/gioiHanTinh'
+import { thoatHtml } from '@/utils/thoatHtml'
 import { KHUNG_TINH } from '@/utils/khungTinh'
 import { khiTrangRanh, SU_KIEN_BAN_DO_DA_VE } from '@/utils/khiTrangRanh'
 import { taiFileRanhGioiXa } from '@/utils/xaPhuong'
@@ -90,7 +91,7 @@ export function useLeafletMap() {
       icon: taoIconMarker(SOS_STATUS_COLOR[sos.status], 'khan-cap', SOS_TYPE_ICON[sos.type]),
       zIndexOffset: 1000
     })
-      .bindPopup(`<div class="pin-popup"><b>SOS của bạn</b><span>${sos.label}</span></div>`)
+      .bindPopup(`<div class="pin-popup"><b>SOS của bạn</b><span>${thoatHtml(sos.label)}</span></div>`)
       .addTo(mapInstance.value)
   }
 
@@ -129,7 +130,7 @@ export function useLeafletMap() {
     for (const h of canhBaoHienTai) {
       const vang = h.severity === 'caution'
       const nhan = `${vang ? 'Cẩn trọng' : 'Chặn đường'}: ${NHAN_LOAI[h.type] ?? h.type}${
-        h.description ? ' — ' + h.description : ''
+        h.description ? ' — ' + thoatHtml(h.description) : ''
       }`
       L.circle([h.lat, h.lng], {
         radius: h.radius_meters,
@@ -261,6 +262,17 @@ export function useLeafletMap() {
     diemCuuTroLayer = L.layerGroup(store.diemCuuTro.map(markerTuDuLieu))
     baoCaoLayer = L.layerGroup(store.baoCaoSuCo.map(markerTuDuLieu))
   }
+
+  // Danh sách đội cứu hộ tải về SAU khi bản đồ đã dựng (taiDiemCuuTroTuServer) → vẽ lại lớp này.
+  // Trước đây không cần vì lớp luôn có sẵn dữ liệu minh hoạ; giờ ban đầu rỗng.
+  watch(
+    () => store.diemCuuTro,
+    (ds) => {
+      if (!diemCuuTroLayer) return
+      diemCuuTroLayer.clearLayers()
+      ds.forEach((p) => markerTuDuLieu(p).addTo(diemCuuTroLayer as L.LayerGroup))
+    }
+  )
 
   function applyLayerVisibility(map: L.Map, activeLayer: MapLayerKey) {
     if (!diemCuuTroLayer || !baoCaoLayer) return

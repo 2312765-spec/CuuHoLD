@@ -27,16 +27,32 @@ function buildUser(overrides: Partial<User> = {}): User {
     isActive: true,
     lateCancelCount: 0,
     isFlagged: false,
+    phoneVerified: false,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
     ...overrides,
   };
 }
 
+// Kết quả UPDATE ... RETURNING của driver thật: tuple [rows, affectedCount] (CLAUDE.md Mục 15.11).
+// Mock cũ trả undefined cho các câu ghi — sai hình dạng, chỉ chạy được khi code không đọc kết quả.
+function ghi(
+  dong: Record<string, unknown> = {},
+): [Record<string, unknown>[], number] {
+  return [
+    [{ id: 'x', updated_at: new Date('2026-01-01T00:00:00Z'), ...dong }],
+    1,
+  ];
+}
+
 describe('SosService', () => {
   let service: SosService;
-  let dataSource: { query: jest.Mock };
-  let gateway: { emitNewSos: jest.Mock; emitSosUpdated: jest.Mock };
+  let dataSource: { query: jest.Mock; transaction: jest.Mock };
+  let gateway: {
+    emitNewSos: jest.Mock;
+    emitSosUpdated: jest.Mock;
+    vaoPhongSos: jest.Mock;
+  };
   let notifications: { sendSosSms: jest.Mock };
   let gisService: { findNearestTeams: jest.Mock };
   let routingService: { pickBestTeamByRoad: jest.Mock; findRoute: jest.Mock };
@@ -47,9 +63,21 @@ describe('SosService', () => {
   };
 
   beforeEach(() => {
-    dataSource = { query: jest.fn() };
-    gateway = { emitNewSos: jest.fn(), emitSosUpdated: jest.fn() };
-    notifications = { sendSosSms: jest.fn().mockResolvedValue(undefined) };
+    // transaction() chạy callback với chính mock query — thứ tự câu SQL giữ nguyên như khi không có
+    // transaction, các test đếm/đọc theo thứ tự gọi vẫn đúng.
+    const query = jest.fn();
+    dataSource = {
+      query,
+      transaction: jest.fn((cb: (m: { query: jest.Mock }) => unknown) =>
+        cb({ query }),
+      ),
+    };
+    gateway = {
+      emitNewSos: jest.fn(),
+      emitSosUpdated: jest.fn(),
+      vaoPhongSos: jest.fn(),
+    };
+    notifications = { sendSosSms: jest.fn().mockResolvedValue(ghi()) };
     // Mặc định KHÔNG có đội nào gần đó — giữ nguyên hành vi 'pending' cho các test create()
     // không cố ý test auto-assign; test riêng override mock này khi cần.
     gisService = { findNearestTeams: jest.fn().mockResolvedValue([]) };
@@ -70,9 +98,9 @@ describe('SosService', () => {
       findRoute: jest.fn(),
     };
     push = {
-      baoSosMoiChuaCoDoi: jest.fn().mockResolvedValue(undefined),
-      baoDoiDuocGiao: jest.fn().mockResolvedValue(undefined),
-      baoNanNhan: jest.fn().mockResolvedValue(undefined),
+      baoSosMoiChuaCoDoi: jest.fn().mockResolvedValue(ghi()),
+      baoDoiDuocGiao: jest.fn().mockResolvedValue(ghi()),
+      baoNanNhan: jest.fn().mockResolvedValue(ghi()),
     };
     service = new SosService(
       {} as unknown as Repository<SosRequest>,
@@ -129,8 +157,13 @@ describe('SosService', () => {
       expect(params).toContain(true);
       expect(gateway.emitNewSos).toHaveBeenCalledWith(
         '24781',
-        expect.objectContaining({ locationEstimated: true }),
+        expect.objectContaining({
+          locationEstimated: true,
+          victimPhoneVerified: false,
+        }),
       );
+      // Mục 15.41: máy nạn nhân vào phòng sos:{id} để nhận cập nhật tức thì.
+      expect(gateway.vaoPhongSos).toHaveBeenCalledWith('victim-1', 'sos-1');
     });
 
     it('mặc định location_estimated=false khi client không gửi field này', async () => {
@@ -152,7 +185,7 @@ describe('SosService', () => {
       );
 
       const [, params] = dataSource.query.mock.calls[1] as [string, unknown[]];
-      expect(params[params.length - 1]).toBe(false);
+      expect(params[7]).toBe(false); // location_estimated (tham số thứ 8; sau đó là severity)
     });
 
     it('tự động phân công đội gần nhất khi có đội sẵn sàng trong bán kính (CLAUDE.md Mục 10)', async () => {
@@ -168,9 +201,9 @@ describe('SosService', () => {
             location_estimated: false,
           },
         ])
-        .mockResolvedValueOnce(undefined) // UPDATE sos_requests
-        .mockResolvedValueOnce(undefined) // UPDATE rescue_teams
-        .mockResolvedValueOnce(undefined); // INSERT sos_timeline
+        .mockResolvedValueOnce(ghi()) // UPDATE sos_requests
+        .mockResolvedValueOnce(ghi()) // UPDATE rescue_teams
+        .mockResolvedValueOnce(ghi()); // INSERT sos_timeline
       gisService.findNearestTeams.mockResolvedValueOnce([
         { id: 'team-1', name: 'Đội cứu hộ Đà Lạt 1' },
       ]);
@@ -224,9 +257,9 @@ describe('SosService', () => {
             location_estimated: false,
           },
         ])
-        .mockResolvedValueOnce(undefined) // UPDATE sos_requests
-        .mockResolvedValueOnce(undefined) // UPDATE rescue_teams
-        .mockResolvedValueOnce(undefined); // INSERT sos_timeline
+        .mockResolvedValueOnce(ghi()) // UPDATE sos_requests
+        .mockResolvedValueOnce(ghi()) // UPDATE rescue_teams
+        .mockResolvedValueOnce(ghi()); // INSERT sos_timeline
       gisService.findNearestTeams
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([
@@ -275,7 +308,7 @@ describe('SosService', () => {
     });
 
     // App cứu hộ: tín hiệu SOS KHÔNG được mất vì bước chọn đội tự động hỏng (DB lỗi, thiếu cột vehicle chưa chạy
-    // migration gis/15, dịch vụ tìm đường sập...). SOS đã INSERT thì phải phát socket/push cho commander phân công tay.
+    // migration gis/18, dịch vụ tìm đường sập...). SOS đã INSERT thì phải phát socket/push cho commander phân công tay.
     it('chọn đội tự động ném lỗi → SOS vẫn được tạo (pending), vẫn phát socket + báo commander, không ném 500', async () => {
       dataSource.query.mockResolvedValueOnce([
         {
@@ -300,7 +333,12 @@ describe('SosService', () => {
       expect(result.status).toBe('pending');
       expect(gateway.emitNewSos).toHaveBeenCalledTimes(1);
       expect(gateway.emitSosUpdated).not.toHaveBeenCalled();
-      expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith('sos-loi', 'flood');
+      // Tham số 3 là mức độ khẩn cấp (cấp 3 mặc định cho lũ lụt khi nạn nhân chưa trả lời câu hỏi).
+      expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith(
+        'sos-loi',
+        'flood',
+        3,
+      );
       expect(notifications.sendSosSms).toHaveBeenCalledTimes(1);
     });
 
@@ -324,9 +362,9 @@ describe('SosService', () => {
     it('gán đội do RoutingService chọn (không nhất thiết đội gần nhất đường chim bay) và ghi rõ vào timeline', async () => {
       dataSource.query
         .mockResolvedValueOnce([sosRow('sos-r1')])
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi());
       const near = team('gan-nhung-bi-chan');
       const far = team('xa-hon-nhung-di-duoc');
       gisService.findNearestTeams.mockResolvedValueOnce([near, far]);
@@ -360,9 +398,9 @@ describe('SosService', () => {
     it('mọi đội trong 10km đều bị chặn → thử tầng 20km, KHÔNG xét lại đội đã bị loại', async () => {
       dataSource.query
         .mockResolvedValueOnce([sosRow('sos-r2')])
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi());
       const a = team('a');
       const b = team('b');
       const c = team('c');
@@ -428,9 +466,9 @@ describe('SosService', () => {
     it('mọi đội chỉ có đường XUYÊN vùng cảnh báo → vẫn giao đội nhanh nhất và ghi rõ vào timeline (không để SOS pending)', async () => {
       dataSource.query
         .mockResolvedValueOnce([sosRow('sos-r4')])
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi());
       const a = team('a');
       gisService.findNearestTeams
         .mockResolvedValueOnce([a]) // tầng 10km
@@ -472,9 +510,9 @@ describe('SosService', () => {
     it('tầng 10km chỉ có đường xuyên vùng cảnh báo nhưng tầng 20km có đội đường SẠCH → ưu tiên đội đường sạch', async () => {
       dataSource.query
         .mockResolvedValueOnce([sosRow('sos-r5')])
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi());
       const a = team('a');
       const c = team('c');
       gisService.findNearestTeams
@@ -515,9 +553,9 @@ describe('SosService', () => {
     it('cả 2 tầng đều chỉ có đường xuyên vùng cảnh báo → chọn đội xuyên NHANH hơn giữa các tầng', async () => {
       dataSource.query
         .mockResolvedValueOnce([sosRow('sos-r6')])
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi());
       const a = team('a');
       const b = team('b');
       gisService.findNearestTeams
@@ -599,6 +637,204 @@ describe('SosService', () => {
       expect(result.id).toBe('sos-moi');
       expect(gateway.emitNewSos).toHaveBeenCalled();
     });
+
+    // Mục 15.41: ca cấp 4 (nguy kịch) ưu tiên đội đúng chuyên môn TRONG CÙNG bán kính.
+    describe('cấp 4 — ưu tiên đội đúng chuyên môn', () => {
+      function sosMoi(type: string, severity: number) {
+        return {
+          id: 'sos-cm',
+          type,
+          status: 'pending',
+          ward_code: '24781',
+          created_at: new Date('2026-01-01T00:00:00Z'),
+          cancel_deadline: new Date('2026-01-01T00:03:00Z'),
+          location_estimated: false,
+          severity,
+          severity_source: 'default',
+        };
+      }
+      const doiThuong = {
+        id: 'team-a',
+        name: 'Đội A',
+        specialties: ['medical'],
+      };
+      const doiDuoiNuoc = {
+        id: 'team-b',
+        name: 'Đội B',
+        specialties: ['flood', 'medical'],
+      };
+
+      it('đuối nước cấp 4: bỏ qua đội gần hơn nhưng không chuyên, giao đội cứu nạn dưới nước', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('drowning', 4)])
+          .mockResolvedValue(ghi());
+        gisService.findNearestTeams.mockResolvedValueOnce([
+          doiThuong,
+          doiDuoiNuoc,
+        ]);
+
+        await service.create(
+          { lat: 11.94, lng: 108.44, type: 'drowning' },
+          victim,
+        );
+
+        expect(
+          (routingService.pickBestTeamByRoad.mock.calls[0] as unknown[])[0],
+        ).toEqual([doiDuoiNuoc]);
+        const [, assignParams] = dataSource.query.mock.calls[2] as [
+          string,
+          unknown[],
+        ];
+        expect(assignParams).toEqual(['sos-cm', 'team-b']);
+        const [, timelineParams] = dataSource.query.mock.calls[4] as [
+          string,
+          unknown[],
+        ];
+        expect(String(timelineParams[2])).toContain('đúng chuyên môn');
+      });
+
+      it('cấp 4 mà trong bán kính không đội nào đúng chuyên môn → chọn như cũ trong mọi đội', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('drowning', 4)])
+          .mockResolvedValue(ghi());
+        gisService.findNearestTeams.mockResolvedValueOnce([doiThuong]);
+
+        await service.create(
+          { lat: 11.94, lng: 108.44, type: 'drowning' },
+          victim,
+        );
+
+        expect(
+          (routingService.pickBestTeamByRoad.mock.calls[0] as unknown[])[0],
+        ).toEqual([doiThuong]);
+        const [, assignParams] = dataSource.query.mock.calls[2] as [
+          string,
+          unknown[],
+        ];
+        expect(assignParams).toEqual(['sos-cm', 'team-a']);
+      });
+
+      it('đội đúng chuyên môn bị cảnh báo chặn hẳn → vẫn xét các đội còn lại, không bỏ SOS pending', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('drowning', 4)])
+          .mockResolvedValue(ghi());
+        gisService.findNearestTeams.mockResolvedValueOnce([
+          doiThuong,
+          doiDuoiNuoc,
+        ]);
+        routingService.pickBestTeamByRoad
+          .mockResolvedValueOnce({
+            mode: 'blocked',
+            team: null,
+            travel: null,
+            closerSkipped: 0,
+          })
+          .mockResolvedValueOnce({
+            mode: 'road',
+            team: doiThuong,
+            travel: { distance_meters: 1000, duration_seconds: 120 },
+            closerSkipped: 0,
+          });
+
+        const result = await service.create(
+          { lat: 11.94, lng: 108.44, type: 'drowning' },
+          victim,
+        );
+
+        expect(result.status).toBe('assigned');
+        // Đội chuyên môn đã tính đường ở lượt đầu — không gọi ORS lại cho nó (tốn hạn mức free tier).
+        expect(
+          (routingService.pickBestTeamByRoad.mock.calls[1] as unknown[])[0],
+        ).toEqual([doiThuong]);
+      });
+
+      it('đội chuyên môn chỉ có đường xuyên cảnh báo, đội còn lại bị chặn → vẫn giao đội chuyên (xuyên)', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('drowning', 4)])
+          .mockResolvedValue(ghi());
+        gisService.findNearestTeams
+          .mockResolvedValueOnce([doiThuong, doiDuoiNuoc])
+          .mockResolvedValueOnce([]);
+        routingService.pickBestTeamByRoad
+          .mockResolvedValueOnce({
+            mode: 'through_hazard',
+            team: doiDuoiNuoc,
+            travel: { distance_meters: 3000, duration_seconds: 400 },
+            closerSkipped: 0,
+          })
+          .mockResolvedValueOnce({
+            mode: 'blocked',
+            team: null,
+            travel: null,
+            closerSkipped: 0,
+          });
+
+        const result = await service.create(
+          { lat: 11.94, lng: 108.44, type: 'drowning' },
+          victim,
+        );
+
+        expect(result.status).toBe('assigned');
+        const [, assignParams] = dataSource.query.mock.calls[2] as [
+          string,
+          unknown[],
+        ];
+        expect(assignParams).toEqual(['sos-cm', 'team-b']);
+      });
+
+      it('mọi đội trong bán kính đều đúng chuyên môn và bị chặn → không gọi ORS lần 2', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('drowning', 4)])
+          .mockResolvedValue(ghi());
+        gisService.findNearestTeams
+          .mockResolvedValueOnce([doiDuoiNuoc])
+          .mockResolvedValueOnce([]);
+        routingService.pickBestTeamByRoad.mockResolvedValueOnce({
+          mode: 'blocked',
+          team: null,
+          travel: null,
+          closerSkipped: 0,
+        });
+
+        await service.create(
+          { lat: 11.94, lng: 108.44, type: 'drowning' },
+          victim,
+        );
+
+        expect(routingService.pickBestTeamByRoad).toHaveBeenCalledTimes(1);
+      });
+
+      it('ca dưới cấp 4: KHÔNG lọc theo chuyên môn (giữ đội đến nhanh nhất)', async () => {
+        dataSource.query
+          .mockResolvedValueOnce([sosMoi('flood', 3)])
+          .mockResolvedValue(ghi());
+        gisService.findNearestTeams.mockResolvedValueOnce([
+          doiThuong,
+          doiDuoiNuoc,
+        ]);
+
+        await service.create(
+          { lat: 11.94, lng: 108.44, type: 'flood' },
+          victim,
+        );
+
+        expect(
+          (routingService.pickBestTeamByRoad.mock.calls[0] as unknown[])[0],
+        ).toEqual([doiThuong, doiDuoiNuoc]);
+      });
+
+      it('ca cấp 4 không có đội nào → thông báo đẩy cho chỉ huy kèm cấp 4', async () => {
+        dataSource.query.mockResolvedValueOnce([sosMoi('fire', 4)]);
+
+        await service.create({ lat: 11.94, lng: 108.44, type: 'fire' }, victim);
+
+        expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith(
+          'sos-cm',
+          'fire',
+          4,
+        );
+      });
+    });
   });
 
   describe('cancel', () => {
@@ -652,7 +888,7 @@ describe('SosService', () => {
             cancel_deadline: new Date(Date.now() + 60_000),
           },
         ])
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi());
 
       const result = await service.cancel('sos-1', victim);
 
@@ -675,7 +911,7 @@ describe('SosService', () => {
             cancel_deadline: new Date(Date.now() - 60_000),
           },
         ])
-        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(ghi())
         // UPDATE users ... RETURNING → tuple [rows, affectedCount] (xem Mục 15.11).
         .mockResolvedValueOnce([
           [{ late_cancel_count: 3, is_flagged: true }],
@@ -708,7 +944,8 @@ describe('SosService', () => {
             cancel_deadline: new Date(Date.now() + 60_000),
           },
         ])
-        .mockResolvedValue(undefined);
+        .mockResolvedValueOnce(ghi({ assigned_team_id: 'team-1' }))
+        .mockResolvedValue(ghi());
 
       await service.cancel('sos-1', victim);
 
@@ -737,7 +974,7 @@ describe('SosService', () => {
             cancel_deadline: new Date(Date.now() + 60_000),
           },
         ])
-        .mockResolvedValue(undefined);
+        .mockResolvedValue(ghi());
 
       await service.cancel('sos-2', victim);
 
@@ -774,8 +1011,8 @@ describe('SosService', () => {
             cancel_deadline: new Date(Date.now() + 60_000),
           },
         ])
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi({ assigned_team_id: 'team-1' }))
+        .mockResolvedValueOnce(ghi());
 
       await service.cancel('sos-1', victim);
 
@@ -784,7 +1021,9 @@ describe('SosService', () => {
         string,
         unknown[],
       ];
-      expect(releaseSql).toContain("rescue_teams SET status='available'");
+      expect(releaseSql).toMatch(/rescue_teams SET status = 'available'/);
+      // Chỉ nhả khi đội không còn SOS nào khác đang làm.
+      expect(releaseSql).toMatch(/NOT EXISTS/);
       expect(releaseParams).toEqual(['team-1']);
     });
 
@@ -799,7 +1038,7 @@ describe('SosService', () => {
             cancel_deadline: new Date(Date.now() + 60_000),
           },
         ])
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi());
 
       await service.cancel('sos-1', victim);
 
@@ -1010,7 +1249,7 @@ describe('SosService', () => {
       },
     );
 
-    it('tra phương tiện của đội lỗi (VD chưa chạy migration gis/15) → vẫn có tuyến, tính theo ô tô', async () => {
+    it('tra phương tiện của đội lỗi (VD chưa chạy migration gis/18) → vẫn có tuyến, tính theo ô tô', async () => {
       dataSource.query
         .mockResolvedValueOnce([row()])
         .mockRejectedValueOnce(new Error('column "vehicle" does not exist'));
@@ -1116,6 +1355,33 @@ describe('SosService', () => {
       expect(routingService.findRoute).toHaveBeenCalledTimes(1);
     });
 
+    // Tuyến nhớ tạm phải khớp ĐÚNG đội + vị trí đội lúc tính: đổi đội ở instance backend khác
+    // (không xoá được cache ở đây) hoặc đội vừa gửi GPS mới thì nạn nhân không được thấy tuyến cũ.
+    it('đổi đội hoặc đội đổi vị trí trong 25 giây → tính lại, không trả tuyến đội cũ', async () => {
+      // Mỗi lượt findTeamRoute: 1 truy vấn SOS rồi 1 truy vấn tra phương tiện của đội (lần nào cũng ô tô).
+      const oTo = [{ vehicle: 'car' }];
+      dataSource.query
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce(oTo)
+        .mockResolvedValueOnce([row({ assigned_team_id: 'team-2' })])
+        .mockResolvedValueOnce(oTo)
+        .mockResolvedValueOnce([
+          row({ assigned_team_id: 'team-2', team_lat: 11.96 }),
+        ])
+        .mockResolvedValueOnce(oTo)
+        .mockResolvedValueOnce([
+          row({ assigned_team_id: 'team-2', team_lat: 11.96 }),
+        ])
+        .mockResolvedValueOnce(oTo);
+      routingService.findRoute.mockResolvedValue(ROUTE);
+
+      await service.findTeamRoute('sos-1', victim);
+      await service.findTeamRoute('sos-1', victim); // đội khác
+      await service.findTeamRoute('sos-1', victim); // cùng đội, vị trí mới
+      await service.findTeamRoute('sos-1', victim); // không đổi gì → dùng lại
+      expect(routingService.findRoute).toHaveBeenCalledTimes(3);
+    });
+
     it('SOS đã kết thúc → bỏ tuyến đã nhớ (không trả lại tuyến cũ khi SOS khác dùng lại)', async () => {
       dataSource.query
         .mockResolvedValueOnce([row()])
@@ -1188,8 +1454,8 @@ describe('SosService', () => {
         // UPDATE...RETURNING: TypeORM trả tuple [rows, affectedCount], KHÔNG phải mảng rows
         // thẳng như SELECT/INSERT — mock phải đúng hình dạng driver thật (Mục 15.11).
         .mockResolvedValueOnce([[{ updated_at: updatedAt }], 1])
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi());
 
       const result = await service.assign('sos-1', 'team-1', commander);
 
@@ -1208,6 +1474,195 @@ describe('SosService', () => {
           assignedTeamId: 'team-1',
         }),
       );
+    });
+  });
+
+  // Đổi đội cho SOS đã giao (Mục 15.40): đội đang trên đường bị chặn, hỏng xe... Trước đây
+  // assign() chỉ nhận SOS 'pending' nên SOS đã tự phân công thì commander không làm gì được.
+  describe('reassign', () => {
+    const commander = buildUser({ id: 'commander-1', role: 'commander' });
+    // mock.calls của jest.Mock không có kiểu → ép một lần ở đây cho lint.
+    const cacLanGoiSql = (): [string, unknown[]][] =>
+      (dataSource.query.mock.calls as unknown[][]).map((c) => [
+        String(c[0]),
+        c[1] as unknown[],
+      ]);
+    const sosDangGiao = {
+      status: 'in_progress',
+      ward_code: '24781',
+      assigned_team_id: 'team-cu',
+      type: 'flood',
+      old_team_name: 'Đội A',
+    };
+
+    it('không tìm thấy SOS → NotFoundException', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+      await expect(
+        service.reassign('sos-1', 'team-moi', null, commander),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it.each(['pending', 'arrived', 'resolved', 'cancelled'])(
+      'SOS đang "%s" → BadRequestException (chỉ đổi được khi assigned/in_progress)',
+      async (status) => {
+        dataSource.query.mockResolvedValueOnce([{ ...sosDangGiao, status }]);
+        await expect(
+          service.reassign('sos-1', 'team-moi', null, commander),
+        ).rejects.toThrow(BadRequestException);
+      },
+    );
+
+    it('chọn lại đúng đội đang giao → BadRequestException', async () => {
+      dataSource.query.mockResolvedValueOnce([sosDangGiao]);
+      await expect(
+        service.reassign('sos-1', 'team-cu', null, commander),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('đội mới không tồn tại → NotFoundException; đội mới đang bận → BadRequestException', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([]);
+      await expect(
+        service.reassign('sos-1', 'team-moi', null, commander),
+      ).rejects.toThrow(NotFoundException);
+
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([{ status: 'busy', name: 'Đội B' }]);
+      await expect(
+        service.reassign('sos-1', 'team-moi', null, commander),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('SOS vừa đổi trạng thái/đội ở request khác (UPDATE không khớp dòng nào) → ConflictException, không đụng đội', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([{ status: 'available', name: 'Đội B' }])
+        .mockResolvedValueOnce([[], 0]);
+      await expect(
+        service.reassign('sos-1', 'team-moi', null, commander),
+      ).rejects.toThrow(ConflictException);
+      const sqls = cacLanGoiSql().map(([q]) => q);
+      expect(sqls.some((q) => /UPDATE rescue_teams/.test(q))).toBe(false);
+      expect(gateway.emitSosUpdated).not.toHaveBeenCalled();
+    });
+
+    it('thành công: SOS về assigned cho đội mới, đội mới busy, đội cũ được trả về, timeline có lý do, socket báo cả đội cũ', async () => {
+      const updatedAt = new Date('2026-12-16T05:00:00Z');
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([{ status: 'available', name: 'Đội B' }])
+        .mockResolvedValueOnce([[{ updated_at: updatedAt }], 1])
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi());
+
+      const kq = await service.reassign(
+        'sos-1',
+        'team-moi',
+        '  Đường bị sạt lở chặn  ',
+        commander,
+      );
+
+      expect(kq).toEqual({
+        sosId: 'sos-1',
+        teamId: 'team-moi',
+        previousTeamId: 'team-cu',
+        status: 'assigned',
+        wardCode: '24781',
+        updatedAt: updatedAt.toISOString(),
+      });
+
+      const calls = cacLanGoiSql();
+      // UPDATE SOS chỉ khớp khi SOS VẪN đang giao cho đội cũ (chống 2 người đổi cùng lúc).
+      const capNhatSos = calls.find(([q]) => /UPDATE sos_requests/.test(q));
+      expect(capNhatSos?.[0]).toMatch(/assigned_team_id\s*=\s*\$3/);
+      expect(capNhatSos?.[1]).toEqual(['sos-1', 'team-moi', 'team-cu']);
+      const capNhatDoi = calls.filter(([q]) => /UPDATE rescue_teams/.test(q));
+      expect(capNhatDoi.find(([q]) => /'busy'/.test(q))?.[1]).toEqual([
+        'team-moi',
+      ]);
+      const traDoiCu = capNhatDoi.find(([q]) =>
+        /SET status = 'available'/.test(q),
+      );
+      expect(traDoiCu?.[1]).toEqual(['team-cu']);
+      // Đội cũ chỉ được trả về rảnh nếu không còn SOS nào khác đang giao cho nó.
+      expect(traDoiCu?.[0]).toMatch(/NOT EXISTS/);
+      const timeline = calls.find(([q]) => /INSERT INTO sos_timeline/.test(q));
+      expect(timeline?.[0]).toMatch(/'reassigned'/);
+      expect(timeline?.[1]).toEqual([
+        'sos-1',
+        'commander-1',
+        'Đổi đội: Đội A → Đội B. Lý do: Đường bị sạt lở chặn',
+      ]);
+
+      expect(gateway.emitSosUpdated).toHaveBeenCalledWith(
+        'sos-1',
+        '24781',
+        expect.objectContaining({
+          status: 'assigned',
+          assignedTeamId: 'team-moi',
+          previousTeamId: 'team-cu',
+        }),
+      );
+      expect(push.baoDoiDuocGiao).toHaveBeenCalledWith(
+        'sos-1',
+        'team-moi',
+        'flood',
+      );
+    });
+
+    it('đổi đội xong → nạn nhân không còn thấy tuyến cũ trong cache (tính lại từ đội mới ngay)', async () => {
+      const nanNhan = buildUser({ id: 'victim-1' });
+      const sosRow = (teamLat: number) => ({
+        id: 'sos-1',
+        victim_id: 'victim-1',
+        type: 'flood',
+        status: 'assigned',
+        lat: 11.9669,
+        lng: 108.4531,
+        assigned_team_id: 'team-cu',
+        team_lat: teamLat,
+        team_lng: 108.4466,
+      });
+      routingService.findRoute.mockResolvedValue({
+        distance_meters: 1,
+        duration_seconds: 1,
+        geometry: [],
+        instructions: [],
+      });
+      dataSource.query.mockResolvedValueOnce([sosRow(11.9559)]);
+      await service.findTeamRoute('sos-1', nanNhan);
+
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([{ status: 'available', name: 'Đội B' }])
+        .mockResolvedValueOnce([[{ updated_at: new Date() }], 1])
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi());
+      await service.reassign('sos-1', 'team-moi', null, commander);
+
+      dataSource.query.mockResolvedValueOnce([sosRow(11.9)]);
+      await service.findTeamRoute('sos-1', nanNhan);
+      expect(routingService.findRoute).toHaveBeenCalledTimes(2);
+      expect((routingService.findRoute.mock.calls as unknown[][])[1][0]).toBe(
+        11.9,
+      );
+    });
+
+    it('không ghi lý do → timeline chỉ ghi đổi đội', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([sosDangGiao])
+        .mockResolvedValueOnce([{ status: 'available', name: 'Đội B' }])
+        .mockResolvedValueOnce([[{ updated_at: new Date() }], 1])
+        .mockResolvedValue(ghi());
+      await service.reassign('sos-1', 'team-moi', '   ', commander);
+      const timeline = cacLanGoiSql().find(([q]) =>
+        /INSERT INTO sos_timeline/.test(q),
+      );
+      expect(timeline?.[1][2]).toBe('Đổi đội: Đội A → Đội B');
     });
   });
 
@@ -1266,7 +1721,7 @@ describe('SosService', () => {
         // UPDATE...RETURNING: TypeORM trả tuple [rows, affectedCount], KHÔNG phải mảng rows
         // thẳng như SELECT/INSERT — mock phải đúng hình dạng driver thật (Mục 15.11).
         .mockResolvedValueOnce([[{ updated_at: updatedAt }], 1])
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi());
 
       const result = await service.updateStatus(
         'sos-1',
@@ -1293,8 +1748,8 @@ describe('SosService', () => {
         // UPDATE...RETURNING: TypeORM trả tuple [rows, affectedCount], KHÔNG phải mảng rows
         // thẳng như SELECT/INSERT — mock phải đúng hình dạng driver thật (Mục 15.11).
         .mockResolvedValueOnce([[{ updated_at: updatedAt }], 1])
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined);
+        .mockResolvedValueOnce(ghi())
+        .mockResolvedValueOnce(ghi());
 
       const result = await service.updateStatus(
         'sos-1',
@@ -1309,7 +1764,7 @@ describe('SosService', () => {
         string,
         unknown[],
       ];
-      expect(teamUpdateCall[0]).toContain("status='available'");
+      expect(teamUpdateCall[0]).toMatch(/SET status = 'available'/);
     });
   });
 
@@ -1318,6 +1773,35 @@ describe('SosService', () => {
   // findById() lọc theo s.ward_code === user.wardCode — không liên quan gì tới việc đội
   // của họ có được giao SOS đó hay không. Test dưới tái hiện đúng kịch bản: rescuer ở xã
   // A, SOS ở xã B, nhưng SOS đã được giao cho đội do rescuer này làm leader.
+  // Trước đây ORDER BY created_at DESC LIMIT 50 lấy mọi trạng thái: quá 50 SOS gần đây (thiên tai)
+  // thì ca 'pending' chờ lâu nhất rơi khỏi bảng điều phối sau khi tải lại.
+  describe('findAll — không đánh rơi SOS đang hoạt động', () => {
+    it('trả assigned_team_id để màn hình rescuer chỉ tải chi tiết SOS của đội mình', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+      await service.findAll(buildUser({ role: 'commander', wardCode: null }));
+      expect((dataSource.query.mock.calls[0] as [string])[0]).toMatch(
+        /s\.assigned_team_id/,
+      );
+    });
+
+    it('SOS chưa kết thúc xếp trước, giới hạn chừa đủ chỗ cho MỌI SOS chưa kết thúc', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+      await service.findAll(buildUser({ role: 'commander', wardCode: null }));
+      const [sql, params] = dataSource.query.mock.calls[0] as [
+        string,
+        unknown[],
+      ];
+      expect(sql).not.toMatch(/LIMIT 50\s*$/);
+      expect(sql).toMatch(
+        /ORDER BY \(s\.status = ANY\(\$1::text\[\]\)\), s\.created_at DESC/,
+      );
+      expect(sql).toMatch(
+        /LIMIT \(SELECT COUNT\(\*\) FROM sos_requests WHERE NOT \(status = ANY\(\$1::text\[\]\)\)\) \+ 50/,
+      );
+      expect(params).toEqual([['resolved', 'cancelled', 'false_alarm']]);
+    });
+  });
+
   describe('findAll — rescuer xem SOS của đội mình dù khác xã', () => {
     const rescuer = buildUser({
       id: 'leader-1',
@@ -1338,7 +1822,18 @@ describe('SosService', () => {
       expect(sql).toContain(
         's.assigned_team_id IN (SELECT id FROM rescue_teams WHERE leader_id = $2)',
       );
-      expect(params).toEqual(['24823', 'leader-1']);
+      expect(params).toEqual([
+        '24823',
+        'leader-1',
+        ['resolved', 'cancelled', 'false_alarm'],
+      ]);
+    });
+
+    it('trả kèm cờ SĐT nạn nhân đã xác minh chưa (victim_phone_verified)', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+      await service.findAll(rescuer, {});
+      const [sql] = dataSource.query.mock.calls[0] as [string];
+      expect(sql).toContain('u.phone_verified AS victim_phone_verified');
     });
   });
 
@@ -1479,7 +1974,11 @@ describe('SosService', () => {
         victim,
       );
 
-      expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith('sos-9', 'medical');
+      expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith(
+        'sos-9',
+        'medical',
+        3,
+      );
       expect(push.baoDoiDuocGiao).not.toHaveBeenCalled();
       expect(push.baoNanNhan).not.toHaveBeenCalled();
     });
@@ -1488,7 +1987,7 @@ describe('SosService', () => {
       dataSource.query
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([sosMoi])
-        .mockResolvedValue(undefined);
+        .mockResolvedValue(ghi());
       gisService.findNearestTeams.mockResolvedValueOnce([
         { id: 'team-1', name: 'Đội 1' },
       ]);
@@ -1530,7 +2029,7 @@ describe('SosService', () => {
         ])
         .mockResolvedValueOnce([{ status: 'available' }])
         .mockResolvedValueOnce([[{ updated_at: new Date() }], 1])
-        .mockResolvedValue(undefined);
+        .mockResolvedValue(ghi());
 
       await service.assign('sos-1', 'team-1', commander);
 
@@ -1552,7 +2051,7 @@ describe('SosService', () => {
           ])
           .mockResolvedValueOnce([{ id: 't1' }])
           .mockResolvedValueOnce([[{ updated_at: new Date() }], 1])
-          .mockResolvedValue(undefined);
+          .mockResolvedValue(ghi());
 
         await service.updateStatus('sos-1', moi, null, rescuer);
 
@@ -1567,7 +2066,7 @@ describe('SosService', () => {
         ])
         .mockResolvedValueOnce([{ id: 't1' }])
         .mockResolvedValueOnce([[{ updated_at: new Date() }], 1])
-        .mockResolvedValue(undefined);
+        .mockResolvedValue(ghi());
 
       await service.updateStatus('sos-1', 'in_progress', null, rescuer);
 

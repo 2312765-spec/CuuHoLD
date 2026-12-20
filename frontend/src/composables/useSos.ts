@@ -12,9 +12,11 @@ import {
   huySos as apiHuySos,
   xemChiTietSos,
   xemSosDangHoatDongCuaToi,
-  layTuyenDoiToiNanNhan
+  layTuyenDoiToiNanNhan,
+  guiPhanLoaiSos
 } from '@/services/sosService'
-import type { CreateSosResult, CancelSosResult, SosStatus, SosType, RouteResult } from '@/types'
+import { docLocal, ghiLocal } from '@/utils/khoLuuTru'
+import type { CreateSosResult, CancelSosResult, SosStatus, SosType, RouteResult, TriageSosBody } from '@/types'
 import type { SosUpdatedPayload } from '@/shared/socket-events.types'
 
 const TERMINAL_STATUSES: readonly SosStatus[] = ['resolved', 'cancelled', 'false_alarm']
@@ -22,6 +24,10 @@ const TERMINAL_STATUSES: readonly SosStatus[] = ['resolved', 'cancelled', 'false
 const DA_CO_DOI_STATUSES: readonly SosStatus[] = ['assigned', 'in_progress', 'arrived']
 // Đội đang TRÊN ĐƯỜNG tới nạn nhân → mới có tuyến để vẽ ('arrived' = đã tới nơi, hết đường để đi).
 const CO_TUYEN_STATUSES: readonly SosStatus[] = ['assigned', 'in_progress']
+
+// Nạn nhân bấm 'Bỏ qua' câu hỏi phân loại → nhớ theo id SOS để F5 không hỏi lại (CLAUDE.md Mục 15.37).
+// Chỉ là mã SOS — không phải PII; mất đi thì chỉ bị hỏi lại 1 lần.
+const KHOA_BO_QUA_PHAN_LOAI = 'sos-phan-loai-bo-qua:'
 
 export interface ActiveSos {
   id: string
@@ -57,6 +63,9 @@ export function useSos() {
   const activeSos = ref<ActiveSos | null>(null)
   const dangGui = ref(false)
   const dangHuy = ref(false)
+  // Câu hỏi phân loại mức độ: false = chưa trả lời và chưa bỏ qua → MapView hiện SosPhanLoaiPanel.
+  const daXongPhanLoai = ref(true)
+  const dangGuiPhanLoai = ref(false)
 
   // true khi đang có SOS chưa kết thúc — dùng để ẩn nút gửi SOS mới, tránh gửi chồng.
   const dangHoatDong = computed(
@@ -64,6 +73,9 @@ export function useSos() {
   )
 
   let pollId: ReturnType<typeof setInterval> | null = null
+  // Đếm số lần socket đã cập nhật SOS. Lượt tải chi tiết bắt đầu trước một lần cập nhật socket thì
+  // kết quả của nó đã cũ — bỏ đi, không ghi đè trạng thái socket vừa báo.
+  let soLanSocket = 0
 
   function dungTheoDoi(): void {
     if (pollId !== null) {
@@ -77,10 +89,11 @@ export function useSos() {
   // đội, F5 khôi phục). Từng chỉ chờ lượt poll nên SOS vừa gửi phải đợi tới 20 giây mới thấy đội — người dùng
   // thấy bản đồ "không hiện gì" (bản deploy 11/2026).
   async function lamMoiTheoDoi(id: string): Promise<void> {
+    const lanSocketLucGoi = soLanSocket
     try {
       const detail = await xemChiTietSos(id)
       const sos = activeSos.value
-      if (!sos || sos.id !== id) return
+      if (!sos || sos.id !== id || soLanSocket !== lanSocketLucGoi) return
       sos.status = detail.status
       // Từng bị bỏ quên ở đây — chỉ gán qua socket 'sos:updated', nên nếu victim bỏ lỡ
       // socket đó (F5 ngay sau lúc giao đội, mất kết nối...), "đã có đội" không bao giờ
@@ -150,6 +163,7 @@ export function useSos() {
         createdAt: res.created_at,
         cancelDeadline: res.cancel_deadline
       }
+      daXongPhanLoai.value = false
       batDauTheoDoi(res.id)
       // Backend tự động giao đội NGAY lúc tạo SOS (đồng bộ) → res.status đã là 'assigned': lấy luôn vị trí đội
       // + đường đi, không chờ lượt poll đầu tiên (20 giây).
@@ -208,6 +222,7 @@ export function useSos() {
       createdAt: res.created_at,
       cancelDeadline: res.cancel_deadline
     }
+    daXongPhanLoai.value = false
     batDauTheoDoi(res.id)
     if (DA_CO_DOI_STATUSES.includes(res.status)) void lamMoiTheoDoi(res.id)
   }
@@ -233,6 +248,7 @@ export function useSos() {
         teamLng: detail.team_lng ?? null,
         assignedTeamId: detail.assigned_team_id ?? undefined
       }
+      daXongPhanLoai.value = detail.triage_answers != null || docLocal(KHOA_BO_QUA_PHAN_LOAI + detail.id) === '1'
       batDauTheoDoi(detail.id)
       void taiTuyenDoi(detail.id) // F5 giữa lúc đội đang tới → vẽ lại đường ngay, không đợi lượt poll
     } catch {
@@ -240,6 +256,32 @@ export function useSos() {
       // đây) — catch này chỉ bắt lỗi thật (mất mạng/401 token hết hạn), interceptor http.ts
       // đã tự hiện toast/logout nếu cần, im lặng bỏ qua là đủ.
     }
+  }
+
+  const canHoiPhanLoai = computed(
+    () => !daXongPhanLoai.value && !!activeSos.value && !activeSos.value.localId && dangHoatDong.value
+  )
+
+  // Lỗi (mất mạng...) → giữ nguyên để nạn nhân thử lại hoặc bỏ qua; http.ts đã hiện toast. Không bao giờ
+  // đụng tới SOS: câu trả lời chỉ giúp xếp ưu tiên, SOS đã tới trung tâm từ trước.
+  async function guiPhanLoai(body: TriageSosBody): Promise<void> {
+    const id = activeSos.value?.id
+    if (!id || activeSos.value?.localId || dangGuiPhanLoai.value) return
+    dangGuiPhanLoai.value = true
+    try {
+      await guiPhanLoaiSos(id, body)
+      daXongPhanLoai.value = true
+    } catch {
+      // Xem comment trên hàm.
+    } finally {
+      dangGuiPhanLoai.value = false
+    }
+  }
+
+  function boQuaPhanLoai(): void {
+    const id = activeSos.value?.id
+    if (id) ghiLocal(KHOA_BO_QUA_PHAN_LOAI + id, '1')
+    daXongPhanLoai.value = true
   }
 
   async function huyYeuCauSos(
@@ -261,15 +303,25 @@ export function useSos() {
   // Trả về true nếu đã xử lý (để caller biết khỏi phải hiện toast chung nữa).
   function capNhatTuSocket(data: SosUpdatedPayload): boolean {
     if (!activeSos.value || activeSos.value.id !== data.sosId) return false
-    const vuaDuocGiaoDoi = !!data.assignedTeamId && !activeSos.value.assignedTeamId
-    activeSos.value.status = data.status
+    const sos = activeSos.value
+    soLanSocket++
+    const vuaDuocGiaoDoi = !!data.assignedTeamId && !sos.assignedTeamId
+    // Commander đổi đội (Mục 15.40): đường + vị trí đội cũ không còn đúng — bỏ ngay, chờ đội mới.
+    const doiSangDoiKhac = !!data.assignedTeamId && !!sos.assignedTeamId && data.assignedTeamId !== sos.assignedTeamId
+    const doiTrangThai = data.status !== sos.status
+    sos.status = data.status
     // Lưu id đội được phân công (nếu có) để SosTrackerPanel báo "đã có đội".
-    if (data.assignedTeamId) activeSos.value.assignedTeamId = data.assignedTeamId
+    if (data.assignedTeamId) sos.assignedTeamId = data.assignedTeamId
+    if (doiSangDoiKhac) {
+      sos.tuyenDoi = null
+      sos.teamDangDiChuyen = false
+    }
     if (TERMINAL_STATUSES.includes(data.status)) {
       dungTheoDoi()
-      activeSos.value.tuyenDoi = null
-    } else if (vuaDuocGiaoDoi) {
-      // Vừa được giao đội (commander phân công tay) → lấy NGAY vị trí đội + đường đi, không đợi lượt poll kế tiếp.
+      sos.tuyenDoi = null
+    } else if (vuaDuocGiaoDoi || doiSangDoiKhac || doiTrangThai) {
+      // Socket tới máy nạn nhân tức thì (phòng sos:{id}, Mục 15.41) → lấy NGAY vị trí đội + đường đi
+      // mới, không đợi lượt poll 20 giây kế tiếp.
       void lamMoiTheoDoi(data.sosId)
     }
     return true
@@ -296,6 +348,10 @@ export function useSos() {
     dangGui,
     dangHuy,
     dangHoatDong,
+    canHoiPhanLoai,
+    dangGuiPhanLoai,
+    guiPhanLoai,
+    boQuaPhanLoai,
     guiYeuCauSos,
     datSosChoGui,
     ghiNhanKetQuaThatTuHangDoi,

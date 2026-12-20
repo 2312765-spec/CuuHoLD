@@ -89,7 +89,7 @@ export interface RoutableTeam {
   name: string;
   lat: number;
   lng: number;
-  // Phương tiện của đội (rescue_teams.vehicle, gis/15). Vắng/không hợp lệ → ô tô. Chỉ được dùng sau khi qua
+  // Phương tiện của đội (rescue_teams.vehicle, gis/18). Vắng/không hợp lệ → ô tô. Chỉ được dùng sau khi qua
   // isRouteProfile — giá trị này đi vào đường dẫn URL gọi dịch vụ tìm đường nên không bao giờ tin chuỗi thô.
   vehicle?: string | null;
 }
@@ -164,7 +164,7 @@ export class RoutingService {
     private config: ConfigService,
     private gisService: GisService,
     private hazardsService: HazardsService,
-    // Xe máy đúng nghĩa (CLAUDE.md Mục 15.38). @Optional + mặc định để nơi dựng thủ công (test) không phải truyền;
+    // Xe máy đúng nghĩa (CLAUDE.md Mục 15.44). @Optional + mặc định để nơi dựng thủ công (test) không phải truyền;
     // trong Nest, RoutingModule cung cấp ValhallaClient thật.
     @Optional() private valhalla: ValhallaClient = new ValhallaClient(config),
   ) {}
@@ -428,7 +428,7 @@ export class RoutingService {
           // 2026-10-05, CLAUDE.md Mục 15.14). LƯU Ý: đây là ràng buộc CỨNG — nếu vùng cảnh báo cắt hết các
           // đường ra khỏi điểm xuất phát thì ORS trả 404 mã 2009 (đã gặp ở bản deploy 12/2026), nên
           // findRoute() phải có nhánh thử lại không né. options.avoid_features (xe máy: "highways") là
-          // tham số khác, CHƯA xác nhận với ORS thật (CLAUDE.md Mục 15.37).
+          // tham số khác, CHƯA xác nhận với ORS thật (CLAUDE.md Mục 15.43).
           ...(options ? { options } : {}),
         },
         {

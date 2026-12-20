@@ -55,6 +55,11 @@ describe('UsersService', () => {
       expect(user.role).toBe('victim');
     });
 
+    it('tài khoản tự đăng ký có phoneVerified=false (chưa xác minh SĐT)', async () => {
+      const user = await service.create(dto);
+      expect(user.phoneVerified).toBe(false);
+    });
+
     it('ném ConflictException khi số điện thoại đã tồn tại (kiểm tra trước)', async () => {
       usersRepo.findOne.mockResolvedValueOnce({ id: 'existing' });
 
@@ -87,6 +92,8 @@ describe('UsersService', () => {
 
       expect(user.role).toBe('rescuer');
       expect(user.wardCode).toBe('24823');
+      // Commander tự tạo tài khoản cho người mình biết → coi như đã xác minh.
+      expect(user.phoneVerified).toBe(true);
     });
 
     it('ném ConflictException khi số điện thoại đã tồn tại', async () => {
@@ -159,6 +166,37 @@ describe('UsersService', () => {
 
       expect(result.isActive).toBe(false);
       expect(usersRepo.save).toHaveBeenCalled();
+    });
+  });
+
+  // Socket đang mở của tài khoản vừa bị khoá/đổi vai trò phải bị ngắt ngay (gateway đăng ký nghe).
+  describe('báo tài khoản đổi quyền', () => {
+    it('khoá tài khoản → báo người nghe đúng id, SAU khi lưu', async () => {
+      usersRepo.findOne.mockResolvedValueOnce({ id: 'user-2', isActive: true });
+      const nghe = jest.fn(() => {
+        expect(usersRepo.save).toHaveBeenCalled();
+      });
+      service.khiQuyenTaiKhoanDoi(nghe);
+      await service.updateStatus('user-2', false, 'user-1');
+      expect(nghe).toHaveBeenCalledWith('user-2');
+    });
+
+    it('đổi vai trò → báo người nghe', async () => {
+      usersRepo.findOne.mockResolvedValueOnce({ id: 'user-2', role: 'victim' });
+      const nghe = jest.fn();
+      service.khiQuyenTaiKhoanDoi(nghe);
+      await service.updateRole('user-2', 'rescuer', 'user-1');
+      expect(nghe).toHaveBeenCalledWith('user-2');
+    });
+
+    it('người nghe lỗi không làm hỏng thao tác khoá', async () => {
+      usersRepo.findOne.mockResolvedValueOnce({ id: 'user-2', isActive: true });
+      service.khiQuyenTaiKhoanDoi(() => {
+        throw new Error('socket hỏng');
+      });
+      await expect(
+        service.updateStatus('user-2', false, 'user-1'),
+      ).resolves.toMatchObject({ isActive: false });
     });
   });
 
