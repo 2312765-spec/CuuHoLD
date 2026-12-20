@@ -10,6 +10,22 @@ describe('GisService', () => {
     service = new GisService(dataSource as unknown as DataSource);
   });
 
+  describe('findNearestTeams', () => {
+    it('trả kèm vehicle của đội (CLAUDE.md Mục 15.38) và vẫn truyền tham số theo thứ tự lng, lat', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+
+      await service.findNearestTeams(11.94, 108.44, 10000, 3);
+
+      const [sql, params] = dataSource.query.mock.calls[0] as [
+        string,
+        unknown[],
+      ];
+      expect(sql).toContain('rt.vehicle');
+      // $1=lng, $2=lat — longitude TRƯỚC, latitude SAU; $3 bán kính, $4 số đội.
+      expect(params).toEqual([108.44, 11.94, 10000, 3]);
+    });
+  });
+
   describe('isPointInProvince', () => {
     it('trả về true khi toạ độ nằm trong 1 xã/phường bất kỳ của Lâm Đồng', async () => {
       dataSource.query.mockResolvedValueOnce([{ inside: true }]);

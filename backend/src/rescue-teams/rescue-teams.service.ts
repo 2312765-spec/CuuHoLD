@@ -4,11 +4,14 @@ import {
   forwardRef,
   NotFoundException,
   ForbiddenException,
+  BadRequestException,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { SosGateway } from '../sos/sos.gateway';
 import type { TeamLocationPayload } from '../common/socket-events.types';
 import type { RescueTeamStatus } from './rescue-team.entity';
+import { isRouteProfile } from '../routing/route-profile';
+import type { RouteProfile } from '../routing/route-profile';
 
 export interface RescueTeamListRow {
   id: string;
@@ -16,6 +19,8 @@ export interface RescueTeamListRow {
   status: RescueTeamStatus;
   specialties: string[];
   ward_code: string;
+  // Phương tiện của đội (gis/15) — dùng chọn đội tự động và đường nạn nhân xem.
+  vehicle: RouteProfile;
   lat: number | null;
   lng: number | null;
   leader_id: string;
@@ -28,6 +33,12 @@ export interface UpdateTeamLocationResult {
   wardCode: string;
   lat: number;
   lng: number;
+  updatedAt: string;
+}
+
+export interface UpdateTeamVehicleResult {
+  teamId: string;
+  vehicle: RouteProfile;
   updatedAt: string;
 }
 
@@ -62,7 +73,7 @@ export class RescueTeamsService {
 
   async findAll(): Promise<RescueTeamListRow[]> {
     return this.dataSource.query<RescueTeamListRow[]>(`
-      SELECT rt.id, rt.name, rt.status, rt.specialties, rt.ward_code,
+      SELECT rt.id, rt.name, rt.status, rt.specialties, rt.ward_code, rt.vehicle,
         ST_Y(rt.current_location::geometry) AS lat,
         ST_X(rt.current_location::geometry) AS lng,
         rt.leader_id AS leader_id,
@@ -157,6 +168,31 @@ export class RescueTeamsService {
       lng,
       updatedAt: payload.updatedAt,
     };
+  }
+
+  // Trưởng đội đặt phương tiện của đội (ô tô / xe máy / đi bộ). Lưu trên server để chọn đội tự động và đường nạn
+  // nhìn thấy tính đúng phương tiện (CLAUDE.md Mục 15.38). Ownership giống updateLocation/updateStatus.
+  async updateVehicle(
+    teamId: string,
+    vehicle: RouteProfile,
+    actingUserId: string,
+  ): Promise<UpdateTeamVehicleResult> {
+    // DTO đã chặn, đây là lớp phòng thủ thứ hai cho nơi gọi khác — và là điều kiện để giá trị an toàn khi sau này
+    // được dùng trong URL gọi dịch vụ tìm đường.
+    if (!isRouteProfile(vehicle)) {
+      throw new BadRequestException('Phương tiện không hợp lệ');
+    }
+    await this.assertOwnership(teamId, actingUserId);
+
+    // Xem chú thích ở updateLocation() — UPDATE...RETURNING trả tuple [rows, affectedCount].
+    const [rows] = await this.dataSource.query<
+      [{ updated_at: Date }[], number]
+    >(
+      `UPDATE rescue_teams SET vehicle = $1, updated_at = NOW() WHERE id = $2 RETURNING updated_at`,
+      [vehicle, teamId],
+    );
+
+    return { teamId, vehicle, updatedAt: rows[0].updated_at.toISOString() };
   }
 
   async updateStatus(

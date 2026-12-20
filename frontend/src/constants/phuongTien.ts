@@ -56,3 +56,11 @@ export function laPhuongTien(giaTri: unknown): giaTri is RouteProfile {
 export function thongTinPhuongTien(id: RouteProfile): ThongTinPhuongTien {
   return DANH_SACH_PHUONG_TIEN.find((p) => p.id === id) ?? DANH_SACH_PHUONG_TIEN[0]
 }
+
+// Cụm đứng trước "còn ~X km" trên thẻ theo dõi SOS của NẠN NHÂN, nói đúng đội đang đi bằng gì. Ô tô (và dữ liệu cũ
+// không có profile) giữ nguyên "Theo đường bộ" như trước; đi bộ/xe máy phải ghi rõ vì "đường bộ" dễ bị hiểu là đi bộ.
+export function nhanDuongDiCuaDoi(profile: RouteProfile | undefined, uocTinh: boolean): string {
+  if (profile === 'foot') return 'Đội đi bộ'
+  if (profile === 'motorcycle') return uocTinh ? 'Đội đi xe máy (ước tính)' : 'Đội đi xe máy'
+  return 'Theo đường bộ'
+}

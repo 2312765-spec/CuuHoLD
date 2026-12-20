@@ -20,7 +20,8 @@ vi.mock('@/services/sosService', () => ({
 }))
 vi.mock('@/services/rescueTeamsService', () => ({
   fetchRescueTeams: vi.fn(),
-  capNhatViTriDoi: vi.fn()
+  capNhatViTriDoi: vi.fn(),
+  capNhatPhuongTienDoi: vi.fn()
 }))
 vi.mock('@/services/routingService', () => ({ layTuyenDuongThat: vi.fn() }))
 vi.mock('@/services/hazardsService', () => ({ layCanhBaoDangHoatDong: vi.fn() }))
@@ -261,5 +262,108 @@ describe('RescuerView — chọn phương tiện', () => {
     await nutRadio(w)[2].setValue(true)
     await flushPromises()
     expect(linkGoogle(w)[0].attributes('href')).toBe(`${LINK_GOOGLE}&travelmode=walking`)
+  })
+})
+
+// Phương tiện của đội LƯU TRÊN SERVER (CLAUDE.md Mục 15.38): server là nguồn đúng — chọn đội tự động và đường nạn nhân
+// xem đều dựa vào nó. Bộ chọn phải hiện cả khi chưa có nhiệm vụ (lúc nhận SOS đội đang rảnh, phải đặt từ trước).
+describe('RescuerView — phương tiện của đội lưu trên server', () => {
+  async function mountVoi(doi: RescueTeam, coNhiemVu = true): Promise<VueWrapper> {
+    vi.mocked(rescueTeamsService.fetchRescueTeams).mockResolvedValue([doi])
+    vi.mocked(sosService.layDanhSachSos).mockResolvedValue(coNhiemVu ? [{ id: SOS.id } as SosListItem] : [])
+    vi.mocked(sosService.xemChiTietSos).mockResolvedValue(SOS)
+    vi.mocked(hazardsService.layCanhBaoDangHoatDong).mockResolvedValue([])
+    vi.mocked(routingService.layTuyenDuongThat).mockResolvedValue(TUYEN_OTO)
+    wrapper = mount(RescuerView, {
+      global: { plugins: [createPinia()], stubs: { RescueMap: true, RouterLink: true } }
+    })
+    await flushPromises()
+    return wrapper
+  }
+  const luu = () => vi.mocked(rescueTeamsService.capNhatPhuongTienDoi)
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    Object.defineProperty(navigator, 'geolocation', { configurable: true, value: { watchPosition, clearWatch } })
+    luu().mockResolvedValue({ teamId: 'team-1', vehicle: 'car', updatedAt: '2026-12-20T10:00:00.000Z' })
+  })
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+  })
+
+  it('mở màn hình: lấy phương tiện đã lưu trên server cho bộ chọn và tải tuyến theo đó, KHÔNG lưu ngược lên server', async () => {
+    const w = await mountVoi({ ...DOI, vehicle: 'foot' })
+    await coViTri(TU.lat, TU.lng)
+
+    expect((nutRadio(w)[2].element as HTMLInputElement).checked).toBe(true)
+    expect(routingService.layTuyenDuongThat).toHaveBeenCalledWith(TU, DEN, 'foot')
+    expect(luu()).not.toHaveBeenCalled()
+  })
+
+  it('server thắng giá trị nhớ trên máy (phiên bản cũ chỉ nhớ cục bộ, không ảnh hưởng chọn đội)', async () => {
+    localStorage.setItem(KHOA, 'foot')
+    const w = await mountVoi({ ...DOI, vehicle: 'motorcycle' })
+
+    expect((nutRadio(w)[1].element as HTMLInputElement).checked).toBe(true)
+    expect(luu()).not.toHaveBeenCalled()
+  })
+
+  it('đổi phương tiện → lưu lên server cho ĐÚNG đội của mình', async () => {
+    const w = await mountVoi({ ...DOI, vehicle: 'car' })
+    await nutRadio(w)[1].setValue(true)
+    await flushPromises()
+
+    expect(luu()).toHaveBeenCalledTimes(1)
+    expect(luu()).toHaveBeenCalledWith('team-1', 'motorcycle')
+  })
+
+  it('lưu lỗi → trả bộ chọn về phương tiện đang lưu trên server (không để giao diện lệch với hệ thống)', async () => {
+    luu().mockRejectedValueOnce(new Error('mạng lỗi'))
+    const w = await mountVoi({ ...DOI, vehicle: 'car' })
+
+    await nutRadio(w)[2].setValue(true)
+    await flushPromises()
+
+    expect((nutRadio(w)[0].element as HTMLInputElement).checked).toBe(true)
+    expect(localStorage.getItem(KHOA)).toBe('car')
+  })
+
+  it('đổi nhanh A → B → C, lần lưu đầu lỗi muộn → KHÔNG kéo bộ chọn lùi khỏi C', async () => {
+    let tuChoi: (e: Error) => void = () => undefined
+    luu().mockImplementationOnce(() => new Promise((_ok, no) => (tuChoi = no)))
+    const w = await mountVoi({ ...DOI, vehicle: 'car' })
+
+    await nutRadio(w)[1].setValue(true) // B: yêu cầu lưu đang treo
+    await nutRadio(w)[2].setValue(true) // C
+    await flushPromises()
+    tuChoi(new Error('muộn'))
+    await flushPromises()
+
+    expect((nutRadio(w)[2].element as HTMLInputElement).checked).toBe(true)
+    expect(luu()).toHaveBeenLastCalledWith('team-1', 'foot')
+  })
+
+  it('backend cũ chưa có cột vehicle (không trả field này) → vẫn đổi được tuyến nhưng KHÔNG gọi API lưu', async () => {
+    const w = await mountVoi(DOI)
+    await coViTri(TU.lat, TU.lng)
+
+    await nutRadio(w)[2].setValue(true)
+    await flushPromises()
+
+    expect(routingService.layTuyenDuongThat).toHaveBeenLastCalledWith(TU, DEN, 'foot')
+    expect(luu()).not.toHaveBeenCalled()
+  })
+
+  it('chưa có nhiệm vụ nào vẫn hiện bộ chọn để đặt phương tiện trước khi nhận SOS', async () => {
+    const w = await mountVoi({ ...DOI, vehicle: 'car' }, false)
+
+    expect(w.text()).toContain('Chưa có nhiệm vụ nào được phân công')
+    expect(nutRadio(w)).toHaveLength(3)
+
+    await nutRadio(w)[1].setValue(true)
+    await flushPromises()
+    expect(luu()).toHaveBeenCalledWith('team-1', 'motorcycle')
   })
 })

@@ -18,6 +18,11 @@ import { GisService } from '../gis/gis.service';
 import { RoutingService } from '../routing/routing.service';
 import { PushService } from '../push/push.service';
 import type { RouteResult, TravelEstimate } from '../routing/routing.service';
+import {
+  DEFAULT_ROUTE_PROFILE,
+  isRouteProfile,
+} from '../routing/route-profile';
+import type { RouteProfile } from '../routing/route-profile';
 import type {
   SosNewPayload,
   SosUpdatedPayload,
@@ -52,6 +57,14 @@ const TEAM_ROUTE_CACHE_MS = 25_000;
 type RoutableNearestTeam = Awaited<
   ReturnType<GisService['findNearestTeams']>
 >[number];
+
+// Kết quả bước CHỌN đội tự động (chưa ghi gì vào DB).
+interface AutoAssignChoice {
+  chosen: RoutableNearestTeam;
+  travel: TravelEstimate | null;
+  closerSkipped: number;
+  crossesHazard: boolean;
+}
 
 // Dùng chung cho findById() và findMyActive() — cùng shape cột, chỉ khác WHERE.
 const SOS_DETAIL_SELECT = `
@@ -356,6 +369,60 @@ export class SosService {
     lng: number,
     victim: User,
   ): Promise<string | null> {
+    // App cứu hộ: SOS đã INSERT thì KHÔNG được mất tín hiệu vì bước chọn đội hỏng (DB lỗi, chưa chạy migration
+    // gis/15 nên thiếu cột vehicle, dịch vụ tìm đường sập...). Bước CHỌN chỉ đọc, không ghi gì nên bọc lỗi an toàn:
+    // lỗi → coi như không có đội, SOS giữ 'pending' để commander phân công tay. Phần GHI ở dưới thì KHÔNG bọc,
+    // tránh để lại trạng thái nửa chừng (SOS 'assigned' trong DB nhưng báo 'pending').
+    let choice: AutoAssignChoice | null;
+    try {
+      choice = await this.chooseAutoAssignTeam(sosId, lat, lng);
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.error(
+        `SOS ${sosId}: chọn đội tự động lỗi — giữ 'pending' cho commander phân công tay: ${message}`,
+      );
+      return null;
+    }
+    if (!choice) return null;
+    const { chosen, travel, closerSkipped, crossesHazard } = choice;
+
+    await this.dataSource.query(
+      `UPDATE sos_requests SET assigned_team_id=$2, status='assigned', updated_at=NOW() WHERE id=$1`,
+      [sosId, chosen.id],
+    );
+    await this.dataSource.query(
+      `UPDATE rescue_teams SET status='busy', updated_at=NOW() WHERE id=$1`,
+      [chosen.id],
+    );
+    // actor_id gán cho chính victim — không có "commander" nào thao tác ở bước tự động
+    // này, nhưng actor_id tham chiếu users.id nên không gán được giá trị hệ thống/null;
+    // note phân biệt rõ đây là hành động tự động, không phải victim tự bấm.
+    const phut = travel
+      ? Math.max(1, Math.round(travel.duration_seconds / 60))
+      : 0;
+    const boQua =
+      closerSkipped > 0
+        ? `; bỏ qua ${closerSkipped} đội gần hơn vì đường bị chặn hoặc đi lâu hơn`
+        : '';
+    const note = crossesHazard
+      ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, KHÔNG có đường tránh vùng cảnh báo chặn đường — tuyến đi xuyên vùng cảnh báo, cần thận trọng${boQua})`
+      : travel
+        ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, đã tránh vùng cảnh báo${boQua})`
+        : `Tự động phân công đội gần nhất: ${chosen.name}`;
+    await this.dataSource.query(
+      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'assigned', $3)`,
+      [sosId, victim.id, note],
+    );
+
+    return chosen.id;
+  }
+
+  // Bước CHỌN đội (chỉ đọc, không ghi DB) — xem tryAutoAssignNearestTeam.
+  private async chooseAutoAssignTeam(
+    sosId: string,
+    lat: number,
+    lng: number,
+  ): Promise<AutoAssignChoice | null> {
     // Chọn đội theo 2 tầng bán kính (SRS F-GIS-01). Mỗi tầng lấy vài đội gần nhất theo đường
     // chim bay rồi để RoutingService chọn đội ĐẾN NHANH NHẤT theo đường bộ thật, đã né các vùng
     // cảnh báo chặn đường (sạt lở, cây đổ...). Đội bị chặn hẳn sẽ bị loại và đội kế tiếp (vẫn
@@ -427,36 +494,7 @@ export class SosService {
       );
     }
     if (!chosen) return null;
-
-    await this.dataSource.query(
-      `UPDATE sos_requests SET assigned_team_id=$2, status='assigned', updated_at=NOW() WHERE id=$1`,
-      [sosId, chosen.id],
-    );
-    await this.dataSource.query(
-      `UPDATE rescue_teams SET status='busy', updated_at=NOW() WHERE id=$1`,
-      [chosen.id],
-    );
-    // actor_id gán cho chính victim — không có "commander" nào thao tác ở bước tự động
-    // này, nhưng actor_id tham chiếu users.id nên không gán được giá trị hệ thống/null;
-    // note phân biệt rõ đây là hành động tự động, không phải victim tự bấm.
-    const phut = travel
-      ? Math.max(1, Math.round(travel.duration_seconds / 60))
-      : 0;
-    const boQua =
-      closerSkipped > 0
-        ? `; bỏ qua ${closerSkipped} đội gần hơn vì đường bị chặn hoặc đi lâu hơn`
-        : '';
-    const note = crossesHazard
-      ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, KHÔNG có đường tránh vùng cảnh báo chặn đường — tuyến đi xuyên vùng cảnh báo, cần thận trọng${boQua})`
-      : travel
-        ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, đã tránh vùng cảnh báo${boQua})`
-        : `Tự động phân công đội gần nhất: ${chosen.name}`;
-    await this.dataSource.query(
-      `INSERT INTO sos_timeline (sos_id, actor_id, action, note) VALUES ($1, $2, 'assigned', $3)`,
-      [sosId, victim.id, note],
-    );
-
-    return chosen.id;
+    return { chosen, travel, closerSkipped, crossesHazard };
   }
 
   async findAll(
@@ -644,12 +682,14 @@ export class SosService {
     if (cached && now - cached.at < TEAM_ROUTE_CACHE_MS) return cached.route;
 
     try {
+      // Tuyến tính theo PHƯƠNG TIỆN CỦA ĐỘI (rescue_teams.vehicle) — đội đi bộ/xe máy cho thời gian đến khác ô tô.
+      const profile = await this.findTeamVehicle(sos.assigned_team_id);
       const route = await this.routingService.findRoute(
         sos.team_lat,
         sos.team_lng,
         sos.lat,
         sos.lng,
-        { detailed: false },
+        { detailed: false, profile },
       );
       this.teamRouteCache.set(sosId, { at: now, route });
       this.pruneTeamRouteCache(now);
@@ -660,6 +700,26 @@ export class SosService {
         `Không tính được tuyến đội → nạn nhân cho SOS ${sosId}: ${message}`,
       );
       return null;
+    }
+  }
+
+  // Phương tiện của đội được giao. Truy vấn riêng (không nhét vào SOS_DETAIL_SELECT) để chưa chạy migration gis/15
+  // thì chỉ tuyến này lùi về ô tô, còn GET /api/sos/:id và /mine/active — đường sống của nạn nhân — không bị ảnh hưởng.
+  private async findTeamVehicle(teamId: string | null): Promise<RouteProfile> {
+    if (!teamId) return DEFAULT_ROUTE_PROFILE;
+    try {
+      const rows = await this.dataSource.query<{ vehicle: string | null }[]>(
+        `SELECT vehicle FROM rescue_teams WHERE id = $1`,
+        [teamId],
+      );
+      const vehicle = rows?.[0]?.vehicle;
+      return isRouteProfile(vehicle) ? vehicle : DEFAULT_ROUTE_PROFILE;
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.warn(
+        `Không tra được phương tiện của đội ${teamId} — tính tuyến theo ô tô: ${message}`,
+      );
+      return DEFAULT_ROUTE_PROFILE;
     }
   }
 

@@ -109,6 +109,9 @@ export interface RescueTeam {
   status: RescueTeamStatus
   specialties: string[]
   ward_code: string
+  // Phương tiện của đội (rescue_teams.vehicle, gis/15). Vắng mặt = backend cũ chưa có cột này → coi là ô tô và
+  // KHÔNG gọi API lưu phương tiện (route đó chưa tồn tại ở backend cũ).
+  vehicle?: RouteProfile
   lat: number | null
   lng: number | null
   leader_id: string
@@ -396,6 +399,13 @@ export interface UpdateTeamLocationResult {
   wardCode: string
   lat: number
   lng: number
+  updatedAt: string
+}
+
+// ---- Kết quả PATCH /api/rescue-teams/:id/vehicle (camelCase) ----
+export interface UpdateTeamVehicleResult {
+  teamId: string
+  vehicle: RouteProfile
   updatedAt: string
 }
 

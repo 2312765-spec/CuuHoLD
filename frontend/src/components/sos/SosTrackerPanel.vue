@@ -7,6 +7,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import type { ActiveSos } from '@/composables/useSos'
 import { SOS_TYPE_LABEL, SOS_STATUS_LABEL } from '@/constants/sosLabels'
+import { nhanDuongDiCuaDoi } from '@/constants/phuongTien'
 import { khoangCachMet, etaPhut, dinhDangKhoangCach } from '@/utils/geo'
 
 const props = defineProps<{
@@ -49,7 +50,8 @@ const duongBo = computed(() => {
   return {
     text: dinhDangKhoangCach(tuyen.distance_meters),
     phut: Math.max(1, Math.round(tuyen.duration_seconds / 60)),
-    xuyenVungCanhBao: tuyen.crosses_hazard === true
+    xuyenVungCanhBao: tuyen.crosses_hazard === true,
+    nhan: nhanDuongDiCuaDoi(tuyen.profile, tuyen.profile_approximate === true)
   }
 })
 
@@ -91,7 +93,7 @@ const khoangCachDoi = computed(() => {
     </div>
     <template v-if="duongBo">
       <p class="sos-tracker-note">
-        Theo đường bộ còn <b>~{{ duongBo.text }}</b> · dự kiến đến sau <b>~{{ duongBo.phut }} phút</b>
+        {{ duongBo.nhan }} còn <b>~{{ duongBo.text }}</b> · dự kiến đến sau <b>~{{ duongBo.phut }} phút</b>
       </p>
       <p v-if="duongBo.xuyenVungCanhBao" class="sos-tracker-note sos-tracker-note--warn">
         ⚠️ Đường đi của đội phải xuyên qua vùng cảnh báo chặn đường — có thể đến chậm hơn dự kiến.

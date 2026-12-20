@@ -144,6 +144,31 @@ describe('SosTrackerPanel — đường bộ thật của đội đang tới', (
     expect(text).not.toContain('Theo đường bộ')
   })
 
+  // Đội có thể đi xe máy / đi bộ (rescue_teams.vehicle, CLAUDE.md Mục 15.38): nhãn phải nói đúng đội đi bằng gì,
+  // không để nạn nhân tưởng đội chạy ô tô.
+  it('đội đi bộ → ghi "Đội đi bộ", không ghi "Theo đường bộ" (dễ nhầm với đi bộ)', () => {
+    const text = mo({ ...TUYEN, profile: 'foot' }).text()
+
+    expect(text).toContain('Đội đi bộ')
+    expect(text).not.toContain('Theo đường bộ')
+    expect(text).toContain(dinhDangKhoangCach(3100))
+  })
+
+  it('đội đi xe máy → ghi "Đội đi xe máy"; còn xấp xỉ thì ghi rõ (ước tính), có tuyến đúng xe máy thì không', () => {
+    expect(
+      mo({ ...TUYEN, profile: 'motorcycle', profile_approximate: true }).text()
+    ).toContain('Đội đi xe máy (ước tính)')
+
+    const dung = mo({ ...TUYEN, profile: 'motorcycle' }).text()
+    expect(dung).toContain('Đội đi xe máy')
+    expect(dung).not.toContain('ước tính')
+  })
+
+  it('tuyến ô tô (hoặc dữ liệu cũ không có profile) → giữ nguyên "Theo đường bộ"', () => {
+    expect(mo({ ...TUYEN, profile: 'car' }).text()).toContain('Theo đường bộ')
+    expect(mo(TUYEN).text()).toContain('Theo đường bộ')
+  })
+
   it('SOS đã kết thúc → không hiện đường bộ dù còn tuyến cũ trong state', () => {
     expect(mo(TUYEN, false).text()).not.toContain('Theo đường bộ')
   })

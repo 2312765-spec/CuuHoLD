@@ -1,11 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import type { RouteProfile } from '../routing/route-profile';
 
 export interface NearestTeamResult {
   id: string;
   name: string;
   status: string;
   specialties: string[];
+  // Phương tiện của đội (gis/15) — để chọn đội tự động tính thời gian đi theo đúng phương tiện.
+  vehicle: RouteProfile;
   lat: number;
   lng: number;
   distance_meters: number;
@@ -51,7 +54,7 @@ export class GisService {
   ): Promise<NearestTeamResult[]> {
     return this.dataSource.query<NearestTeamResult[]>(
       `
-      SELECT rt.id, rt.name, rt.status, rt.specialties,
+      SELECT rt.id, rt.name, rt.status, rt.specialties, rt.vehicle,
         ST_Y(rt.current_location::geometry) AS lat,
         ST_X(rt.current_location::geometry) AS lng,
         ROUND(ST_Distance(

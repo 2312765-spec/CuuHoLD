@@ -851,3 +851,167 @@ describe('RoutingService — phương tiện di chuyển', () => {
     expect(sent().body.options).toBeUndefined();
   });
 });
+
+// Mỗi đội có phương tiện riêng (rescue_teams.vehicle, CLAUDE.md Mục 15.38): chọn đội tự động phải tính thời gian
+// đi theo ĐÚNG phương tiện của từng đội, không mặc định ô tô.
+describe('RoutingService.pickBestTeamByRoad — phương tiện từng đội', () => {
+  const AVOID = {
+    type: 'MultiPolygon' as const,
+    coordinates: [
+      [
+        [
+          [108.44, 11.94],
+          [108.45, 11.94],
+          [108.45, 11.95],
+          [108.44, 11.94],
+        ],
+      ],
+    ],
+  };
+  // Đội 0 gần nhất chim bay nhưng đi BỘ; đội 1, 2 xa hơn đi ô tô / xe máy.
+  const vehicles = ['foot', 'car', 'motorcycle'] as const;
+  const teams = vehicles.map((vehicle, i) => ({
+    id: `t${i}`,
+    name: `Đội ${i}`,
+    lat: 11.9 + i * 0.01,
+    lng: 108.4,
+    vehicle,
+  }));
+  const okRes = (duration: number) => ({
+    data: {
+      features: [
+        { properties: { summary: { distance: duration * 10, duration } } },
+      ],
+    },
+  });
+  interface Sent {
+    url: string;
+    body: { coordinates: number[][]; options?: unknown };
+  }
+  const calls = (): Sent[] =>
+    axiosMock.post.mock.calls.map((c) => ({
+      url: c[0] as string,
+      body: c[1] as Sent['body'],
+    }));
+  const teamOf = (s: Sent): number =>
+    Math.round((s.body.coordinates[0][1] - 11.9) / 0.01);
+  const build = (avoid: typeof AVOID | null) =>
+    new RoutingService(
+      buildConfig({ ORS_API_KEY: 'secret' }),
+      buildGisService(),
+      buildHazardsService(avoid),
+    );
+
+  beforeEach(() => {
+    axiosMock.post.mockReset();
+  });
+
+  it('có cảnh báo: mỗi đội được tính theo ĐÚNG phương tiện của nó (đi bộ → foot-walking, ô tô → driving-car)', async () => {
+    axiosMock.post.mockResolvedValue(okRes(600));
+
+    await build(AVOID).pickBestTeamByRoad(teams, 11.95, 108.45);
+
+    const byTeam = new Map(calls().map((c) => [teamOf(c), c.url]));
+    expect(byTeam.get(0)).toContain('/foot-walking/');
+    expect(byTeam.get(1)).toContain('/driving-car/');
+    expect(byTeam.get(2)).toContain('/driving-car/'); // xe máy xấp xỉ qua ORS khi chưa cấu hình Valhalla
+  });
+
+  it('không cảnh báo nhưng ĐỘI KHÁC PHƯƠNG TIỆN: tính thời gian thật, đội đi bộ gần nhất chim bay KHÔNG thắng đội ô tô xa hơn', async () => {
+    const dur = [3000, 400, 700]; // đi bộ 50 phút, ô tô 7 phút, xe máy 12 phút
+    axiosMock.post.mockImplementation((_u, body) =>
+      Promise.resolve(
+        okRes(dur[teamOf({ url: '', body: body as Sent['body'] })]),
+      ),
+    );
+
+    const pick = await build(null).pickBestTeamByRoad(teams, 11.95, 108.45);
+
+    expect(pick).toMatchObject({
+      mode: 'road',
+      team: teams[1],
+      closerSkipped: 1,
+    });
+    expect(pick.travel).toEqual({
+      distance_meters: 4000,
+      duration_seconds: 400,
+    });
+    // không có cảnh báo → không gửi avoid_polygons (đội xe máy vẫn có avoid_features của cách xấp xỉ)
+    expect(
+      calls().every(
+        (c) =>
+          (c.body.options as { avoid_polygons?: unknown } | undefined)
+            ?.avoid_polygons === undefined,
+      ),
+    ).toBe(true);
+  });
+
+  it('không cảnh báo, mọi đội đều ô tô (hoặc chưa có vehicle) → giữ đội gần nhất chim bay, KHÔNG gọi ORS', async () => {
+    const allCar = teams.map((t) => ({ ...t, vehicle: 'car' as const }));
+    const noVehicle = teams.map(({ vehicle: _v, ...t }) => t);
+
+    for (const list of [allCar, noVehicle]) {
+      const pick = await build(null).pickBestTeamByRoad(list, 11.95, 108.45);
+      expect(pick).toMatchObject({ mode: 'straight_line', team: list[0] });
+    }
+    expect(axiosMock.post).not.toHaveBeenCalled();
+  });
+
+  it('không cảnh báo, chỉ 1 ứng viên (dù đi bộ) → chọn luôn, không tốn lượt ORS', async () => {
+    const pick = await build(null).pickBestTeamByRoad(
+      [teams[0]],
+      11.95,
+      108.45,
+    );
+
+    expect(pick).toMatchObject({ mode: 'straight_line', team: teams[0] });
+    expect(axiosMock.post).not.toHaveBeenCalled();
+  });
+
+  it('không cảnh báo, ORS lỗi hết → lùi về đội gần nhất chim bay, không bỏ rơi SOS', async () => {
+    axiosMock.post.mockRejectedValue(new Error('timeout'));
+
+    const pick = await build(null).pickBestTeamByRoad(teams, 11.95, 108.45);
+
+    expect(pick).toMatchObject({ mode: 'straight_line', team: teams[0] });
+  });
+
+  it('vehicle lạ/không hợp lệ trong dữ liệu → coi là ô tô (không ghép chuỗi lạ vào URL ORS)', async () => {
+    axiosMock.post.mockResolvedValue(okRes(600));
+    const weird = [
+      { ...teams[0], vehicle: 'driving-hgv/../x' as unknown as 'car' },
+      teams[1],
+    ];
+
+    await build(AVOID).pickBestTeamByRoad(weird, 11.95, 108.45);
+
+    expect(calls().every((c) => c.url.includes('/driving-car/'))).toBe(true);
+  });
+});
+
+describe('RoutingService.estimateTravel — phương tiện', () => {
+  beforeEach(() => {
+    axiosMock.post.mockReset();
+    axiosMock.post.mockResolvedValue({
+      data: {
+        features: [
+          { properties: { summary: { distance: 500, duration: 60 } } },
+        ],
+      },
+    });
+  });
+
+  it('mặc định ô tô; truyền foot → foot-walking', async () => {
+    const svc = new RoutingService(
+      buildConfig({ ORS_API_KEY: 'secret' }),
+      buildGisService(),
+      buildHazardsService(null),
+    );
+
+    await svc.estimateTravel(11.94, 108.44, 11.95, 108.45, null);
+    await svc.estimateTravel(11.94, 108.44, 11.95, 108.45, null, 'foot');
+
+    expect(axiosMock.post.mock.calls[0][0]).toContain('/driving-car/');
+    expect(axiosMock.post.mock.calls[1][0]).toContain('/foot-walking/');
+  });
+});

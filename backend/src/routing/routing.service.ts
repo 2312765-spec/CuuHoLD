@@ -89,6 +89,14 @@ export interface RoutableTeam {
   name: string;
   lat: number;
   lng: number;
+  // Phương tiện của đội (rescue_teams.vehicle, gis/15). Vắng/không hợp lệ → ô tô. Chỉ được dùng sau khi qua
+  // isRouteProfile — giá trị này đi vào đường dẫn URL gọi dịch vụ tìm đường nên không bao giờ tin chuỗi thô.
+  vehicle?: string | null;
+}
+
+// Phương tiện dùng để tính đường cho 1 đội: giá trị trong danh sách trắng, còn lại coi là ô tô.
+function vehicleOf(team: RoutableTeam): RouteProfile {
+  return isRouteProfile(team.vehicle) ? team.vehicle : DEFAULT_ROUTE_PROFILE;
 }
 
 type AvoidPolygons = { type: 'MultiPolygon'; coordinates: number[][][][] };
@@ -129,8 +137,7 @@ interface OrsResponse {
 // qua header Authorization (không có "Bearer "), POST .../geojson trả GeoJSON FeatureCollection.
 const ORS_BASE_URL = 'https://api.heigit.org/openrouteservice/v2/directions';
 // Profile ORS KHÔNG còn là hằng số cố định: tra từ ROUTE_PROFILE_SPECS theo phương tiện (route-profile.ts).
-// Chọn đội cứu hộ tự động (estimateTravel) vẫn tính theo ô tô vì chưa biết đội đi bằng gì.
-const AUTO_ASSIGN_PROFILE = ROUTE_PROFILE_SPECS[DEFAULT_ROUTE_PROFILE];
+// Chọn đội cứu hộ tự động (estimateTravel) tính theo phương tiện LƯU TRÊN TỪNG ĐỘI (rescue_teams.vehicle).
 
 // Gộp options của ORS: vùng cảnh báo (nếu có) + loại đường phải tránh theo phương tiện. Trả undefined khi
 // không có gì để gửi — bỏ hẳn field `options` thay vì gửi object/mảng rỗng (chưa xác nhận ORS xử lý thế nào).
@@ -169,6 +176,7 @@ export class RoutingService {
     toLat: number,
     toLng: number,
     avoidPolygons: AvoidPolygons | null,
+    profile: RouteProfile = DEFAULT_ROUTE_PROFILE,
   ): Promise<TravelEstimate | null> {
     const apiKey = this.config.get<string>('ORS_API_KEY');
     if (!apiKey) {
@@ -176,13 +184,15 @@ export class RoutingService {
         'Dịch vụ tìm đường chưa được cấu hình (thiếu ORS_API_KEY)',
       );
     }
+    // Tra từ danh sách trắng — tên profile ORS đi vào ĐƯỜNG DẪN URL (xem requestOrsRoute).
+    const spec =
+      ROUTE_PROFILE_SPECS[
+        isRouteProfile(profile) ? profile : DEFAULT_ROUTE_PROFILE
+      ];
     try {
-      const options = buildOrsOptions(
-        avoidPolygons,
-        AUTO_ASSIGN_PROFILE.avoidFeatures,
-      );
+      const options = buildOrsOptions(avoidPolygons, spec.avoidFeatures);
       const res = await axios.post<OrsResponse>(
-        `${ORS_BASE_URL}/${AUTO_ASSIGN_PROFILE.orsProfile}/geojson`,
+        `${ORS_BASE_URL}/${spec.orsProfile}/geojson`,
         {
           coordinates: [
             [fromLng, fromLat],
@@ -215,9 +225,11 @@ export class RoutingService {
     }
   }
 
-  // Chọn đội đến NHANH NHẤT theo đường bộ thật trong số các ứng viên (đã xếp theo đường chim
-  // bay, gần → xa). Chỉ tốn lượt gọi ORS khi đang có cảnh báo chặn đường; không có cảnh báo nào
-  // thì giữ nguyên đội đầu danh sách (đường chim bay) như trước.
+  // Chọn đội đến NHANH NHẤT theo đường thật trong số các ứng viên (đã xếp theo đường chim bay, gần → xa), mỗi đội
+  // tính theo PHƯƠNG TIỆN CỦA CHÍNH ĐỘI ĐÓ (vehicle: ô tô / xe máy / đi bộ).
+  // Chỉ tốn lượt gọi ORS khi cần: đang có cảnh báo chặn đường, HOẶC có ≥2 ứng viên mà không phải đội nào cũng đi ô tô
+  // (đội đi bộ gần nhất chim bay chưa chắc đến sớm nhất — thứ tự chim bay không còn đúng). Còn lại giữ nguyên đội đầu
+  // danh sách (đường chim bay) như trước.
   async pickBestTeamByRoad<T extends RoutableTeam>(
     candidates: T[],
     toLat: number,
@@ -227,7 +239,10 @@ export class RoutingService {
       return { mode: 'blocked', team: null, travel: null, closerSkipped: 0 };
     }
     const avoid = await this.hazardsService.findActiveAvoidPolygons();
-    if (!avoid) {
+    const mixedVehicles =
+      candidates.length > 1 &&
+      candidates.some((t) => vehicleOf(t) !== DEFAULT_ROUTE_PROFILE);
+    if (!avoid && !mixedVehicles) {
       return {
         mode: 'straight_line',
         team: candidates[0],
@@ -238,7 +253,7 @@ export class RoutingService {
 
     const settled = await Promise.allSettled(
       candidates.map((t) =>
-        this.estimateTravel(t.lat, t.lng, toLat, toLng, avoid),
+        this.estimateTravel(t.lat, t.lng, toLat, toLng, avoid, vehicleOf(t)),
       ),
     );
 
@@ -262,6 +277,17 @@ export class RoutingService {
       };
     }
 
+    // Không có cảnh báo nào mà vẫn không tính được đường cho đội nào (ORS lỗi, hoặc điểm không nằm gần đường) →
+    // không có gì để so sánh, giữ đội gần nhất chim bay thay vì bỏ rơi SOS.
+    if (!avoid) {
+      return {
+        mode: 'straight_line',
+        team: candidates[0],
+        travel: null,
+        closerSkipped: 0,
+      };
+    }
+
     // Không đội nào có tuyến khi né cảnh báo. Phải phân biệt: do CẢNH BÁO chặn (không có đường tránh,
     // chỉ có đường xuyên vùng cảnh báo) hay do điểm đó vốn không nằm gần đường nào (nạn nhân/đội ở giữa
     // rừng — không liên quan cảnh báo). Thử lại KHÔNG né cảnh báo: có tuyến → bị cảnh báo chặn thật.
@@ -281,6 +307,7 @@ export class RoutingService {
           toLat,
           toLng,
           null,
+          vehicleOf(t),
         );
         if (free === null) {
           unknown.push(i); // không có đường dù không có cảnh báo

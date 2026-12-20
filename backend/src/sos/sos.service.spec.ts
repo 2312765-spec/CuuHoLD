@@ -274,6 +274,36 @@ describe('SosService', () => {
       expect(gateway.emitSosUpdated).not.toHaveBeenCalled();
     });
 
+    // App cứu hộ: tín hiệu SOS KHÔNG được mất vì bước chọn đội tự động hỏng (DB lỗi, thiếu cột vehicle chưa chạy
+    // migration gis/15, dịch vụ tìm đường sập...). SOS đã INSERT thì phải phát socket/push cho commander phân công tay.
+    it('chọn đội tự động ném lỗi → SOS vẫn được tạo (pending), vẫn phát socket + báo commander, không ném 500', async () => {
+      dataSource.query.mockResolvedValueOnce([
+        {
+          id: 'sos-loi',
+          type: 'flood',
+          status: 'pending',
+          ward_code: '24781',
+          created_at: new Date('2026-01-01T00:00:00Z'),
+          cancel_deadline: new Date('2026-01-01T00:03:00Z'),
+          location_estimated: false,
+        },
+      ]);
+      gisService.findNearestTeams.mockRejectedValueOnce(
+        new Error('column rt.vehicle does not exist'),
+      );
+
+      const result = await service.create(
+        { lat: 11.94, lng: 108.44, type: 'flood' },
+        victim,
+      );
+
+      expect(result.status).toBe('pending');
+      expect(gateway.emitNewSos).toHaveBeenCalledTimes(1);
+      expect(gateway.emitSosUpdated).not.toHaveBeenCalled();
+      expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith('sos-loi', 'flood');
+      expect(notifications.sendSosSms).toHaveBeenCalledTimes(1);
+    });
+
     // ---- Chọn đội theo đường bộ thật, né cảnh báo chặn đường ----
     const sosRow = (id: string) => ({
       id,
@@ -948,10 +978,71 @@ describe('SosService', () => {
         108.4466, // kinh độ đội
         11.9669, // vĩ độ nạn nhân
         108.4531, // kinh độ nạn nhân
-        { detailed: false },
+        { detailed: false, profile: 'car' }, // không tra được vehicle → mặc định ô tô
       );
       const [, params] = dataSource.query.mock.calls[0] as [string, unknown[]];
       expect(params).toEqual(['sos-1']);
+    });
+
+    it.each(['motorcycle', 'foot', 'car'] as const)(
+      'đội đi %s → tuyến đội → nạn nhân tính theo ĐÚNG phương tiện đó',
+      async (vehicle) => {
+        dataSource.query
+          .mockResolvedValueOnce([row()])
+          .mockResolvedValueOnce([{ vehicle }]); // tra phương tiện của đội được giao
+        routingService.findRoute.mockResolvedValueOnce(ROUTE);
+
+        await service.findTeamRoute('sos-1', victim);
+
+        expect(routingService.findRoute).toHaveBeenCalledWith(
+          11.9559,
+          108.4466,
+          11.9669,
+          108.4531,
+          { detailed: false, profile: vehicle },
+        );
+        const [sql, params] = dataSource.query.mock.calls[1] as [
+          string,
+          unknown[],
+        ];
+        expect(sql).toContain('vehicle');
+        expect(params).toEqual(['team-1']);
+      },
+    );
+
+    it('tra phương tiện của đội lỗi (VD chưa chạy migration gis/15) → vẫn có tuyến, tính theo ô tô', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([row()])
+        .mockRejectedValueOnce(new Error('column "vehicle" does not exist'));
+      routingService.findRoute.mockResolvedValueOnce(ROUTE);
+
+      await expect(service.findTeamRoute('sos-1', victim)).resolves.toEqual(
+        ROUTE,
+      );
+      expect(routingService.findRoute).toHaveBeenCalledWith(
+        11.9559,
+        108.4466,
+        11.9669,
+        108.4531,
+        { detailed: false, profile: 'car' },
+      );
+    });
+
+    it('giá trị vehicle lạ trong DB → ô tô', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'tank' }]);
+      routingService.findRoute.mockResolvedValueOnce(ROUTE);
+
+      await service.findTeamRoute('sos-1', victim);
+
+      expect(routingService.findRoute).toHaveBeenCalledWith(
+        11.9559,
+        108.4466,
+        11.9669,
+        108.4531,
+        { detailed: false, profile: 'car' },
+      );
     });
 
     it('đội đang đi (in_progress) cũng có tuyến', async () => {
@@ -987,8 +1078,10 @@ describe('SosService', () => {
     it('SOS đã kết thúc → bỏ tuyến đã nhớ (không trả lại tuyến cũ khi SOS khác dùng lại)', async () => {
       dataSource.query
         .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'car' }]) // tra phương tiện của đội lúc tính tuyến lần 1
         .mockResolvedValueOnce([row({ status: 'resolved' })])
-        .mockResolvedValueOnce([row()]);
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'car' }]); // tính lại tuyến lần 2
       routingService.findRoute.mockResolvedValue(ROUTE);
 
       await service.findTeamRoute('sos-1', victim); // tính + nhớ

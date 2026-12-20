@@ -18,9 +18,11 @@ import type {
   RescueTeamListRow,
   UpdateTeamLocationResult,
   UpdateTeamStatusResult,
+  UpdateTeamVehicleResult,
 } from './rescue-teams.service';
 import { UpdateTeamLocationDto } from './dto/update-team-location.dto';
 import { UpdateTeamStatusDto } from './dto/update-team-status.dto';
+import { UpdateTeamVehicleDto } from './dto/update-team-vehicle.dto';
 import type { User } from '../users/user.entity';
 
 interface AuthenticatedRequest extends Request {
@@ -81,5 +83,27 @@ export class RescueTeamsController {
       req.user.id,
     );
     return { success: true, data, message: 'Đã cập nhật trạng thái' };
+  }
+
+  @Patch(':id/vehicle')
+  @Roles('rescuer')
+  @ApiOperation({
+    summary: 'Đặt phương tiện của đội cứu hộ (ô tô / xe máy / đi bộ)',
+  })
+  async updateVehicle(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateTeamVehicleDto,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<{
+    success: true;
+    data: UpdateTeamVehicleResult;
+    message: string;
+  }> {
+    const data = await this.rescueTeamsService.updateVehicle(
+      id,
+      dto.vehicle,
+      req.user.id,
+    );
+    return { success: true, data, message: 'Đã cập nhật phương tiện' };
   }
 }

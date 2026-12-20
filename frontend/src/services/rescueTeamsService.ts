@@ -2,7 +2,7 @@
 
 import { http } from './http'
 import { CONFIG } from '@/config'
-import type { RescueTeam, UpdateTeamLocationResult } from '@/types'
+import type { RescueTeam, RouteProfile, UpdateTeamLocationResult, UpdateTeamVehicleResult } from '@/types'
 
 export async function fetchRescueTeams(): Promise<RescueTeam[]> {
   const { data } = await http.get(CONFIG.endpoints.rescueTeams)
@@ -17,4 +17,14 @@ export async function capNhatViTriDoi(
 ): Promise<UpdateTeamLocationResult> {
   const { data } = await http.patch(`${CONFIG.endpoints.rescueTeams}/${teamId}/location`, { lat, lng })
   return data.data as UpdateTeamLocationResult
+}
+
+// PATCH /api/rescue-teams/:id/vehicle (role rescuer, leader đội đó). Lưu phương tiện của đội để backend chọn đội tự
+// động và vẽ đường đội → nạn nhân đúng phương tiện (CLAUDE.md Mục 15.38).
+export async function capNhatPhuongTienDoi(
+  teamId: string,
+  vehicle: RouteProfile
+): Promise<UpdateTeamVehicleResult> {
+  const { data } = await http.patch(`${CONFIG.endpoints.rescueTeams}/${teamId}/vehicle`, { vehicle })
+  return data.data as UpdateTeamVehicleResult
 }

@@ -19,7 +19,7 @@ import { useSocket } from '@/composables/useSocket'
 import { CONFIG } from '@/config'
 import { layDanhSachSos, xemChiTietSos, capNhatTienDo } from '@/services/sosService'
 import SosTimeline from '@/components/sos/SosTimeline.vue'
-import { fetchRescueTeams, capNhatViTriDoi } from '@/services/rescueTeamsService'
+import { fetchRescueTeams, capNhatViTriDoi, capNhatPhuongTienDoi } from '@/services/rescueTeamsService'
 import { layTuyenDuongThat } from '@/services/routingService'
 import { layCanhBaoDangHoatDong } from '@/services/hazardsService'
 import { khoangCachMet, etaPhut } from '@/utils/geo'
@@ -107,6 +107,28 @@ function chiDuongLink(lat: number, lng: number): string {
   return che ? `${goc}&travelmode=${che}` : goc
 }
 
+// Phương tiện ĐÃ LƯU trên server cho đội của mình (null = chưa biết / backend cũ chưa hỗ trợ).
+const phuongTienTrenServer = ref<RouteProfile | null>(null)
+// Số thứ tự lần lưu: chỉ lần MỚI NHẤT được quyết định kết quả (đổi nhanh A → B → C, lần lưu B về muộn/lỗi không
+// được kéo bộ chọn lùi khỏi C).
+let lanLuuPhuongTienMoiNhat = 0
+
+async function luuPhuongTienDoi(moi: RouteProfile): Promise<void> {
+  const teamId = myTeamId.value
+  if (!teamId) return
+  const lan = ++lanLuuPhuongTienMoiNhat
+  try {
+    await capNhatPhuongTienDoi(teamId, moi)
+    if (lan === lanLuuPhuongTienMoiNhat) phuongTienTrenServer.value = moi
+  } catch {
+    // http interceptor đã hiện toast. Lưu không được thì trả bộ chọn về giá trị đang lưu trên server — giao diện
+    // không được nói "đội đi bộ" trong khi hệ thống vẫn chọn đội/vẽ đường theo ô tô.
+    if (lan === lanLuuPhuongTienMoiNhat && phuongTienTrenServer.value) {
+      phuongTien.value = phuongTienTrenServer.value
+    }
+  }
+}
+
 // ---------- Xác định đội mình phụ trách ----------
 const myTeamId = ref<string | null>(null)
 const loadingTeam = ref(false)
@@ -117,6 +139,13 @@ async function taiDoiCuaMinh(): Promise<void> {
     const teams = await fetchRescueTeams()
     const myTeam = teams.find((t) => t.leader_id === authStore.user?.id)
     myTeamId.value = myTeam?.id ?? null
+    // Phương tiện đã lưu trên server là nguồn đúng (chọn đội tự động + đường nạn nhân xem dựa vào nó) — thắng giá
+    // trị nhớ trên máy. Gán ref "trên server" TRƯỚC khi đổi phuongTien để watcher thấy hai giá trị đã bằng nhau và
+    // không lưu ngược lên server. Backend cũ không trả field này → bỏ qua, giữ hành vi chỉ-cục-bộ như trước.
+    if (myTeam && laPhuongTien(myTeam.vehicle)) {
+      phuongTienTrenServer.value = myTeam.vehicle
+      phuongTien.value = myTeam.vehicle
+    }
     if (!myTeamId.value) {
       toastStore.showToast('Tài khoản này chưa được gán làm trưởng đội cứu hộ nào.')
     }
@@ -294,6 +323,10 @@ watch(phuongTien, (moi) => {
   ghiLocal(KHOA_LUU_PHUONG_TIEN, moi)
   routeThat.value = null
   void taiTuyenDuongThat()
+  // Khác giá trị đang lưu trên server → lưu lên (chỉ khi server đã báo phương tiện của đội, tức backend có hỗ trợ).
+  if (phuongTienTrenServer.value !== null && moi !== phuongTienTrenServer.value) {
+    void luuPhuongTienDoi(moi)
+  }
 })
 
 // Đổi nhiệm vụ đang chọn → xoá route thật CŨ ngay (không đợi fetch xong mới xoá) để không hiện
@@ -519,9 +552,8 @@ onUnmounted(() => {
       <div v-else-if="!myTeamId" class="panel-empty">
         Tài khoản này chưa được gán làm trưởng đội cứu hộ nào.
       </div>
-      <div v-else-if="sosList.length === 0" class="panel-empty">Chưa có nhiệm vụ nào được phân công.</div>
-
       <template v-else>
+        <!-- Phương tiện của ĐỘI (lưu trên server): phải đặt được cả khi chưa có nhiệm vụ, vì lúc nhận SOS đội đang rảnh. -->
         <div class="phuong-tien" role="radiogroup" aria-label="Phương tiện di chuyển">
           <label
             v-for="p in DANH_SACH_PHUONG_TIEN"
@@ -533,69 +565,76 @@ onUnmounted(() => {
             <span>{{ p.nhan }}</span>
           </label>
         </div>
-        <div class="rescuer-map">
-          <RescueMap
-            ref="banDoRef"
-            :sos-list="sosList"
-            :teams="KHONG_VE_DOI"
-            :selected-sos-id="selectedSos?.id ?? null"
-            :route="route"
-            :route-that="routeThat"
-            :hazards="hazards"
-            @select-sos="chonNhiemVu"
-            @tile-error="onTileError"
-          />
-          <ViTriCuaToi :map="banDo" :nguon-ngoai="diemGpsMoiNhat" />
-        </div>
-        <p class="map-hint">{{ hintBanDo() }}</p>
+        <p v-if="phuongTienTrenServer !== null" class="phuong-tien-ghichu">
+          Hệ thống dùng phương tiện này để chọn đội đến nhanh nhất và báo thời gian đến cho nạn nhân.
+        </p>
+        <div v-if="sosList.length === 0" class="panel-empty">Chưa có nhiệm vụ nào được phân công.</div>
 
-        <ul class="sos-list">
-          <li
-            v-for="sos in sosList"
-            :key="sos.id"
-            class="sos-card"
-            :class="[`status-${sos.status}`, { active: sos.id === selectedSos?.id }]"
-            @click="chonNhiemVu(sos.id)"
-          >
-            <div class="sos-card-top">
-              <span class="sos-badge">{{ SOS_TYPE_LABEL[sos.type] }}</span>
-              <span class="sos-status-badge">{{ SOS_STATUS_LABEL[sos.status] }}</span>
-            </div>
+        <template v-else>
+          <div class="rescuer-map">
+            <RescueMap
+              ref="banDoRef"
+              :sos-list="sosList"
+              :teams="KHONG_VE_DOI"
+              :selected-sos-id="selectedSos?.id ?? null"
+              :route="route"
+              :route-that="routeThat"
+              :hazards="hazards"
+              @select-sos="chonNhiemVu"
+              @tile-error="onTileError"
+            />
+            <ViTriCuaToi :map="banDo" :nguon-ngoai="diemGpsMoiNhat" />
+          </div>
+          <p class="map-hint">{{ hintBanDo() }}</p>
 
-            <div class="sos-victim">{{ sos.victim_name }} · {{ sos.victim_phone }}</div>
-
-            <p v-if="sos.location_estimated" class="sos-location-warn">
-              ⚠️ Vị trí ước tính — nạn nhân không lấy được GPS chính xác, gọi điện xác nhận vị trí thật nếu có thể
-            </p>
-            <div class="sos-meta">
-              {{ sos.lat.toFixed(5) }}, {{ sos.lng.toFixed(5) }}
-              <template v-if="hienLinkDuPhong">
-                —
-                <a :href="chiDuongLink(sos.lat, sos.lng)" target="_blank" rel="noopener noreferrer">
-                  Mở Google Maps (dự phòng)
-                </a>
-              </template>
-            </div>
-            <div v-if="quangDuong(sos)" class="sos-meta">{{ quangDuong(sos) }}</div>
-            <div class="sos-meta">Gửi lúc {{ formatTime(sos.created_at) }}</div>
-            <p v-if="sos.description" class="sos-desc">{{ sos.description }}</p>
-            <AnhHienTruong v-if="sos.image_url" :sos-id="sos.id" />
-
-            <button
-              v-if="NEXT_ACTION[sos.status]"
-              class="btn btn-primary"
-              :disabled="updatingId === sos.id"
-              @click="capNhat(sos)"
+          <ul class="sos-list">
+            <li
+              v-for="sos in sosList"
+              :key="sos.id"
+              class="sos-card"
+              :class="[`status-${sos.status}`, { active: sos.id === selectedSos?.id }]"
+              @click="chonNhiemVu(sos.id)"
             >
-              {{ updatingId === sos.id ? 'Đang cập nhật...' : NEXT_ACTION[sos.status]!.label }}
-            </button>
+              <div class="sos-card-top">
+                <span class="sos-badge">{{ SOS_TYPE_LABEL[sos.type] }}</span>
+                <span class="sos-status-badge">{{ SOS_STATUS_LABEL[sos.status] }}</span>
+              </div>
 
-            <!-- Lịch sử xử lý — chỉ hiện cho nhiệm vụ đang chọn, tránh rối danh sách -->
-            <div v-if="sos.id === selectedSos?.id && sos.timeline" class="sos-card-timeline">
-              <SosTimeline :timeline="sos.timeline" />
-            </div>
-          </li>
-        </ul>
+              <div class="sos-victim">{{ sos.victim_name }} · {{ sos.victim_phone }}</div>
+
+              <p v-if="sos.location_estimated" class="sos-location-warn">
+                ⚠️ Vị trí ước tính — nạn nhân không lấy được GPS chính xác, gọi điện xác nhận vị trí thật nếu có thể
+              </p>
+              <div class="sos-meta">
+                {{ sos.lat.toFixed(5) }}, {{ sos.lng.toFixed(5) }}
+                <template v-if="hienLinkDuPhong">
+                  —
+                  <a :href="chiDuongLink(sos.lat, sos.lng)" target="_blank" rel="noopener noreferrer">
+                    Mở Google Maps (dự phòng)
+                  </a>
+                </template>
+              </div>
+              <div v-if="quangDuong(sos)" class="sos-meta">{{ quangDuong(sos) }}</div>
+              <div class="sos-meta">Gửi lúc {{ formatTime(sos.created_at) }}</div>
+              <p v-if="sos.description" class="sos-desc">{{ sos.description }}</p>
+              <AnhHienTruong v-if="sos.image_url" :sos-id="sos.id" />
+
+              <button
+                v-if="NEXT_ACTION[sos.status]"
+                class="btn btn-primary"
+                :disabled="updatingId === sos.id"
+                @click="capNhat(sos)"
+              >
+                {{ updatingId === sos.id ? 'Đang cập nhật...' : NEXT_ACTION[sos.status]!.label }}
+              </button>
+
+              <!-- Lịch sử xử lý — chỉ hiện cho nhiệm vụ đang chọn, tránh rối danh sách -->
+              <div v-if="sos.id === selectedSos?.id && sos.timeline" class="sos-card-timeline">
+                <SosTimeline :timeline="sos.timeline" />
+              </div>
+            </li>
+          </ul>
+        </template>
       </template>
     </main>
 
@@ -715,6 +754,13 @@ onUnmounted(() => {
 }
 /* Thanh chọn phương tiện: radio thật (bàn phím + đọc màn hình dùng được), nhìn như nút phân đoạn.
    Mục chạm ≥ 44px, chữ ≥ 13px. Nút radio gốc ẩn bằng cách "thu nhỏ" chứ không display:none để vẫn focus được. */
+.phuong-tien-ghichu {
+  margin: 0 0 12px;
+  /* ≥ 13px: coChuToiThieu.spec.ts khoá cỡ chữ tối thiểu toàn app */
+  font-size: 13px;
+  color: rgba(42, 42, 36, 0.75);
+}
+
 .phuong-tien {
   display: flex;
   gap: 8px;

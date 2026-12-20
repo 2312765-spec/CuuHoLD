@@ -1,3 +1,8 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { RescueTeamsService } from './rescue-teams.service';
 import { SosGateway } from '../sos/sos.gateway';
@@ -116,5 +121,86 @@ describe('RescueTeamsService.updateLocation — distanceToVictim/estimatedArriva
     ).rejects.toThrow('Không có quyền cập nhật đội cứu hộ này');
 
     expect(gateway.emitTeamLocationUpdated).not.toHaveBeenCalled();
+  });
+});
+
+// Phương tiện của đội (xe ô tô / xe máy / đi bộ) lưu trên server để chọn đội tự động và đường nạn nhân xem
+// tính đúng phương tiện (CLAUDE.md Mục 15.38). Cột rescue_teams.vehicle (gis/15).
+describe('RescueTeamsService — phương tiện của đội', () => {
+  let dataSource: { query: jest.Mock };
+  let gateway: { emitTeamLocationUpdated: jest.Mock };
+  let service: RescueTeamsService;
+
+  beforeEach(() => {
+    dataSource = buildDataSource();
+    gateway = buildGateway();
+    service = new RescueTeamsService(
+      dataSource as unknown as DataSource,
+      gateway as unknown as SosGateway,
+    );
+  });
+
+  it('findAll trả kèm vehicle của từng đội', async () => {
+    dataSource.query.mockResolvedValueOnce([]);
+
+    await service.findAll();
+
+    const [sql] = dataSource.query.mock.calls[0] as [string];
+    expect(sql).toContain('rt.vehicle');
+  });
+
+  it('leader đổi phương tiện → UPDATE đúng đội (tham số hoá), trả vehicle mới', async () => {
+    dataSource.query
+      .mockResolvedValueOnce([{ leader_id: 'leader-1', ward_code: '24781' }]) // assertOwnership
+      .mockResolvedValueOnce([
+        [{ updated_at: new Date('2026-12-20T10:00:00Z') }],
+        1,
+      ]); // UPDATE ... RETURNING → tuple (Mục 15.11)
+
+    const result = await service.updateVehicle(
+      'team-1',
+      'motorcycle',
+      'leader-1',
+    );
+
+    expect(result).toEqual({
+      teamId: 'team-1',
+      vehicle: 'motorcycle',
+      updatedAt: '2026-12-20T10:00:00.000Z',
+    });
+    const [sql, params] = dataSource.query.mock.calls[1] as [string, unknown[]];
+    expect(sql).toContain('UPDATE rescue_teams');
+    expect(sql).toContain('vehicle');
+    expect(params).toEqual(['motorcycle', 'team-1']);
+  });
+
+  it('không phải leader của đội → ForbiddenException, KHÔNG UPDATE', async () => {
+    dataSource.query.mockResolvedValueOnce([
+      { leader_id: 'leader-khac', ward_code: '24781' },
+    ]);
+
+    await expect(
+      service.updateVehicle('team-1', 'foot', 'leader-1'),
+    ).rejects.toThrow(ForbiddenException);
+    expect(dataSource.query).toHaveBeenCalledTimes(1);
+  });
+
+  it('đội không tồn tại → NotFoundException', async () => {
+    dataSource.query.mockResolvedValueOnce([]);
+
+    await expect(
+      service.updateVehicle('team-x', 'car', 'leader-1'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('giá trị ngoài danh sách trắng → BadRequestException, không chạm DB (lớp phòng thủ thứ hai sau DTO)', async () => {
+    await expect(
+      service.updateVehicle(
+        'team-1',
+        "car'; DROP TABLE rescue_teams;--" as unknown as 'car',
+        'leader-1',
+      ),
+    ).rejects.toThrow(BadRequestException);
+    expect(dataSource.query).not.toHaveBeenCalled();
   });
 });
