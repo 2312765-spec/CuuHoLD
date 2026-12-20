@@ -1922,9 +1922,20 @@ phương tiện ở màn hình nhiệm vụ, tuyến + thời gian tính lại t
   Giao diện luôn ghi "xe máy (ước tính)" + giải thích dưới bản đồ. Muốn đúng phải đổi nhà cung cấp (Valhalla có
   `motorcycle`/`motor_scooter`; Stadia Maps có API Valhalla nhưng chưa kiểm hạn mức gói miễn phí của key hiện có) — cần lớp
   trừu tượng nhà cung cấp + làm lại phần né vùng cảnh báo; chưa làm.
-- **`options.avoid_features: ["highways"]` CHƯA xác nhận với ORS thật** (môi trường làm việc không có `ORS_API_KEY` và không
-  gọi được `api.heigit.org`); test chỉ khoá nội dung request gửi đi. Nếu ORS từ chối tham số này, xe máy sẽ nhận `503` và
-  giao diện lùi về đường chim bay — các phương tiện khác không bị ảnh hưởng. **Cần thử một lần với key thật** trước khi demo.
+- **`options.avoid_features: ["highways"]` + `foot-walking` — ĐÃ xác nhận với ORS THẬT (2026-12-20, `api.heigit.org`, ORS 10.2.0):**
+  header `Authorization` nhận KEY TRẦN (không `Bearer`), đúng như `RoutingService` đang gửi. Gọi thẳng bằng curl **và** qua
+  `RoutingService` thật (không mock), tuyến Đà Lạt (Xuân Hương → Lâm Viên): ô tô 18,2 km / 32 phút; xe máy xấp xỉ
+  (`driving-car` + `avoid_features:["highways"]`) HTTP 200 và ra y hệt ô tô (khu này không có cao tốc nên đúng kỳ vọng);
+  đi bộ 20,5 km / 246 phút, 74 bước rẽ; chỉ dẫn tiếng Việt (`language:"vi"`) hoạt động ("Đi về hướng Hướng tây nam" — câu
+  "hướng Hướng" lặp là chữ của chính ORS, không phải lỗi của app). Tham số tránh cao tốc **có tác dụng thật** ở tuyến có cao
+  tốc: Phan Thiết → La Gi 71,7 km → 68,1 km (cùng ~54 phút); Bảo Lộc → Tân Phú và Phan Thiết → Long Thành không đổi (tuyến
+  vốn không đi cao tốc). ORS **từ chối** `avoid_features:["highways"]` với `foot-walking` (HTTP 400, mã 2003) — xác nhận lý do
+  `ROUTE_PROFILE_SPECS` không gửi tham số này cho đi bộ. Né vùng cảnh báo qua `RoutingService` với cả 3 phương tiện:
+  vùng 150 m và 600 m đặt giữa tuyến → ô tô/xe máy đi vòng 18,2 → 20,4 km, đi bộ 20,5 → 18,7 km (đi bộ có đường tắt
+  không đi qua vùng đó); `estimateTravel` xe máy 18.155 m / 1.911 s. **Giới hạn của phép thử:** xe máy qua ORS vẫn chỉ là
+  xấp xỉ (đường ô tô tránh cao tốc, thời gian theo tốc độ ô tô) — muốn đúng nghĩa dùng Valhalla (Mục 15.38).
+  ⚠️ Key đã được dán vào khung chat nên coi như đã lộ ra ngoài repo: **nên tạo key mới trên openrouteservice.org rồi huỷ
+  key cũ** trước khi demo. Key không được ghi vào file nào và không commit (đã `grep` toàn repo).
 - Đi bộ trên ORS miễn phí có giới hạn khoảng cách mỗi lượt (mặc định ~100 km); tuyến dài hơn sẽ báo lỗi và rơi vào `503`.
 - Tuyến đi bộ vẫn đọc to hướng dẫn rẽ khi cách điểm rẽ ≤ 60 m (ngưỡng chung cho mọi phương tiện, chưa tinh chỉnh cho đi bộ).
 
@@ -1936,7 +1947,7 @@ Chromium thật (Playwright, khung 412×900, API giả theo `profile`): chọn �
 ghi "theo đường ô tô / đi xe máy (ước tính) / đi bộ", ghi chú xe máy hiện đúng, F5 vẫn giữ lựa chọn "Đi bộ".
 
 **Còn nợ**
-- [ ] Thử `avoid_features: ["highways"]` và `foot-walking` với `ORS_API_KEY` thật (xem trên); chưa thử trên điện thoại thật.
+- [x] Thử `avoid_features: ["highways"]` và `foot-walking` với `ORS_API_KEY` thật — **xong 2026-12-20, xem bullet trên.** Chưa thử trên điện thoại thật.
 - [x] Lưu phương tiện của đội lên server — **xong, Mục 15.38.**
 - [x] Xe máy đúng nghĩa (Valhalla `motorcycle`) — **xong phần mã, Mục 15.38** (cần chọn nhà cung cấp + cấu hình thì mới có hiệu lực).
 - [ ] Ngưỡng đọc hướng dẫn rẽ cho đi bộ.
@@ -2000,6 +2011,7 @@ Máy chủ Valhalla công cộng (nếu dùng) không có SLA, điều khoản c
 
 ---
 
+*Phiên bản: 2.28.1 — Cập nhật: 2026-12-20 (Mục 15.37 — đã kiểm chứng `avoid_features:["highways"]` (xe máy xấp xỉ) và `foot-walking` với ORS thật; ghi kết quả đo + nhắc đổi key đã lộ trong chat)*
 *Phiên bản: 2.28.0 — Cập nhật: 2026-12-20 (Mục 15.38 — phương tiện của đội lưu trên server (migration `gis/15-add-team-vehicle.sql`, `PATCH /api/rescue-teams/:id/vehicle`) để chọn đội + đường nạn nhân xem tính đúng; xe máy đúng nghĩa qua Valhalla (`VALHALLA_ROUTE_URL`), chỉ dẫn rẽ tiếng Việt tự sinh, kiểm chứng với động cơ Valhalla thật trên mạng đường giả)*
 *Phiên bản: 2.27.0 — Cập nhật: 2026-12-20 (Mục 15.37 — chọn phương tiện cho tuyến đường: ô tô / xe máy (xấp xỉ: đường ô tô tránh cao tốc) / đi bộ, `GET /api/routing/route?profile=`, thanh chọn ở màn hình rescuer, danh sách trắng chống ghép tên profile vào URL ORS)*
 *Phiên bản: 2.26.0 — Cập nhật: 2026-12-13 (Mục 15.36 — báo cáo cộng đồng: chỉ chụp trên điện thoại, bắt buộc ≥ 4 ảnh nhiều góc có la bàn + GPS, đối chiếu xác minh `ok|warn|risk` cho commander, quét metadata ảnh AI + cổng cắm bộ chấm điểm ngoài; migration `gis/14-hazard-report-photos.sql`)*
