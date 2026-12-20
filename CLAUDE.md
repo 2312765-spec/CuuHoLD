@@ -414,8 +414,9 @@ GET    /api/geocode/reverse              — Tên đường gần toạ độ, N
 GET    /api/rescue-teams                 — Danh sách đội (rescuer/commander)
 PATCH  /api/rescue-teams/:id/location    — Cập nhật GPS đội, mỗi 30 giây (rescuer)
 PATCH  /api/rescue-teams/:id/status      — Cập nhật trạng thái đội (rescuer)
+PATCH  /api/rescue-teams/:id/vehicle     — Lưu phương tiện của đội car|motorcycle|foot — chọn đội tự động + đường nạn nhân xem tính theo đó (rescuer, leader — Mục 15.38)
 
-GET    /api/routing/route                — Tuyến đường OpenRouteService theo phương tiện `profile` = car|motorcycle|foot (mặc định car; xe máy chỉ xấp xỉ — Mục 15.37), né cảnh báo đỏ; không né được thì đi xuyên + cờ crosses_hazard (rescuer — Mục 15.35)
+GET    /api/routing/route                — Tuyến đường OpenRouteService theo phương tiện `profile` = car|motorcycle|foot (mặc định car; xe máy: Valhalla nếu có cấu hình, không thì xấp xỉ bằng ORS — Mục 15.37, 15.38), né cảnh báo đỏ; không né được thì đi xuyên + cờ crosses_hazard (rescuer — Mục 15.35)
 
 GET    /api/hazards                      — Cảnh báo đang hoạt động (JWT)
 GET    /api/hazards/all                  — Mọi cảnh báo, gồm đã gỡ (commander)
@@ -514,6 +515,11 @@ SMS_DRY_RUN=true
 # OpenRouteService (openrouteservice.org/dev/#/signup, free tier — Mục 15.13) — để trống thì
 # /api/routing/route trả 503, frontend tự lùi về đường chim bay, không ảnh hưởng phần khác.
 ORS_API_KEY=
+
+# Valhalla — CHỈ để tính tuyến xe máy đúng nghĩa (Mục 15.38). Tuỳ chọn: trống thì xe máy lùi về ORS xấp xỉ.
+# URL đầy đủ của action route (https). KEY chỉ cần khi máy chủ đòi (gửi qua tham số api_key). KHÔNG commit key.
+VALHALLA_ROUTE_URL=
+VALHALLA_API_KEY=
 
 # Proxy tile (Mục 15.29) — User-Agent gửi openstreetmap.fr, tuỳ chọn
 TILE_PROXY_USER_AGENT=
@@ -1896,7 +1902,8 @@ phương tiện ở màn hình nhiệm vụ, tuyến + thời gian tính lại t
   phương tiện; nhánh "không có đường tránh → thử lại không né, cờ `crosses_hazard`" (Mục 15.35) giữ nguyên `avoid_features`
   của xe máy khi thử lại (chỉ bỏ `avoid_polygons`).
 - **Chọn đội tự động** (`estimateTravel`, `pickBestTeamByRoad`) và **đường nạn nhân xem đội tới** (`/api/sos/:id/team-route`)
-  vẫn tính theo Ô TÔ: chưa biết đội đi bằng gì, và lựa chọn của rescuer chưa được lưu lên server.
+  ban đầu tính theo Ô TÔ vì chưa lưu phương tiện của đội lên server. ⚠️ **Đã sửa cùng ngày — xem Mục 15.38** (cột
+  `rescue_teams.vehicle`); dòng này giữ làm lịch sử.
 - Frontend: `RescuerView.vue` có thanh radio "Ô tô | Xe máy | Đi bộ" (`role="radiogroup"`, nút cao 44px, chữ 14px), đổi
   phương tiện → xoá tuyến cũ ngay + tải lại; lựa chọn nhớ ở localStorage `rescue.phuongTien` qua `utils/khoLuuTru.ts` (tuỳ
   chọn giao diện — được phép theo Mục 4; giá trị lạ → ô tô). `constants/phuongTien.ts` giữ nhãn, tốc độ ước tính dự phòng
@@ -1908,7 +1915,8 @@ phương tiện ở màn hình nhiệm vụ, tuyến + thời gian tính lại t
   (`route.profile`), không theo lựa chọn hiện tại.
 
 **Giới hạn — nói thẳng, đừng để hội đồng/người dùng hiểu sai**
-- **Xe máy KHÔNG phải tuyến xe máy thật.** Không tìm thấy profile xe máy trong ORS (các profile: `driving-car`,
+- ⚠️ **Đã giải quyết một phần ở Mục 15.38 (Valhalla): đoạn này mô tả trạng thái KHI CHƯA cấu hình Valhalla — đó vẫn là
+  hành vi dự phòng.** **Xe máy KHÔNG phải tuyến xe máy thật.** Không tìm thấy profile xe máy trong ORS (các profile: `driving-car`,
   `driving-hgv`, `cycling-*`, `foot-*`, `wheelchair`). Xấp xỉ = đường ô tô tránh cao tốc. Hệ quả: (1) bỏ sót lối nhỏ/hẻm mà
   xe máy đi được còn ô tô thì không → tuyến có thể dài hơn thực tế; (2) thời gian theo tốc độ ô tô → chỉ để tham khảo.
   Giao diện luôn ghi "xe máy (ước tính)" + giải thích dưới bản đồ. Muốn đúng phải đổi nhà cung cấp (Valhalla có
@@ -1929,13 +1937,70 @@ ghi "theo đường ô tô / đi xe máy (ước tính) / đi bộ", ghi chú xe
 
 **Còn nợ**
 - [ ] Thử `avoid_features: ["highways"]` và `foot-walking` với `ORS_API_KEY` thật (xem trên); chưa thử trên điện thoại thật.
-- [ ] Lưu phương tiện của đội lên server (VD cột `rescue_teams.vehicle` hoặc gửi cùng GPS) để chọn đội tự động và đường nạn nhân
-  xem đội tới tính đúng phương tiện thay vì mặc định ô tô.
-- [ ] Xe máy đúng nghĩa (Valhalla/GraphHopper `motorcycle`) — cần quyết định nhà cung cấp + kiểm hạn mức miễn phí.
+- [x] Lưu phương tiện của đội lên server — **xong, Mục 15.38.**
+- [x] Xe máy đúng nghĩa (Valhalla `motorcycle`) — **xong phần mã, Mục 15.38** (cần chọn nhà cung cấp + cấu hình thì mới có hiệu lực).
 - [ ] Ngưỡng đọc hướng dẫn rẽ cho đi bộ.
+
+### 15.38 Phương tiện của đội lưu trên server + xe máy đúng nghĩa qua Valhalla (2026-12-20)
+
+Hoàn thành 3 việc còn nợ của Mục 15.37: (1) chọn đội tự động và đường nạn nhân xem đội tới phải tính theo phương tiện đội đi,
+không mặc định ô tô; (2) xe máy đúng nghĩa; (3) thử với key thật. Nhánh `claude/festive-keller-m66jv4`.
+
+**1. Phương tiện của đội — cột `rescue_teams.vehicle` (`gis/15-add-team-vehicle.sql`)**
+- ⚠️ **Migration cần tự chạy trên Supabase, SAU `14`, và PHẢI chạy TRƯỚC khi triển khai backend mới**: `GisService.findNearestTeams`
+  và `GET /api/rescue-teams` đọc `rt.vehicle`, thiếu cột thì lỗi 500. Phần tạo SOS được bọc để lỗi chọn đội không làm mất SOS
+  (SOS giữ `pending` + ghi log) và `findTeamRoute` tự lùi về ô tô nếu không đọc được phương tiện — nhưng đừng dựa vào đó.
+- `PATCH /api/rescue-teams/:id/vehicle` (rescuer, đúng leader của đội; DTO `@IsIn(ROUTE_PROFILES)`). `RescuerView` lưu lên server khi
+  đổi bộ chọn; **giá trị trên server thắng** khi tải lại (localStorage chỉ còn là giá trị tạm). Backend cũ chưa có cột → FE không gửi PATCH.
+- `pickBestTeamByRoad` tính thời gian đi thật theo phương tiện TỪNG đội; khi không có cảnh báo và có ≥ 2 đội có xe khác ô tô cũng tính
+  thật (trước đó bỏ qua để tiết kiệm lượt ORS). `GET /api/sos/:id/team-route` dùng phương tiện của đội được giao; thẻ theo dõi của
+  nạn nhân ghi "Đội đi xe máy (ước tính)" / "Đội đi bộ".
+
+**2. Xe máy đúng nghĩa — Valhalla (`backend/src/routing/valhalla/`)**
+- ORS bản miễn phí không có profile xe máy; Valhalla có `costing: motorcycle` (BETA, theo thẻ truy cập OSM nên cao tốc gắn
+  `motorcycle=no` — kiểu cao tốc Việt Nam — tự bị tránh, không cần danh sách tay).
+- Bật bằng biến môi trường `VALHALLA_ROUTE_URL` (URL đầy đủ của action `route`, chỉ `https`) và `VALHALLA_API_KEY` (tuỳ chọn, gửi qua
+  `api_key`). Chưa đặt URL → `profile=motorcycle` chạy như Mục 15.37 (ORS xấp xỉ, `profile_approximate: true`). Trang Hệ thống có dòng
+  "Tuyến xe máy (Valhalla)".
+- Chỉ xe máy dùng Valhalla; ô tô/đi bộ luôn ORS. `RoutingService` chuẩn hoá cả hai nhà cung cấp về `NormalizedRoute`
+  (`route.types.ts`); logic chung "không có đường tránh cảnh báo → thử lại không né + `crosses_hazard`" dùng cho cả hai.
+  Vùng cảnh báo đỏ truyền qua `exclude_polygons` (chỉ vành ngoài của từng polygon). Valhalla lỗi/hết hạn mức → lùi về ORS xấp xỉ trong
+  cùng lượt (và không gọi lại Valhalla ở các lần thử sau của lượt đó để khỏi chờ timeout 2 lần). Thiếu `ORS_API_KEY` không còn là lỗi
+  với xe máy khi Valhalla đã cấu hình.
+- **Chỉ dẫn rẽ tiếng Việt do backend tự sinh** (`vietnamese-instructions.ts`) từ loại bước rẽ: Valhalla KHÔNG hỗ trợ `vi-VN` (thẻ lạ
+  → tiếng Anh). Đã tra bảng loại bước rẽ 1–38 theo tài liệu API; loại lạ → "Tiếp tục đi". Không gửi `language`.
+- Hình học Valhalla là polyline độ chính xác 6 (không phải 5) — `valhalla/polyline.ts` giải mã, chịu được chuỗi bị cắt cụt.
+
+**Hạn mức / điều khoản — chỉ là thông tin tham khảo, CHƯA xác nhận trên trang chính thức** (máy làm việc không vào được
+`stadiamaps.com`/`docs.stadiamaps.com`; số liệu lấy từ kết quả tìm kiếm): Stadia Maps gói Free có 200.000 credit/tháng, **chỉ phi thương mại**;
+một lượt định tuyến thường tính 20 credit (≈ 10.000 lượt/tháng) — nhiều lượt hơn tuyến ORS vì mỗi SOS có thể gọi nhiều lần (chọn đội
++ rescuer làm mới 30 giây + nạn nhân 25 giây). Giới hạn số điểm/vùng `exclude_polygons` KHÔNG nằm trong tài liệu API reference.
+Máy chủ Valhalla công cộng (nếu dùng) không có SLA, điều khoản chưa đọc. **Đừng nói với hội đồng rằng đã "có hạn mức đủ dùng" khi chưa
+đo trên máy chủ thật.**
+
+**Kiểm chứng**
+- Test viết trước, thấy đỏ rồi mới viết mã. Backend: eslint (không `--fix`) + `tsc --noEmit` sạch, jest toàn bộ + e2e xanh (thêm: `valhalla/*.spec.ts`,
+  `RoutingService — xe máy qua Valhalla`, `estimateTravel — phương tiện`, `rescue-teams` vehicle, `test/rescue-team-vehicle.e2e-spec.ts` (14 test: ValidationPipe,
+  ParseUUIDPipe, RolesGuard, 403 từ service), `env.validation` + `system.service` cho biến Valhalla). Đột biến: bỏ `@IsIn(ROUTE_PROFILES)` → 4 test e2e đỏ.
+- **Chạy với ĐỘNG CƠ VALHALLA THẬT** (PyPI `pyvalhalla` 3.9.3, dựng tile từ một mạng đường GIẢ quanh Đà Lạt: A→B qua cao tốc `maxspeed=80,
+  motorcycle=no` hoặc qua đường vòng `residential 30 km/h`; vỏ HTTP mỏng bọc `valhalla.Actor`, chỉ phần phong bì lỗi do vỏ dựng lại). Kết quả: ô tô đi cao
+  tốc (2,18 km / 98 s), **xe máy bị buộc đi đường vòng (4,04 km / 484 s)**; `ValhallaClient` giải mã polyline6 đúng toạ độ đầu/cuối, `distance_meters`/`duration_seconds`
+  khớp động cơ, chỉ dẫn "Bắt đầu đi trên Đường Vòng" / "Đã đến nơi"; `exclude_polygons` chặn đường vòng duy nhất → động cơ trả `error_code 442`
+  ("No path could be found for input", HTTP 400) → client trả `null`; `RoutingService.findRoute` thử lại không né và trả `crosses_hazard` + vùng bị cắt, không có
+  `profile_approximate`; `estimateTravel` trả `null` khi bị chặn. **Bẫy phát hiện nhờ chạy thật:** tin vào test mô phỏng thì dễ nghĩ mã lỗi nằm trong chuỗi
+  thông báo — thực tế `ValhallaError.code = 442`, `http_code = 400` là các thuộc tính riêng (máy chủ HTTP thật đưa chúng vào JSON `error_code`).
+- ⚠️ **Chưa kiểm chứng:** (a) máy chủ Valhalla HTTP thật của một nhà cung cấp (URL, `api_key`, giới hạn `exclude_polygons`, phản hồi quá hạn mức);
+  (b) mạng đường thật của Lâm Đồng — mạng thử chỉ có 6 nút; (c) điện thoại thật.
+
+**Còn nợ**
+- [ ] Chọn nhà cung cấp Valhalla + điền `VALHALLA_ROUTE_URL`/`VALHALLA_API_KEY` trên Render; đo thật hạn mức/độ trễ và ghi lại tại đây.
+- [ ] Thời gian ước tính của commander (`GET /api/gis/nearest-teams` → `eta_minutes`) vẫn là chim bay 40 km/h, KHÔNG đổi theo `vehicle`; modal phân công
+  ở `DashboardView` chưa hiện phương tiện của đội và type `NearestTeam` ở frontend chưa có trường `vehicle`.
+- [ ] Cache RAM 25 giây của `team-route` chưa tách theo phương tiện (đổi phương tiện đội trong 25 giây vẫn thấy tuyến cũ).
 
 ---
 
+*Phiên bản: 2.28.0 — Cập nhật: 2026-12-20 (Mục 15.38 — phương tiện của đội lưu trên server (migration `gis/15-add-team-vehicle.sql`, `PATCH /api/rescue-teams/:id/vehicle`) để chọn đội + đường nạn nhân xem tính đúng; xe máy đúng nghĩa qua Valhalla (`VALHALLA_ROUTE_URL`), chỉ dẫn rẽ tiếng Việt tự sinh, kiểm chứng với động cơ Valhalla thật trên mạng đường giả)*
 *Phiên bản: 2.27.0 — Cập nhật: 2026-12-20 (Mục 15.37 — chọn phương tiện cho tuyến đường: ô tô / xe máy (xấp xỉ: đường ô tô tránh cao tốc) / đi bộ, `GET /api/routing/route?profile=`, thanh chọn ở màn hình rescuer, danh sách trắng chống ghép tên profile vào URL ORS)*
 *Phiên bản: 2.26.0 — Cập nhật: 2026-12-13 (Mục 15.36 — báo cáo cộng đồng: chỉ chụp trên điện thoại, bắt buộc ≥ 4 ảnh nhiều góc có la bàn + GPS, đối chiếu xác minh `ok|warn|risk` cho commander, quét metadata ảnh AI + cổng cắm bộ chấm điểm ngoài; migration `gis/14-hazard-report-photos.sql`)*
 *Phiên bản: 2.25.0 — Cập nhật: 2026-12-10 (Mục 15.35 — khi cảnh báo chặn mất lối ra: rescuer vẫn có đường bộ (cam, xuyên vùng cảnh báo) thay vì đường chim bay, auto-assign không bỏ SOS `pending`, nạn nhân thấy đường + thời gian đội tới qua `GET /api/sos/:id/team-route`)*

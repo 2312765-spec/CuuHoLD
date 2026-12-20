@@ -106,3 +106,32 @@ describe('envValidationSchema — bộ phát hiện ảnh AI', () => {
     },
   );
 });
+
+describe('envValidationSchema — VALHALLA_ROUTE_URL', () => {
+  it.each(['', 'https://valhalla.example.org/route'])(
+    'chấp nhận VALHALLA_ROUTE_URL=%p',
+    (v) => {
+      const { error } = envValidationSchema.validate({
+        ...CO_BAN,
+        VALHALLA_ROUTE_URL: v,
+        VALHALLA_API_KEY: 'k',
+      });
+      expect(error).toBeUndefined();
+    },
+  );
+
+  it('không đặt vẫn hợp lệ (xe máy lùi về ORS xấp xỉ)', () => {
+    expect(envValidationSchema.validate(CO_BAN).error).toBeUndefined();
+  });
+
+  it.each(['http://valhalla.example.org/route', 'không-phải-url'])(
+    'từ chối VALHALLA_ROUTE_URL=%p (chỉ nhận https vì key đi theo request)',
+    (v) => {
+      const { error } = envValidationSchema.validate({
+        ...CO_BAN,
+        VALHALLA_ROUTE_URL: v,
+      });
+      expect(error?.message).toContain('VALHALLA_ROUTE_URL');
+    },
+  );
+});

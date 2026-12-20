@@ -40,6 +40,16 @@ export const envValidationSchema = Joi.object({
   // trả 503 khi thiếu, không được chặn boot của cả server vì Quang có thể chưa đăng ký key.
   ORS_API_KEY: Joi.string().allow('').optional(),
 
+  // Valhalla — chỉ để tính tuyến XE MÁY đúng nghĩa (CLAUDE.md Mục 15.38); ORS không có profile xe máy. Không bắt
+  // buộc: để trống thì xe máy lùi về đường ô tô tránh cao tốc của ORS (ghi rõ "ước tính"). ROUTE_URL là URL đầy đủ
+  // của action `route` (VD https://<máy-chủ>/route); chỉ nhận https vì key đi theo request. KEY (nếu máy chủ yêu
+  // cầu) gửi qua tham số `api_key`.
+  VALHALLA_ROUTE_URL: Joi.string()
+    .uri({ scheme: ['https'] })
+    .allow('')
+    .optional(),
+  VALHALLA_API_KEY: Joi.string().allow('').optional(),
+
   // Bộ phát hiện ảnh do AI tạo (hazard-reports/verification/ai-detection.ts) — không bắt buộc. Để
   // trống thì báo cáo chỉ được quét metadata, điểm AI hiện "chưa kiểm tra". URL là dịch vụ nhận
   // POST nguyên byte ảnh và trả { "ai_probability": 0..1 }. THRESHOLD: điểm ≥ ngưỡng thì gắn cờ

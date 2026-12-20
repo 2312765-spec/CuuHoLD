@@ -5,6 +5,7 @@ import {
 import axios from 'axios';
 import { ConfigService } from '@nestjs/config';
 import { RoutingService } from './routing.service';
+import type { ValhallaClient } from './valhalla/valhalla.client';
 import type { GisService } from '../gis/gis.service';
 import type { HazardsService } from '../hazards/hazards.service';
 
@@ -1013,5 +1014,327 @@ describe('RoutingService.estimateTravel — phương tiện', () => {
 
     expect(axiosMock.post.mock.calls[0][0]).toContain('/driving-car/');
     expect(axiosMock.post.mock.calls[1][0]).toContain('/foot-walking/');
+  });
+});
+
+// Xe máy ĐÚNG NGHĨA qua Valhalla (CLAUDE.md Mục 15.38): chỉ khi đã cấu hình VALHALLA_ROUTE_URL. Lỗi Valhalla → lùi về
+// ORS xấp xỉ (có cờ profile_approximate) chứ không để rescuer mất đường; ô tô/đi bộ không bao giờ chạm Valhalla.
+describe('RoutingService — xe máy qua Valhalla', () => {
+  const AVOID = {
+    type: 'MultiPolygon' as const,
+    coordinates: [
+      [
+        [
+          [108.44, 11.94],
+          [108.45, 11.94],
+          [108.45, 11.95],
+          [108.44, 11.94],
+        ],
+      ],
+    ],
+  };
+  const VALHALLA_ROUTE = {
+    distance_meters: 3500,
+    duration_seconds: 420,
+    geometry: [
+      [11.94, 108.44],
+      [11.95, 108.45],
+    ] as [number, number][],
+    instructions: [
+      {
+        text: 'Rẽ phải vào Quốc lộ 20',
+        distance_meters: 100,
+        lat: 11.94,
+        lng: 108.44,
+      },
+    ],
+  };
+  const ORS_OK = {
+    data: {
+      features: [
+        {
+          geometry: {
+            coordinates: [
+              [108.44, 11.94],
+              [108.45, 11.95],
+            ],
+          },
+          properties: { summary: { distance: 1000, duration: 100 } },
+        },
+      ],
+    },
+  };
+  const noRoute = () =>
+    Object.assign(new Error('404'), { response: { status: 404 } });
+
+  interface FakeValhalla {
+    isConfigured: jest.Mock;
+    route: jest.Mock;
+  }
+  function fakeValhalla(configured = true): FakeValhalla {
+    return {
+      isConfigured: jest.fn().mockReturnValue(configured),
+      route: jest.fn().mockResolvedValue(VALHALLA_ROUTE),
+    };
+  }
+  function build(
+    valhalla: FakeValhalla,
+    avoid: typeof AVOID | null = null,
+    config: Record<string, string> = { ORS_API_KEY: 'secret' },
+    hazards: HazardsService = buildHazardsService(avoid),
+  ): RoutingService {
+    return new RoutingService(
+      buildConfig(config),
+      buildGisService(),
+      hazards,
+      valhalla as unknown as ValhallaClient,
+    );
+  }
+
+  beforeEach(() => {
+    axiosMock.post.mockReset();
+    axiosMock.post.mockResolvedValue(ORS_OK);
+  });
+
+  it('xe máy + đã cấu hình Valhalla → dùng Valhalla (không gọi ORS), kết quả là tuyến xe máy thật, KHÔNG gắn cờ ước tính', async () => {
+    const v = fakeValhalla();
+
+    const r = await build(v).findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'motorcycle',
+    });
+
+    expect(axiosMock.post).not.toHaveBeenCalled();
+    expect(v.route).toHaveBeenCalledWith({
+      from: { lat: 11.94, lng: 108.44 },
+      to: { lat: 11.95, lng: 108.45 },
+      avoidPolygons: null,
+      detailed: true,
+    });
+    expect(r).toMatchObject({
+      profile: 'motorcycle',
+      distance_meters: 3500,
+      duration_seconds: 420,
+      geometry: VALHALLA_ROUTE.geometry,
+      instructions: VALHALLA_ROUTE.instructions,
+    });
+    expect(r.profile_approximate).toBeUndefined();
+  });
+
+  it('xe máy + Valhalla: vùng cảnh báo được chuyển cho Valhalla; thiếu ORS_API_KEY cũng KHÔNG sao (không cần ORS)', async () => {
+    const v = fakeValhalla();
+
+    await build(v, AVOID, {}).findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'motorcycle',
+      detailed: false,
+    });
+
+    expect(v.route).toHaveBeenCalledWith(
+      expect.objectContaining({ avoidPolygons: AVOID, detailed: false }),
+    );
+  });
+
+  it('Valhalla lỗi dịch vụ → lùi về ORS xấp xỉ (driving-car + tránh cao tốc) và GẮN cờ profile_approximate', async () => {
+    const v = fakeValhalla();
+    v.route.mockRejectedValue(new ServiceUnavailableException('sập'));
+
+    const r = await build(v).findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'motorcycle',
+    });
+
+    const [url, body] = axiosMock.post.mock.calls[0] as [
+      string,
+      { options?: { avoid_features?: string[] } },
+    ];
+    expect(url).toContain('/driving-car/');
+    expect(body.options?.avoid_features).toEqual(['highways']);
+    expect(r).toMatchObject({
+      profile: 'motorcycle',
+      profile_approximate: true,
+    });
+  });
+
+  it('chưa cấu hình Valhalla → ORS xấp xỉ như trước, không gọi Valhalla', async () => {
+    const v = fakeValhalla(false);
+
+    const r = await build(v).findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'motorcycle',
+    });
+
+    expect(v.route).not.toHaveBeenCalled();
+    expect(r.profile_approximate).toBe(true);
+  });
+
+  it('chưa cấu hình Valhalla và thiếu ORS_API_KEY → 503 như trước, không gọi gì', async () => {
+    const v = fakeValhalla(false);
+
+    await expect(
+      build(v, null, {}).findRoute(11.94, 108.44, 11.95, 108.45, {
+        profile: 'motorcycle',
+      }),
+    ).rejects.toThrow(ServiceUnavailableException);
+    expect(v.route).not.toHaveBeenCalled();
+    expect(axiosMock.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['car', 'foot'] as const)(
+    '%s không bao giờ chạm Valhalla dù đã cấu hình',
+    async (profile) => {
+      const v = fakeValhalla();
+
+      await build(v).findRoute(11.94, 108.44, 11.95, 108.45, { profile });
+
+      expect(v.route).not.toHaveBeenCalled();
+      expect(axiosMock.post).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('Valhalla báo KHÔNG có đường khi né cảnh báo → thử lại không né cũng bằng Valhalla, đánh dấu crosses_hazard + liệt kê vùng bị cắt', async () => {
+    const v = fakeValhalla();
+    v.route.mockResolvedValueOnce(null).mockResolvedValueOnce(VALHALLA_ROUTE);
+    const hazards = buildHazardsService(AVOID);
+    (hazards.findCrossedBy as jest.Mock).mockResolvedValue([
+      { id: 'h1', type: 'landslide', radius_meters: 200 },
+    ]);
+
+    const r = await build(v, AVOID, undefined, hazards).findRoute(
+      11.94,
+      108.44,
+      11.95,
+      108.45,
+      { profile: 'motorcycle' },
+    );
+
+    expect(v.route).toHaveBeenCalledTimes(2);
+    expect(v.route).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ avoidPolygons: AVOID }),
+    );
+    expect(v.route).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ avoidPolygons: null }),
+    );
+    expect(r.crosses_hazard).toBe(true);
+    expect(r.hazards_crossed).toEqual([
+      { id: 'h1', type: 'landslide', radius_meters: 200 },
+    ]);
+    expect(r.profile_approximate).toBeUndefined();
+    expect(axiosMock.post).not.toHaveBeenCalled();
+  });
+
+  it('Valhalla vừa lỗi dịch vụ thì KHÔNG gọi lại Valhalla ở lần thử không né — đi thẳng ORS (đỡ chờ timeout lần 2)', async () => {
+    const v = fakeValhalla();
+    v.route.mockRejectedValue(new ServiceUnavailableException('sập'));
+    axiosMock.post
+      .mockRejectedValueOnce(noRoute()) // ORS: không có đường khi né
+      .mockResolvedValueOnce(ORS_OK); // ORS: có đường khi không né
+
+    const r = await build(v, AVOID).findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'motorcycle',
+    });
+
+    expect(v.route).toHaveBeenCalledTimes(1);
+    expect(axiosMock.post).toHaveBeenCalledTimes(2);
+    expect(r).toMatchObject({
+      crosses_hazard: true,
+      profile_approximate: true,
+    });
+  });
+
+  it('Valhalla và ORS đều không có đường → 503 "không tìm được tuyến"', async () => {
+    const v = fakeValhalla();
+    v.route.mockResolvedValue(null);
+
+    await expect(
+      build(v).findRoute(11.94, 108.44, 11.95, 108.45, {
+        profile: 'motorcycle',
+      }),
+    ).rejects.toThrow(ServiceUnavailableException);
+  });
+
+  describe('estimateTravel / chọn đội', () => {
+    it('đội đi xe máy: ước tính thời gian bằng Valhalla (chỉ đường + thời gian, không chỉ dẫn rẽ)', async () => {
+      const v = fakeValhalla();
+
+      const t = await build(v).estimateTravel(
+        11.94,
+        108.44,
+        11.95,
+        108.45,
+        null,
+        'motorcycle',
+      );
+
+      expect(t).toEqual({ distance_meters: 3500, duration_seconds: 420 });
+      expect(v.route).toHaveBeenCalledWith(
+        expect.objectContaining({ detailed: false }),
+      );
+      expect(axiosMock.post).not.toHaveBeenCalled();
+    });
+
+    it('Valhalla báo không có đường → null (khác lỗi dịch vụ)', async () => {
+      const v = fakeValhalla();
+      v.route.mockResolvedValue(null);
+
+      await expect(
+        build(v).estimateTravel(
+          11.94,
+          108.44,
+          11.95,
+          108.45,
+          null,
+          'motorcycle',
+        ),
+      ).resolves.toBeNull();
+    });
+
+    it('Valhalla lỗi dịch vụ → lùi về ORS xấp xỉ, vẫn có ước tính', async () => {
+      const v = fakeValhalla();
+      v.route.mockRejectedValue(new ServiceUnavailableException('sập'));
+
+      const t = await build(v).estimateTravel(
+        11.94,
+        108.44,
+        11.95,
+        108.45,
+        null,
+        'motorcycle',
+      );
+
+      expect(t).toEqual({ distance_meters: 1000, duration_seconds: 100 });
+    });
+
+    it('chọn đội: đội xe máy thắng đội đi bộ gần hơn nhờ thời gian Valhalla; đội đi bộ vẫn tính qua ORS foot-walking', async () => {
+      const v = fakeValhalla();
+      v.route.mockResolvedValue({
+        ...VALHALLA_ROUTE,
+        distance_meters: 4000,
+        duration_seconds: 300,
+      });
+      axiosMock.post.mockResolvedValue({
+        data: {
+          features: [
+            { properties: { summary: { distance: 500, duration: 1800 } } },
+          ],
+        },
+      });
+      const teams = [
+        { id: 'bo', name: 'Đội đi bộ', lat: 11.9, lng: 108.4, vehicle: 'foot' },
+        {
+          id: 'xm',
+          name: 'Đội xe máy',
+          lat: 11.91,
+          lng: 108.4,
+          vehicle: 'motorcycle',
+        },
+      ];
+
+      const pick = await build(v).pickBestTeamByRoad(teams, 11.95, 108.45);
+
+      expect(pick).toMatchObject({ mode: 'road', closerSkipped: 1 });
+      expect(pick.team).toMatchObject({ id: 'xm' });
+      expect(axiosMock.post.mock.calls[0][0] as string).toContain(
+        '/foot-walking/',
+      );
+    });
   });
 });

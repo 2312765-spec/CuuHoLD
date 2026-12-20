@@ -42,6 +42,7 @@ describe('SystemService', () => {
       expect(result.database.ok).toBe(true);
       expect(result.integrations).toEqual({
         ors_configured: true,
+        valhalla_configured: false,
         esms_configured: true,
         esms_brandname_configured: false,
       });
@@ -57,15 +58,27 @@ describe('SystemService', () => {
       });
     });
 
+    it('Valhalla chỉ tính là đã cấu hình khi có VALHALLA_ROUTE_URL (key là tuỳ chọn)', async () => {
+      mockCounts();
+      const result = await build({
+        VALHALLA_ROUTE_URL: 'https://valhalla.example.org/route',
+      }).getStatus();
+      expect(result.integrations.valhalla_configured).toBe(true);
+    });
+
     it('KHÔNG làm lộ giá trị key/secret trong kết quả', async () => {
       mockCounts();
       const result = await build({
         ORS_API_KEY: 'secret-ors',
+        VALHALLA_ROUTE_URL: 'https://valhalla.example.org/route',
+        VALHALLA_API_KEY: 'secret-valhalla',
         ESMS_API_KEY: 'k-esms',
         ESMS_SECRET_KEY: 's-esms',
       }).getStatus();
 
       const json = JSON.stringify(result);
+      expect(json).not.toContain('secret-valhalla');
+      expect(json).not.toContain('valhalla.example.org');
       expect(json).not.toContain('secret-ors');
       expect(json).not.toContain('k-esms');
       expect(json).not.toContain('s-esms');

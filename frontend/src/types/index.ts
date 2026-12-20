@@ -152,6 +152,8 @@ export interface SystemStatus {
   database: { ok: boolean; latency_ms: number | null }
   integrations: {
     ors_configured: boolean
+    // Tuỳ chọn: backend cũ chưa trả trường này (xe máy vẫn chạy bằng ORS xấp xỉ).
+    valhalla_configured?: boolean
     esms_configured: boolean
     esms_brandname_configured: boolean
   }

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -15,16 +16,14 @@ import {
   isRouteProfile,
 } from './route-profile';
 import type { RouteProfile } from './route-profile';
+import type {
+  AvoidPolygons,
+  NormalizedRoute,
+  RouteInstruction,
+} from './route.types';
+import { ValhallaClient } from './valhalla/valhalla.client';
 
-export interface RouteInstruction {
-  text: string;
-  distance_meters: number;
-  // Toạ độ [lat, lng] điểm BẮT ĐẦU của bước rẽ này (way_points[0] của ORS, cùng đảo chiều
-  // như geometry) — frontend dùng để biết rescuer đã "tới gần" điểm rẽ nào mà đọc to lên
-  // (Web Speech API), không phải để vẽ gì thêm.
-  lat: number;
-  lng: number;
-}
+export type { RouteInstruction };
 
 export interface RouteResult {
   distance_meters: number;
@@ -47,8 +46,9 @@ export interface RouteResult {
   hazards_crossed?: CrossedHazard[];
   // Phương tiện tuyến này được tính cho (mặc định 'car').
   profile: RouteProfile;
-  // true khi ORS không có profile đúng phương tiện (xe máy: dùng đường ô tô tránh cao tốc) — giao diện phải
-  // ghi rõ đây là tuyến/thời gian ƯỚC TÍNH. Vắng mặt = tuyến đúng phương tiện.
+  // true khi tuyến chỉ là XẤP XỈ phương tiện: xe máy mà CHƯA có Valhalla (hoặc Valhalla đang lỗi) nên phải dùng
+  // đường ô tô tránh cao tốc của ORS — giao diện phải ghi rõ đây là tuyến/thời gian ƯỚC TÍNH. Vắng mặt = tuyến
+  // đúng phương tiện (VD xe máy tính bằng Valhalla).
   profile_approximate?: true;
 }
 
@@ -99,8 +99,6 @@ function vehicleOf(team: RoutableTeam): RouteProfile {
   return isRouteProfile(team.vehicle) ? team.vehicle : DEFAULT_ROUTE_PROFILE;
 }
 
-type AvoidPolygons = { type: 'MultiPolygon'; coordinates: number[][][][] };
-
 function isOrsNoRoute(e: unknown): boolean {
   // ORS trả 404 khi không có tuyến / điểm không gần đường nào (mã 2009/2010) — khác lỗi dịch vụ.
   return (
@@ -117,7 +115,8 @@ interface OrsStep {
 }
 
 interface OrsFeature {
-  geometry: { coordinates: [number, number][] };
+  // Tuyến thật luôn có; chỉ các mock ước tính thời gian trong test không kèm geometry.
+  geometry?: { coordinates: [number, number][] };
   properties: {
     summary: { distance: number; duration: number };
     // ORS chỉ trả segments/steps khi request có instructions=true — với instructions=false (nạn nhân xem
@@ -165,11 +164,14 @@ export class RoutingService {
     private config: ConfigService,
     private gisService: GisService,
     private hazardsService: HazardsService,
+    // Xe máy đúng nghĩa (CLAUDE.md Mục 15.38). @Optional + mặc định để nơi dựng thủ công (test) không phải truyền;
+    // trong Nest, RoutingModule cung cấp ValhallaClient thật.
+    @Optional() private valhalla: ValhallaClient = new ValhallaClient(config),
   ) {}
 
-  // Ước lượng thời gian/quãng đường đi bộ THẬT (đã né cảnh báo nếu truyền avoidPolygons). Trả
-  // null khi ORS xác nhận KHÔNG có tuyến (bị chặn / điểm không gần đường); ném 503 khi dịch vụ
-  // lỗi — hai trường hợp này phải phân biệt được, nên không gộp chung như findRoute().
+  // Ước lượng thời gian/quãng đường THẬT theo phương tiện (đã né cảnh báo nếu truyền avoidPolygons). Trả null khi nhà
+  // cung cấp xác nhận KHÔNG có tuyến (bị chặn / điểm không gần đường); ném 503 khi dịch vụ lỗi — hai trường hợp này
+  // phải phân biệt được, nên không gộp chung như findRoute().
   async estimateTravel(
     fromLat: number,
     fromLng: number,
@@ -178,51 +180,23 @@ export class RoutingService {
     avoidPolygons: AvoidPolygons | null,
     profile: RouteProfile = DEFAULT_ROUTE_PROFILE,
   ): Promise<TravelEstimate | null> {
-    const apiKey = this.config.get<string>('ORS_API_KEY');
-    if (!apiKey) {
-      throw new ServiceUnavailableException(
-        'Dịch vụ tìm đường chưa được cấu hình (thiếu ORS_API_KEY)',
-      );
-    }
-    // Tra từ danh sách trắng — tên profile ORS đi vào ĐƯỜNG DẪN URL (xem requestOrsRoute).
-    const spec =
-      ROUTE_PROFILE_SPECS[
-        isRouteProfile(profile) ? profile : DEFAULT_ROUTE_PROFILE
-      ];
-    try {
-      const options = buildOrsOptions(avoidPolygons, spec.avoidFeatures);
-      const res = await axios.post<OrsResponse>(
-        `${ORS_BASE_URL}/${spec.orsProfile}/geojson`,
-        {
-          coordinates: [
-            [fromLng, fromLat],
-            [toLng, toLat],
-          ],
-          instructions: false,
-          ...(options ? { options } : {}),
-        },
-        {
-          headers: {
-            Authorization: apiKey,
-            'Content-Type': 'application/json',
-          },
-          timeout: 8000,
-        },
-      );
-      const summary = res.data.features?.[0]?.properties.summary;
-      if (!summary) return null;
-      return {
-        distance_meters: Math.round(summary.distance),
-        duration_seconds: Math.round(summary.duration),
-      };
-    } catch (e: unknown) {
-      if (isOrsNoRoute(e)) return null;
-      const message = e instanceof Error ? e.message : String(e);
-      this.logger.warn(`OpenRouteService estimate error: ${message}`);
-      throw new ServiceUnavailableException(
-        'Không kết nối được dịch vụ tìm đường',
-      );
-    }
+    // Danh sách trắng — tên profile đi vào ĐƯỜNG DẪN URL gọi ORS nên không tin chuỗi thô (xem requestOrsRoute).
+    const safe = isRouteProfile(profile) ? profile : DEFAULT_ROUTE_PROFILE;
+    this.assertCanRoute(safe);
+    const { route } = await this.requestRoute(
+      { valhallaFailed: false },
+      safe,
+      { lat: fromLat, lng: fromLng },
+      { lat: toLat, lng: toLng },
+      avoidPolygons,
+      false,
+    );
+    return route
+      ? {
+          distance_meters: route.distance_meters,
+          duration_seconds: route.duration_seconds,
+        }
+      : null;
   }
 
   // Chọn đội đến NHANH NHẤT theo đường thật trong số các ứng viên (đã xếp theo đường chim bay, gần → xa), mỗi đội
@@ -345,19 +319,79 @@ export class RoutingService {
     };
   }
 
+  // Xe máy chỉ dùng Valhalla khi đã cấu hình; ô tô/đi bộ luôn dùng ORS.
+  private valhallaUsable(profile: RouteProfile): boolean {
+    return profile === 'motorcycle' && this.valhalla.isConfigured();
+  }
+
+  // Thiếu ORS_API_KEY chỉ là lỗi khi lượt tính phụ thuộc ORS — xe máy qua Valhalla thì không cần. (Nếu Valhalla lỗi
+  // giữa chừng mà cũng thiếu ORS_API_KEY thì requestOrsRoute tự ném 503.)
+  private assertCanRoute(profile: RouteProfile): void {
+    if (this.valhallaUsable(profile)) return;
+    if (!this.config.get<string>('ORS_API_KEY')) {
+      throw new ServiceUnavailableException(
+        'Dịch vụ tìm đường chưa được cấu hình (thiếu ORS_API_KEY)',
+      );
+    }
+  }
+
+  // Một lượt tính tuyến bằng nhà cung cấp phù hợp phương tiện. route=null: nhà cung cấp xác nhận KHÔNG có đường. Ném
+  // 503 khi dịch vụ lỗi. Xe máy: Valhalla lỗi → lùi về ORS xấp xỉ (approximate=true) thay vì để rescuer mất đường, và
+  // nhớ trong `state` để các lượt thử lại sau đó không chờ timeout Valhalla lần nữa.
+  private async requestRoute(
+    state: { valhallaFailed: boolean },
+    profile: RouteProfile,
+    from: { lat: number; lng: number },
+    to: { lat: number; lng: number },
+    avoidPolygons: AvoidPolygons | null,
+    detailed: boolean,
+  ): Promise<{ route: NormalizedRoute | null; approximate: boolean }> {
+    if (this.valhallaUsable(profile) && !state.valhallaFailed) {
+      try {
+        const route = await this.valhalla.route({
+          from,
+          to,
+          avoidPolygons,
+          detailed,
+        });
+        return { route, approximate: false };
+      } catch (e: unknown) {
+        state.valhallaFailed = true;
+        const message = e instanceof Error ? e.message : String(e);
+        this.logger.warn(
+          `Valhalla lỗi — lùi về OpenRouteService (xe máy xấp xỉ): ${message}`,
+        );
+      }
+    }
+    const data = await this.requestOrsRoute(
+      from,
+      to,
+      avoidPolygons,
+      detailed,
+      profile,
+    );
+    return {
+      route: this.orsToNormalized(data, detailed),
+      approximate: ROUTE_PROFILE_SPECS[profile].approximate,
+    };
+  }
+
   // Một lượt gọi ORS. Trả null khi ORS xác nhận KHÔNG có tuyến (404 mã 2009/2010 hoặc features rỗng);
   // ném 503 khi dịch vụ lỗi/timeout — hai trường hợp này phải phân biệt được để biết có nên thử lại
   // không né cảnh báo hay không (chỉ thử lại khi "không có đường", không thử lại khi dịch vụ hỏng).
   private async requestOrsRoute(
-    fromLat: number,
-    fromLng: number,
-    toLat: number,
-    toLng: number,
+    from: { lat: number; lng: number },
+    to: { lat: number; lng: number },
     avoidPolygons: AvoidPolygons | null,
     detailed: boolean,
     profile: RouteProfile,
   ): Promise<OrsResponse | null> {
     const apiKey = this.config.get<string>('ORS_API_KEY');
+    if (!apiKey) {
+      throw new ServiceUnavailableException(
+        'Dịch vụ tìm đường chưa được cấu hình (thiếu ORS_API_KEY)',
+      );
+    }
     // Tra từ danh sách trắng — profile (tên ORS) đi vào ĐƯỜNG DẪN URL nên không bao giờ lấy từ chuỗi client gửi.
     const spec = ROUTE_PROFILE_SPECS[profile];
     const options = buildOrsOptions(avoidPolygons, spec.avoidFeatures);
@@ -368,8 +402,8 @@ export class RoutingService {
           // ORS nhận toạ độ theo chuẩn GeoJSON [lng, lat] — CÙNG chiều với coordinates trả
           // về (khác GraphHopper, nơi request "lat,lng" nhưng response "lng,lat").
           coordinates: [
-            [fromLng, fromLat],
-            [toLng, toLat],
+            [from.lng, from.lat],
+            [to.lng, to.lat],
           ],
           instructions: detailed,
           ...(detailed
@@ -416,6 +450,64 @@ export class RoutingService {
     }
   }
 
+  // ORS → tuyến chuẩn hoá. ⚠️ Bẫy toạ độ giống ST_MakePoint(lng, lat) ở PostGIS (CLAUDE.md Mục 15): geometry của
+  // ORS là GeoJSON chuẩn [lng, lat], còn Leaflet (và mọi nơi khác trong app) dùng [lat, lng] — đảo NGAY ở đây,
+  // đừng để frontend phải nhớ đảo lại.
+  private orsToNormalized(
+    data: OrsResponse | null,
+    detailed: boolean,
+  ): NormalizedRoute | null {
+    const feature = data?.features?.[0];
+    if (!feature) return null;
+
+    const geometry: [number, number][] = (
+      feature.geometry?.coordinates ?? []
+    ).map(([lng, lat]) => [lat, lng]);
+
+    const steps = detailed
+      ? (feature.properties.segments ?? []).flatMap((s) => s.steps ?? [])
+      : [];
+
+    // features[1] (nếu có) là tuyến thay thế — chỉ lấy geometry để vẽ gợi ý, không cần
+    // instructions riêng (frontend không dẫn đường theo tuyến này, chỉ hiển thị tham khảo).
+    const altFeature = detailed ? data?.features?.[1] : undefined;
+    const alternateGeometry: [number, number][] | undefined =
+      altFeature?.geometry?.coordinates.map(([lng, lat]) => [lat, lng]);
+
+    return {
+      distance_meters: Math.round(feature.properties.summary.distance),
+      duration_seconds: Math.round(feature.properties.summary.duration),
+      geometry,
+      instructions:
+        geometry.length === 0
+          ? []
+          : steps.map((s) => {
+              // way_points[0] là chỉ số vào geometry — geometry đã đảo [lat,lng] ở trên, dùng
+              // thẳng luôn. Kẹp chỉ số trong khoảng hợp lệ phòng ORS trả lệch (chưa từng thấy
+              // thật, nhưng rẻ để phòng hờ hơn là để frontend nhận lat/lng undefined).
+              const idx = Math.min(
+                Math.max(s.way_points[0], 0),
+                geometry.length - 1,
+              );
+              const [lat, lng] = geometry[idx];
+              return {
+                text: s.instruction,
+                distance_meters: Math.round(s.distance),
+                lat,
+                lng,
+              };
+            }),
+      ...(alternateGeometry && altFeature
+        ? {
+            alternate_geometry: alternateGeometry,
+            alternate_distance_meters: Math.round(
+              altFeature.properties.summary.distance,
+            ),
+          }
+        : {}),
+    };
+  }
+
   async findRoute(
     fromLat: number,
     fromLng: number,
@@ -430,7 +522,7 @@ export class RoutingService {
     if (!isRouteProfile(profile)) {
       throw new BadRequestException('Phương tiện không hợp lệ');
     }
-    // Chặn TRƯỚC khi gọi ORS (đỡ tốn quota free tier) — chỉ tìm đường trong phạm vi tỉnh Lâm
+    // Chặn TRƯỚC khi gọi nhà cung cấp tuyến (đỡ tốn quota free tier) — chỉ tìm đường trong phạm vi tỉnh Lâm
     // Đồng, dùng lại ranh giới 123 xã/phường sẵn có trong PostGIS (wards.boundary), không cần
     // file/bảng riêng nào khác.
     const [fromInside, toInside] = await Promise.all([
@@ -443,112 +535,71 @@ export class RoutingService {
       );
     }
 
-    const apiKey = this.config.get<string>('ORS_API_KEY');
-    if (!apiKey) {
-      throw new ServiceUnavailableException(
-        'Dịch vụ tìm đường chưa được cấu hình (thiếu ORS_API_KEY)',
-      );
-    }
+    this.assertCanRoute(profile);
 
     // Cảnh báo/chặn đường do commander đánh dấu (sạt lở, cây đổ...) — buffer sẵn thành
     // MultiPolygon ở HazardsService, null khi không có cảnh báo active nào (bỏ hẳn field
     // avoid_polygons khỏi request thay vì gửi mảng rỗng — đỡ phải đoán ORS xử lý mảng rỗng
     // thế nào khi chưa verify được).
     const avoidPolygons = await this.hazardsService.findActiveAvoidPolygons();
+    const from = { lat: fromLat, lng: fromLng };
+    const to = { lat: toLat, lng: toLng };
+    const state = { valhallaFailed: false };
 
-    let data = await this.requestOrsRoute(
-      fromLat,
-      fromLng,
-      toLat,
-      toLng,
+    let attempt = await this.requestRoute(
+      state,
+      profile,
+      from,
+      to,
       avoidPolygons,
       detailed,
-      profile,
     );
     let crossesHazard = false;
-    if (!data?.features?.[0] && avoidPolygons) {
-      // ORS báo KHÔNG có đường khi bắt né mọi vùng cảnh báo (VD 1 vùng nằm ngay trên đường ra của đội).
+    if (!attempt.route && avoidPolygons) {
+      // Nhà cung cấp báo KHÔNG có đường khi bắt né mọi vùng cảnh báo (VD 1 vùng nằm ngay trên đường ra của đội).
       // Thay vì bỏ trống (frontend chỉ còn đường thẳng nét đứt — không dẫn đường được), thử lại KHÔNG né
-      // và đánh dấu tuyến đi xuyên vùng cảnh báo để giao diện cảnh báo rõ ràng. Không thử lại khi ORS
-      // lỗi dịch vụ (requestOrsRoute đã ném 503 trước đó): hỏng là hỏng, thử lại chỉ tốn quota.
+      // và đánh dấu tuyến đi xuyên vùng cảnh báo để giao diện cảnh báo rõ ràng. Không thử lại khi dịch vụ
+      // lỗi (requestRoute đã ném 503 trước đó): hỏng là hỏng, thử lại chỉ tốn quota.
       this.logger.warn(
         'Không có đường nào tránh được các vùng cảnh báo chặn đường — thử lại tuyến đi xuyên vùng cảnh báo',
       );
-      data = await this.requestOrsRoute(
-        fromLat,
-        fromLng,
-        toLat,
-        toLng,
+      attempt = await this.requestRoute(
+        state,
+        profile,
+        from,
+        to,
         null,
         detailed,
-        profile,
       );
       crossesHazard = true;
     }
 
-    const feature = data?.features?.[0];
-    if (!feature) {
+    const route = attempt.route;
+    if (!route) {
       throw new ServiceUnavailableException(
         'Không tìm được tuyến đường phù hợp',
       );
     }
 
-    // ⚠️ Bẫy toạ độ giống ST_MakePoint(lng, lat) ở PostGIS (CLAUDE.md Mục 15): geometry của
-    // ORS là GeoJSON chuẩn [lng, lat], còn Leaflet (và mọi nơi khác trong app) dùng
-    // [lat, lng] — đảo NGAY ở đây, đừng để frontend phải nhớ đảo lại.
-    const geometry: [number, number][] = feature.geometry.coordinates.map(
-      ([lng, lat]) => [lat, lng],
-    );
-
-    const steps = (feature.properties.segments ?? []).flatMap(
-      (s) => s.steps ?? [],
-    );
-
-    // features[1] (nếu có) là tuyến thay thế — chỉ lấy geometry để vẽ gợi ý, không cần
-    // instructions riêng (frontend không dẫn đường theo tuyến này, chỉ hiển thị tham khảo).
-    const altFeature = detailed ? data?.features?.[1] : undefined;
-    const alternateGeometry: [number, number][] | undefined =
-      altFeature?.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-
     const result: RouteResult = {
-      distance_meters: Math.round(feature.properties.summary.distance),
-      duration_seconds: Math.round(feature.properties.summary.duration),
-      geometry,
+      distance_meters: route.distance_meters,
+      duration_seconds: route.duration_seconds,
+      geometry: route.geometry,
       profile,
-      ...(ROUTE_PROFILE_SPECS[profile].approximate
-        ? { profile_approximate: true as const }
-        : {}),
-      instructions: detailed
-        ? steps.map((s) => {
-            // way_points[0] là chỉ số vào geometry — geometry đã đảo [lat,lng] ở trên, dùng
-            // thẳng luôn. Kẹp chỉ số trong khoảng hợp lệ phòng ORS trả lệch (chưa từng thấy
-            // thật, nhưng rẻ để phòng hờ hơn là để frontend nhận lat/lng undefined).
-            const idx = Math.min(
-              Math.max(s.way_points[0], 0),
-              geometry.length - 1,
-            );
-            const [lat, lng] = geometry[idx];
-            return {
-              text: s.instruction,
-              distance_meters: Math.round(s.distance),
-              lat,
-              lng,
-            };
-          })
-        : [],
-      ...(alternateGeometry && altFeature
+      ...(attempt.approximate ? { profile_approximate: true as const } : {}),
+      instructions: route.instructions,
+      ...(route.alternate_geometry &&
+      route.alternate_distance_meters !== undefined
         ? {
-            alternate_geometry: alternateGeometry,
-            alternate_distance_meters: Math.round(
-              altFeature.properties.summary.distance,
-            ),
+            alternate_geometry: route.alternate_geometry,
+            alternate_distance_meters: route.alternate_distance_meters,
           }
         : {}),
     };
 
     if (crossesHazard) {
       result.crosses_hazard = true;
-      result.hazards_crossed = await this.findCrossedSafely(geometry);
+      result.hazards_crossed = await this.findCrossedSafely(route.geometry);
     }
     return result;
   }

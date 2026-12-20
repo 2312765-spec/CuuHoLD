@@ -501,12 +501,15 @@ Tìm đội cứu hộ `available` gần một toạ độ (PostGIS `ST_DWithin`
       "specialties": ["flood", "medical"],
       "lat": 11.9465, "lng": 108.4419,
       "distance_meters": 1234, "eta_minutes": 2,
+      "vehicle": "car",
       "leader_name": "Trần Văn B", "leader_phone": "0901234567"
     }
   ]
 }
 ```
-`eta_minutes` là ước tính thô (khoảng cách / 40km/h), không phải routing thật.
+`eta_minutes` là ước tính thô (khoảng cách / 40km/h), không phải routing thật và KHÔNG đổi theo `vehicle`.
+`vehicle` (`car` | `motorcycle` | `foot`, từ 2026-12-20, CLAUDE.md Mục 15.38) là phương tiện đội đã đăng ký — để biết đội
+đi bằng gì; chọn đội tự động dùng đúng giá trị này khi tính thời gian đi thật.
 
 ### GET /api/gis/sos-heatmap
 Tổng hợp số lượng SOS theo vị trí + xã/phường trong khoảng thời gian.
@@ -599,7 +602,13 @@ tự đổi sang profile OpenRouteService từ một bảng cố định (client
 `car` → `driving-car`; `foot` → `foot-walking`; `motorcycle` → `driving-car` kèm `options.avoid_features: ["highways"]`
 (ORS không có profile xe máy; xấp xỉ = đường ô tô tránh cao tốc, nên có thể bỏ sót lối nhỏ xe máy đi được và thời gian tính theo
 tốc độ ô tô — vì vậy response có `profile_approximate: true`). Vùng cảnh báo đỏ áp dụng cho cả 3 phương tiện. Chọn đội tự động và
-`GET /api/sos/:id/team-route` luôn tính theo ô tô.
+`GET /api/sos/:id/team-route` giờ tính theo phương tiện ĐỘI đã đăng ký (`PATCH /api/rescue-teams/:id/vehicle`, Mục 4).
+
+**Xe máy đúng nghĩa qua Valhalla (từ 2026-12-20, CLAUDE.md Mục 15.38).** Khi `VALHALLA_ROUTE_URL` được cấu hình, tuyến
+`motorcycle` tính bằng Valhalla (`costing: motorcycle`, theo thẻ truy cập OSM — VD cao tốc gắn `motorcycle=no` bị tránh) và
+response KHÔNG có `profile_approximate`; vùng cảnh báo đỏ truyền qua `exclude_polygons`. Chưa cấu hình, hoặc Valhalla lỗi/hết hạn
+mức → tự lùi về ORS như mô tả trên (kèm `profile_approximate: true`). Valhalla không có tiếng Việt, nên `instructions[].text`
+của tuyến xe máy do backend tự sinh theo loại bước rẽ (VD "Rẽ phải vào Đường Vòng").
 
 ### GET /api/hazards
 Cảnh báo/chặn đường đang hoạt động (sạt lở, cây đổ, ngập lụt, nguy hiểm khác). Mọi role đã
@@ -758,12 +767,15 @@ Role: `commander`.
       "id": "uuid", "name": "Đội cứu hộ Đà Lạt 1", "status": "available",
       "specialties": ["flood", "medical"], "ward_code": "24823",
       "lat": 11.9465, "lng": 108.4419,
+      "vehicle": "car",
       "leader_name": "Trần Văn B", "leader_phone": "0901234567"
     }
   ]
 }
 ```
-`lat`/`lng` có thể là `null` nếu đội chưa từng gửi vị trí (`current_location IS NULL`).
+`lat`/`lng` có thể là `null` nếu đội chưa từng gửi vị trí (`current_location IS NULL`). `vehicle`
+(`car` | `motorcycle` | `foot`, mặc định `car`) cần migration `gis/15-add-team-vehicle.sql` — **chạy migration TRƯỚC khi
+triển khai backend mới**, nếu không các truy vấn đọc cột này lỗi 500.
 
 ### PATCH /api/rescue-teams/:id/location
 Role: `rescuer`, phải là **leader** của đội đó (`403` nếu không phải, `404` nếu `id` không tồn tại).
@@ -779,6 +791,20 @@ Emit Socket.io `team:location-updated` vào `ward:{wardCode}` + `province:lamdon
 > Cùng logic này còn dùng được qua Socket.io event `team:update-location` (xem Mục 5) —
 > rescuer có thể chọn gọi REST hoặc emit socket, kết quả tương đương. CLAUDE.md gợi ý dùng
 > socket để gửi GPS mỗi 30s (đỡ overhead HTTP), dùng REST cho các thao tác rời rạc.
+
+### PATCH /api/rescue-teams/:id/vehicle
+Role: `rescuer`, phải là **leader** của đội đó (`403` nếu không phải, `404` nếu `id` không tồn tại, `400` nếu `id` không phải
+UUID). Lưu phương tiện của đội lên server để chọn đội tự động (`POST /api/sos`) và đường nạn nhân xem đội tới
+(`GET /api/sos/:id/team-route`) tính đúng phương tiện thay vì mặc định ô tô — CLAUDE.md Mục 15.38.
+
+**Body**: `{ "vehicle": "motorcycle" }` — enum `car | motorcycle | foot`; giá trị khác (hoặc có field lạ) → `400`.
+
+**200 OK**
+```json
+{ "success": true, "message": "Đã cập nhật phương tiện", "data": { "teamId": "uuid", "vehicle": "motorcycle", "updatedAt": "..." } }
+```
+Frontend (`RescuerView.vue`) gọi khi rescuer đổi bộ chọn phương tiện; nhớ lựa chọn ở máy làm giá trị tạm, **giá trị trên server
+thắng** khi tải lại trang.
 
 ### PATCH /api/rescue-teams/:id/status
 Role: `rescuer`, phải là leader của đội đó.
