@@ -24,6 +24,36 @@ describe('GisService', () => {
       // $1=lng, $2=lat — longitude TRƯỚC, latitude SAU; $3 bán kính, $4 số đội.
       expect(params).toEqual([108.44, 11.94, 10000, 3]);
     });
+
+    it('eta_minutes tính theo PHƯƠNG TIỆN của từng đội (ô tô 40, xe máy 35, đi bộ 5 km/h) — không còn cố định 40 km/h', async () => {
+      // pg trả ROUND(numeric) dạng chuỗi — service phải ép về number.
+      dataSource.query.mockResolvedValueOnce([
+        { id: 'a', vehicle: 'car', distance_meters: '10000' },
+        { id: 'b', vehicle: 'motorcycle', distance_meters: '10000' },
+        { id: 'c', vehicle: 'foot', distance_meters: '10000' },
+        { id: 'd', vehicle: null, distance_meters: '10000' },
+      ]);
+
+      const teams = await service.findNearestTeams(11.94, 108.44, 10000, 4);
+
+      expect(teams.map((t) => [t.id, t.eta_minutes])).toEqual([
+        ['a', 15],
+        ['b', 17],
+        ['c', 120],
+        ['d', 15], // chưa có phương tiện (dữ liệu cũ) → ô tô
+      ]);
+      expect(typeof teams[0].distance_meters).toBe('number');
+      expect(teams[2].distance_meters).toBe(10000);
+    });
+
+    it('SQL không còn tự tính ETA (cố định 40 km/h) — ETA do service tính theo phương tiện', async () => {
+      dataSource.query.mockResolvedValueOnce([]);
+
+      await service.findNearestTeams(11.94, 108.44);
+
+      const [sql] = dataSource.query.mock.calls[0] as [string, unknown[]];
+      expect(sql).not.toContain('eta_minutes');
+    });
   });
 
   describe('isPointInProvince', () => {

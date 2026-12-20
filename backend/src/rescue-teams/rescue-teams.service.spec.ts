@@ -51,7 +51,7 @@ describe('RescueTeamsService.updateLocation — distanceToVictim/estimatedArriva
         1,
       ])
       // 3. tìm SOS active của đội, tính khoảng cách tới vị trí MỚI vừa cập nhật
-      .mockResolvedValueOnce([{ distance_meters: 1626, eta_minutes: 3 }]);
+      .mockResolvedValueOnce([{ distance_meters: 1626, vehicle: 'car' }]);
 
     const result = await service.updateLocation(
       'team-1',
@@ -87,8 +87,44 @@ describe('RescueTeamsService.updateLocation — distanceToVictim/estimatedArriva
       lat: 11.9465,
       lng: 108.4419,
       distanceToVictim: 1626,
-      estimatedArrival: 3,
+      estimatedArrival: 2, // 1,626 km / 40 km/h = 2,4 phút
     });
+  });
+
+  it('estimatedArrival theo PHƯƠNG TIỆN của đội (đội đi bộ 1,6 km ≈ 20 phút, không phải 2 phút như ô tô)', async () => {
+    dataSource.query
+      .mockResolvedValueOnce([{ leader_id: 'leader-1', ward_code: '24781' }])
+      .mockResolvedValueOnce([
+        [{ updated_at: new Date('2026-09-17T10:00:00Z') }],
+        1,
+      ])
+      // pg trả ROUND(numeric) dạng chuỗi
+      .mockResolvedValueOnce([{ distance_meters: '1626', vehicle: 'foot' }]);
+
+    await service.updateLocation('team-1', 11.9465, 108.4419, 'leader-1');
+
+    const [, payload] = gateway.emitTeamLocationUpdated.mock.calls[0] as [
+      string,
+      TeamLocationPayload,
+    ];
+    expect(payload.distanceToVictim).toBe(1626);
+    expect(payload.estimatedArrival).toBe(20);
+  });
+
+  it('SQL tìm SOS active lấy phương tiện của đội và không còn tự tính ETA cố định 40 km/h', async () => {
+    dataSource.query
+      .mockResolvedValueOnce([{ leader_id: 'leader-1', ward_code: '24781' }])
+      .mockResolvedValueOnce([
+        [{ updated_at: new Date('2026-09-17T10:00:00Z') }],
+        1,
+      ])
+      .mockResolvedValueOnce([]);
+
+    await service.updateLocation('team-1', 11.9465, 108.4419, 'leader-1');
+
+    const [sql] = dataSource.query.mock.calls[2] as [string, unknown[]];
+    expect(sql).toContain('vehicle');
+    expect(sql).not.toContain('eta_minutes');
   });
 
   it('đội KHÔNG có SOS active (rảnh/giữa 2 nhiệm vụ) → payload không có distanceToVictim/estimatedArrival', async () => {

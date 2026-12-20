@@ -40,3 +40,24 @@ export function isRouteProfile(value: unknown): value is RouteProfile {
     (ROUTE_PROFILES as readonly string[]).includes(value)
   );
 }
+
+// Tốc độ giả định (km/h) để ước tính thời gian từ KHOẢNG CÁCH CHIM BAY khi chưa có tuyến thật (danh sách đội gợi ý
+// cho chỉ huy, thời gian đến trong sự kiện vị trí đội). Ô tô 40 km/h là con số cũ của SRS F-GIS-01; xe máy/đi bộ là
+// ước lượng thô. PHẢI khớp frontend/src/constants/phuongTien.ts (`tocDoUocTinhKmh`) — có test khoá ở phuongTien.spec.ts.
+export const ROUTE_PROFILE_SPEED_KMH: Record<RouteProfile, number> = {
+  car: 40,
+  motorcycle: 35,
+  foot: 5,
+};
+
+// Số phút ước tính đi hết `distanceMeters` mét theo đường chim bay bằng phương tiện `vehicle`, làm tròn phút gần
+// nhất. Phương tiện thiếu/lạ (dữ liệu cũ chưa chạy gis/15, chuỗi lạ) → tính như ô tô, giữ đúng hành vi trước đây.
+export function estimateEtaMinutes(
+  distanceMeters: number,
+  vehicle: unknown,
+): number {
+  const profile = isRouteProfile(vehicle) ? vehicle : DEFAULT_ROUTE_PROFILE;
+  return Math.round(
+    (distanceMeters / 1000 / ROUTE_PROFILE_SPEED_KMH[profile]) * 60,
+  );
+}

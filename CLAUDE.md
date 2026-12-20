@@ -2005,12 +2005,21 @@ Máy chủ Valhalla công cộng (nếu dùng) không có SLA, điều khoản c
 
 **Còn nợ**
 - [ ] Chọn nhà cung cấp Valhalla + điền `VALHALLA_ROUTE_URL`/`VALHALLA_API_KEY` trên Render; đo thật hạn mức/độ trễ và ghi lại tại đây.
-- [ ] Thời gian ước tính của commander (`GET /api/gis/nearest-teams` → `eta_minutes`) vẫn là chim bay 40 km/h, KHÔNG đổi theo `vehicle`; modal phân công
-  ở `DashboardView` chưa hiện phương tiện của đội và type `NearestTeam` ở frontend chưa có trường `vehicle`.
-- [ ] Cache RAM 25 giây của `team-route` chưa tách theo phương tiện (đổi phương tiện đội trong 25 giây vẫn thấy tuyến cũ).
+- [x] ETA của commander theo phương tiện — **xong (2026-12-20)**: `estimateEtaMinutes` + `ROUTE_PROFILE_SPEED_KMH` (ô tô 40, xe máy 35, đi bộ 5 km/h) ở
+  `route-profile.ts`; `GisService.findNearestTeams` không còn tự tính ETA trong SQL mà tính ở TypeScript theo `vehicle` từng đội, và **ép
+  `distance_meters`/`eta_minutes` về số** (trước đó là chuỗi của driver pg — khớp đúng `docs/api-contract.md`); `RescueTeamsService.updateLocation`
+  (`estimatedArrival` trong socket `team:location-updated`, cũng từng cố định 40 km/h) dùng cùng hàm, lấy `vehicle` qua JOIN. Modal phân công
+  `DashboardView` ghi phương tiện từng đội ("Ô tô" / "Xe máy" / "Đi bộ"; backend cũ chưa có `vehicle` thì không ghi gì), `NearestTeam.vehicle?` có
+  ở type frontend; `phuongTien.spec.ts` khoá tốc độ FE trùng backend. ⚠️ ETA vẫn là **đường chim bay** chia tốc độ, không phải tuyến thật — chỉ để
+  chỉ huy so sánh nhanh; danh sách vẫn **xếp theo khoảng cách** (không xếp theo ETA), nên đội đi bộ ở gần có thể đứng trước đội ô tô ở xa hơn — chỉ huy
+  nhìn ETA để chọn. Query `updateLocation` giờ đọc `rescue_teams.vehicle` nên **phụ thuộc migration `gis/15`** như `findNearestTeams` (chạy `gis/15` trước khi deploy).
+- [x] Cache RAM 25 giây của `team-route` tách theo phương tiện — **xong (2026-12-20)**: `findTeamRoute` tra `vehicle` của đội TRƯỚC khi xét cache
+  (1 truy vấn khoá chính, nhẹ), entry cache nhớ `profile`; đổi phương tiện trong 25 giây thì tính lại ngay, cùng phương tiện vẫn dùng cache (không tốn
+  thêm lượt ORS).
 
 ---
 
+*Phiên bản: 2.28.2 — Cập nhật: 2026-12-20 (Mục 15.38 — ETA của chỉ huy (danh sách đội gợi ý + `estimatedArrival` qua socket) tính theo phương tiện của đội, modal phân công hiện phương tiện, cache tuyến đội → nạn nhân tách theo phương tiện)*
 *Phiên bản: 2.28.1 — Cập nhật: 2026-12-20 (Mục 15.37 — đã kiểm chứng `avoid_features:["highways"]` (xe máy xấp xỉ) và `foot-walking` với ORS thật; ghi kết quả đo + nhắc đổi key đã lộ trong chat)*
 *Phiên bản: 2.28.0 — Cập nhật: 2026-12-20 (Mục 15.38 — phương tiện của đội lưu trên server (migration `gis/15-add-team-vehicle.sql`, `PATCH /api/rescue-teams/:id/vehicle`) để chọn đội + đường nạn nhân xem tính đúng; xe máy đúng nghĩa qua Valhalla (`VALHALLA_ROUTE_URL`), chỉ dẫn rẽ tiếng Việt tự sinh, kiểm chứng với động cơ Valhalla thật trên mạng đường giả)*
 *Phiên bản: 2.27.0 — Cập nhật: 2026-12-20 (Mục 15.37 — chọn phương tiện cho tuyến đường: ô tô / xe máy (xấp xỉ: đường ô tô tránh cao tốc) / đi bộ, `GET /api/routing/route?profile=`, thanh chọn ở màn hình rescuer, danh sách trắng chống ghép tên profile vào URL ORS)*

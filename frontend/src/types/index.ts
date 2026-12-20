@@ -180,6 +180,9 @@ export interface NearestTeam {
   name: string
   status: RescueTeamStatus
   specialties: string[]
+  // Phương tiện của đội (rescue_teams.vehicle, gis/15). Vắng mặt = backend cũ chưa có cột → KHÔNG ghi phương tiện
+  // (không bịa). `eta_minutes` do backend tính theo đúng phương tiện này (ô tô 40, xe máy 35, đi bộ 5 km/h).
+  vehicle?: RouteProfile
   lat: number
   lng: number
   distance_meters: number

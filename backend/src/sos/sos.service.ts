@@ -221,10 +221,11 @@ const LATE_CANCEL_FLAG_THRESHOLD = 3;
 @Injectable()
 export class SosService {
   private readonly logger = new Logger(SosService.name);
-  // sosId → tuyến đội → nạn nhân vừa tính (xem TEAM_ROUTE_CACHE_MS).
+  // sosId → tuyến đội → nạn nhân vừa tính (xem TEAM_ROUTE_CACHE_MS). Nhớ kèm `profile` (phương tiện lúc tính): đội đổi
+  // phương tiện giữa chừng thì tuyến cũ sai thời gian đến — chỉ dùng lại khi phương tiện hiện tại còn giống.
   private readonly teamRouteCache = new Map<
     string,
-    { at: number; route: RouteResult }
+    { at: number; profile: RouteProfile; route: RouteResult }
   >();
 
   constructor(
@@ -677,13 +678,20 @@ export class SosService {
       return null;
     }
 
+    // Tuyến tính theo PHƯƠNG TIỆN CỦA ĐỘI (rescue_teams.vehicle) — đội đi bộ/xe máy cho thời gian đến khác ô tô.
+    // Tra phương tiện TRƯỚC khi xét cache (truy vấn khoá chính, rất nhẹ; findTeamVehicle không bao giờ ném lỗi).
+    const profile = await this.findTeamVehicle(sos.assigned_team_id);
     const now = Date.now();
     const cached = this.teamRouteCache.get(sosId);
-    if (cached && now - cached.at < TEAM_ROUTE_CACHE_MS) return cached.route;
+    if (
+      cached &&
+      cached.profile === profile &&
+      now - cached.at < TEAM_ROUTE_CACHE_MS
+    ) {
+      return cached.route;
+    }
 
     try {
-      // Tuyến tính theo PHƯƠNG TIỆN CỦA ĐỘI (rescue_teams.vehicle) — đội đi bộ/xe máy cho thời gian đến khác ô tô.
-      const profile = await this.findTeamVehicle(sos.assigned_team_id);
       const route = await this.routingService.findRoute(
         sos.team_lat,
         sos.team_lng,
@@ -691,7 +699,7 @@ export class SosService {
         sos.lng,
         { detailed: false, profile },
       );
-      this.teamRouteCache.set(sosId, { at: now, route });
+      this.teamRouteCache.set(sosId, { at: now, profile, route });
       this.pruneTeamRouteCache(now);
       return route;
     } catch (e: unknown) {

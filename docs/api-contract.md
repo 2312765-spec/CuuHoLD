@@ -415,8 +415,8 @@ nhân không cần chỉ dẫn rẽ) và không có tuyến thay thế:
 đội đã tới nơi (`arrived`) hoặc SOS đã kết thúc, hoặc OpenRouteService lỗi/hết quota/mất mạng — backend nuốt lỗi vì đây
 chỉ là thông tin phụ, không được làm hỏng màn theo dõi SOS (vẫn còn trạng thái + chấm vị trí đội).
 
-Backend cache kết quả thành công trong RAM 25 giây theo SOS (nên số liệu có thể trễ ~25 giây + chu kỳ gửi GPS 30 giây
-của đội; lần lỗi không được cache). Mỗi lượt không cache tốn 1 lượt OpenRouteService (2 lượt khi bị cảnh báo chặn).
+Backend cache kết quả thành công trong RAM 25 giây theo SOS + phương tiện của đội (đội đổi phương tiện thì tính lại ngay, không trả
+tuyến cũ; nên số liệu có thể trễ ~25 giây + chu kỳ gửi GPS 30 giây của đội; lần lỗi không được cache). Mỗi lượt không cache tốn 1 lượt OpenRouteService (2 lượt khi bị cảnh báo chặn).
 
 ### PATCH /api/sos/:id/cancel
 Role: `victim`, phải là chủ SOS (`403` nếu không phải).
@@ -507,7 +507,9 @@ Tìm đội cứu hộ `available` gần một toạ độ (PostGIS `ST_DWithin`
   ]
 }
 ```
-`eta_minutes` là ước tính thô (khoảng cách / 40km/h), không phải routing thật và KHÔNG đổi theo `vehicle`.
+`eta_minutes` là ước tính thô theo đường CHIM BAY, không phải routing thật; tính theo `vehicle` của từng đội (ô tô 40, xe máy 35,
+đi bộ 5 km/h — `ROUTE_PROFILE_SPEED_KMH`; đội chưa có phương tiện tính như ô tô). `distance_meters`/`eta_minutes` là SỐ (không còn là
+chuỗi của driver pg). Sự kiện socket `team:location-updated` có `estimatedArrival` tính cùng công thức, theo phương tiện của đội.
 `vehicle` (`car` | `motorcycle` | `foot`, từ 2026-12-20, CLAUDE.md Mục 15.38) là phương tiện đội đã đăng ký — để biết đội
 đi bằng gì; chọn đội tự động dùng đúng giá trị này khi tính thời gian đi thật.
 

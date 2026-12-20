@@ -1075,6 +1075,47 @@ describe('SosService', () => {
       expect(routingService.findRoute).toHaveBeenCalledTimes(2);
     });
 
+    it('đội đổi phương tiện khi cache còn hạn → tính lại theo phương tiện MỚI (không trả tuyến ô tô cho đội đã đi bộ)', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'car' }]) // lần 1: đội đi ô tô
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'foot' }]); // lần 2 (sau 5 giây): đội đổi sang đi bộ
+      const ROUTE_FOOT = { ...ROUTE, duration_seconds: 2400 };
+      routingService.findRoute
+        .mockResolvedValueOnce(ROUTE)
+        .mockResolvedValueOnce(ROUTE_FOOT);
+
+      await service.findTeamRoute('sos-1', victim);
+      nowSpy.mockReturnValue(1_000_000 + 5_000);
+      const second = await service.findTeamRoute('sos-1', victim);
+
+      expect(routingService.findRoute).toHaveBeenCalledTimes(2);
+      expect(routingService.findRoute).toHaveBeenLastCalledWith(
+        11.9559,
+        108.4466,
+        11.9669,
+        108.4531,
+        { detailed: false, profile: 'foot' },
+      );
+      expect(second).toEqual(ROUTE_FOOT);
+    });
+
+    it('cùng phương tiện → vẫn dùng cache 25 giây (chỉ tốn thêm 1 truy vấn nhẹ tra phương tiện, không tốn lượt ORS)', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'motorcycle' }])
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'motorcycle' }]);
+      routingService.findRoute.mockResolvedValue(ROUTE);
+
+      await service.findTeamRoute('sos-1', victim);
+      nowSpy.mockReturnValue(1_000_000 + 5_000);
+      await service.findTeamRoute('sos-1', victim);
+
+      expect(routingService.findRoute).toHaveBeenCalledTimes(1);
+    });
+
     it('SOS đã kết thúc → bỏ tuyến đã nhớ (không trả lại tuyến cũ khi SOS khác dùng lại)', async () => {
       dataSource.query
         .mockResolvedValueOnce([row()])

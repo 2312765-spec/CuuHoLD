@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { ROUTE_PROFILE_SPEED_KMH } from '../../../backend/src/routing/route-profile'
 import {
   DANH_SACH_PHUONG_TIEN,
   PHUONG_TIEN_MAC_DINH,
@@ -41,5 +42,11 @@ describe('phương tiện di chuyển của rescuer', () => {
     expect(laPhuongTien('constructor')).toBe(false)
     expect(laPhuongTien(null)).toBe(false)
     expect(laPhuongTien(undefined)).toBe(false)
+  })
+
+  it('tốc độ ước tính của frontend TRÙNG KHÍT backend/src/routing/route-profile.ts (ETA đội chỉ huy thấy tính ở backend)', () => {
+    for (const p of DANH_SACH_PHUONG_TIEN) {
+      expect(p.tocDoUocTinhKmh, p.id).toBe(ROUTE_PROFILE_SPEED_KMH[p.id])
+    }
   })
 })

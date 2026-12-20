@@ -4,6 +4,8 @@ import {
   DEFAULT_ROUTE_PROFILE,
   ROUTE_PROFILES,
   ROUTE_PROFILE_SPECS,
+  ROUTE_PROFILE_SPEED_KMH,
+  estimateEtaMinutes,
 } from './route-profile';
 import { RouteQueryDto } from './dto/route-query.dto';
 
@@ -71,5 +73,33 @@ describe('RouteQueryDto.profile (nằm trong URL gọi ORS nên phải là danh 
     'CAR',
   ])('từ chối "%s"', async (p) => {
     expect(await loiProfile(p)).toBe(true);
+  });
+});
+
+describe('estimateEtaMinutes (thời gian ước tính theo đường chim bay, theo phương tiện)', () => {
+  it('tốc độ giả định: ô tô 40 (SRS F-GIS-01), xe máy 35, đi bộ 5 km/h', () => {
+    expect(ROUTE_PROFILE_SPEED_KMH).toEqual({
+      car: 40,
+      motorcycle: 35,
+      foot: 5,
+    });
+  });
+
+  it('cùng 10 km: ô tô 15 phút, xe máy 17 phút, đi bộ 120 phút', () => {
+    expect(estimateEtaMinutes(10_000, 'car')).toBe(15);
+    expect(estimateEtaMinutes(10_000, 'motorcycle')).toBe(17);
+    expect(estimateEtaMinutes(10_000, 'foot')).toBe(120);
+  });
+
+  it('làm tròn tới phút gần nhất; 0 m → 0 phút', () => {
+    expect(estimateEtaMinutes(1626, 'car')).toBe(2); // 2,44
+    expect(estimateEtaMinutes(1626, 'foot')).toBe(20); // 19,5
+    expect(estimateEtaMinutes(0, 'foot')).toBe(0);
+  });
+
+  it('phương tiện thiếu/lạ (dữ liệu cũ, chuỗi lạ, tên trên prototype) → tính như ô tô', () => {
+    for (const v of [undefined, null, '', 'tank', 'constructor', '__proto__']) {
+      expect(estimateEtaMinutes(10_000, v)).toBe(15);
+    }
   });
 });
