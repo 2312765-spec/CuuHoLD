@@ -211,6 +211,49 @@ def save_features(features: Features, path: Path) -> None:
     )
 
 
+_MERGE_CONFIG_FIELDS = ("backbone", "pretrained", "crop_mode", "feature_set", "fake_jpeg_prepass")
+
+
+def merge_features(a: Features, b: Features) -> Features:
+    """Gộp hai tệp đặc trưng thành một (để chỉ trích đặc trưng cho phần dữ liệu mới thay vì làm lại tất cả).
+
+    Chỉ hợp lệ khi cùng cấu hình CLIP/tiền xử lý — đặc trưng khác cấu hình không so sánh được dù cùng số chiều.
+    Ảnh trùng (cùng sha256) chỉ giữ bản đầu; ảnh cùng sha nhưng khác nhãn bị bỏ cả hai (không biết thật hay giả),
+    đúng như `scan_dataset` đối xử với ảnh nhãn xung đột trong cùng một tệp."""
+    for name in _MERGE_CONFIG_FIELDS:
+        if getattr(a, name) != getattr(b, name):
+            raise ValueError(f"Hai tệp đặc trưng khác {name}: {getattr(a, name)!r} ≠ {getattr(b, name)!r}")
+    if a.x.shape[1] != b.x.shape[1]:
+        raise ValueError(f"Hai tệp đặc trưng khác số chiều: {a.x.shape[1]} ≠ {b.x.shape[1]}")
+
+    sha = np.concatenate([a.sha, b.sha])
+    y = np.concatenate([a.y, b.y])
+    labels_by_sha: dict[str, set[int]] = defaultdict(set)
+    for digest, label in zip(sha.tolist(), y.tolist(), strict=True):
+        labels_by_sha[digest].add(label)
+    seen: set[str] = set()
+    keep: list[int] = []
+    for i, digest in enumerate(sha.tolist()):
+        if len(labels_by_sha[digest]) > 1 or digest in seen:
+            continue
+        seen.add(digest)
+        keep.append(i)
+    idx = np.array(keep, dtype=np.int64)
+    return Features(
+        x=np.concatenate([a.x, b.x])[idx],
+        y=y[idx],
+        group=np.concatenate([a.group, b.group])[idx],
+        sha=sha[idx],
+        size_meta=np.concatenate([a.size_meta, b.size_meta])[idx],
+        skipped=[*a.skipped, *b.skipped],
+        backbone=a.backbone,
+        pretrained=a.pretrained,
+        crop_mode=a.crop_mode,
+        feature_set=a.feature_set,
+        fake_jpeg_prepass=a.fake_jpeg_prepass,
+    )
+
+
 def load_features(path: Path) -> Features:
     with np.load(path, allow_pickle=False) as data:  # cấm pickle: file do người khác gửi cũng an toàn
         return Features(

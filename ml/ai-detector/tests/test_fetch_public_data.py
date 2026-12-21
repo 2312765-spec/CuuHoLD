@@ -62,3 +62,88 @@ def test_with_retries_het_luot_thi_bo_qua_chu_khong_nem_loi() -> None:
         raise OSError("hỏng")
 
     assert with_retries(always_fail, attempts=2) is None
+
+
+# ---- Ảnh thiên tai THẬT (lũ, cháy, sạt lở) ----------------------------------------------------------------------
+
+
+def test_group_disastervqa_files_tach_theo_nguon_anh() -> None:
+    from scripts.fetch_public_data import group_disastervqa_files
+
+    files = [
+        "README.md",
+        "disastervqa_annotations.jsonl",
+        "DisasterVQA/metadata.jsonl",  # không phải ảnh
+        "DisasterVQA/MEDIC/a.jpg",
+        "DisasterVQA/MEDIC/b.JPG",
+        "DisasterVQA/CrisisMMD/c.png",
+        "DisasterVQA/Incidents1M/d.jpeg",
+        "DisasterVQA/LạHoắc/e.jpg",  # nguồn chưa được duyệt
+    ]
+    assert group_disastervqa_files(files) == {
+        "disastervqa_medic": ["DisasterVQA/MEDIC/a.jpg", "DisasterVQA/MEDIC/b.JPG"],
+        "disastervqa_crisismmd": ["DisasterVQA/CrisisMMD/c.png"],
+        "disastervqa_incidents1m": ["DisasterVQA/Incidents1M/d.jpeg"],
+    }
+
+
+def test_group_pyronear_files_loai_anh_tong_hop_va_nguon_khong_ro() -> None:
+    from scripts.fetch_public_data import group_pyronear_files
+
+    files = [
+        "README.md",
+        "Pyro25/images/train/synthetic_0001.jpg",  # ẢNH TỔNG HỢP — tuyệt đối không được thành "ảnh thật"
+        "Pyro25/images/train/SYNTHETIC_0002.jpg",
+        "Pyro25/images/train/random_0003.jpg",  # không rõ nguồn gốc
+        "Pyro25/images/train/hpwren_a.jpg",
+        "Pyro25/images/val/hpwren_b.jpg",
+        "Pyro25/images/test/AWF_1.jpg",
+        "Pyro25/images/test/awf_2.jpg",
+        "Pyro25/images/test/Pyronear_x.jpg",
+        "Pyro25/images/test/pyronear_y.jpg",
+        "Pyro25/labels/train/hpwren_a.txt",  # nhãn, không phải ảnh
+    ]
+    groups = group_pyronear_files(files)
+    assert sorted(groups) == ["awf", "hpwren", "pyronear"]
+    assert len(groups["awf"]) == 2  # hoa/thường gộp chung một camera
+    assert len(groups["pyronear"]) == 2
+    flat = [n for names in groups.values() for n in names]
+    assert not any("synthetic" in n.lower() or "random" in n.lower() for n in flat)
+
+
+def test_pick_balanced_chia_deu_giua_cac_nhom() -> None:
+    from scripts.fetch_public_data import pick_balanced
+
+    groups = {"a": [f"a{i:02d}" for i in range(50)], "b": [f"b{i:02d}" for i in range(50)]}
+    picked = pick_balanced(groups, 20)
+    assert len(picked) == 20
+    assert sum(n.startswith("a") for n in picked) == 10
+
+
+def test_pick_balanced_nhom_nho_nhuong_cho_nhom_lon() -> None:
+    from scripts.fetch_public_data import pick_balanced
+
+    groups = {"nho": ["n1", "n2"], "lon": [f"l{i:02d}" for i in range(100)]}
+    picked = pick_balanced(groups, 12)
+    assert len(picked) == 12  # phần nhóm nhỏ không đủ thì nhóm lớn bù, không bị hụt tổng
+    assert {"n1", "n2"} <= set(picked)
+
+
+def test_pick_balanced_khong_lay_qua_so_co_va_xu_ly_rong() -> None:
+    from scripts.fetch_public_data import pick_balanced
+
+    assert pick_balanced({"a": ["x", "y"]}, 10) == ["x", "y"]
+    assert pick_balanced({}, 5) == []
+    assert pick_balanced({"a": ["x"]}, 0) == []
+
+
+def test_list_images_under_chi_lay_anh_trong_thu_muc_chi_dinh() -> None:
+    from scripts.fetch_public_data import list_images_under
+
+    files = ["README.md", "images/a.jpg", "images/b.PNG", "images/c.csv", "other/d.jpg", "valid/images/e.jpeg"]
+    assert list_images_under(files, ("images/",)) == ["images/a.jpg", "images/b.PNG"]
+    assert list_images_under(files, ("images/", "valid/images/")) == [
+        "images/a.jpg",
+        "images/b.PNG",
+        "valid/images/e.jpeg",
+    ]

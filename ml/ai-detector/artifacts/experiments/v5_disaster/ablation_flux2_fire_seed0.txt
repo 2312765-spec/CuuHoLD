@@ -1,0 +1,14 @@
+KHÔNG có các nguồn ảnh thật thêm: ngưỡng 0.634 | bắt được fake:flux2_fire: 57.7%
+    báo động nhầm real:disastervqa_crisismmd: 3.6%
+    báo động nhầm real:disastervqa_incidents1m: 4.0%
+    báo động nhầm real:disastervqa_medic: 3.4%
+    báo động nhầm real:fire_smoke_web: 87.5%
+    báo động nhầm real:flood_closeview: 3.3%
+    báo động nhầm real:pyronear_cam: 0.0%
+CÓ các nguồn ảnh thật thêm: ngưỡng 0.696 | bắt được fake:flux2_fire: 14.3%
+    báo động nhầm real:disastervqa_crisismmd: 0.0%
+    báo động nhầm real:disastervqa_incidents1m: 0.0%
+    báo động nhầm real:disastervqa_medic: 0.0%
+    báo động nhầm real:fire_smoke_web: 0.0%
+    báo động nhầm real:flood_closeview: 0.0%
+    báo động nhầm real:pyronear_cam: 0.0%

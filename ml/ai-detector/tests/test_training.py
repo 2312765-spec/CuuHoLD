@@ -180,3 +180,70 @@ def test_bo_sinh_anh_doi_moi_bao_loi_khi_ten_la_hoac_het_bo_cu() -> None:
         training.newer_generators_eval(x, y, g, new_groups=["fake:gen_x", "fake:gen_y", "fake:gen_z"])
     with pytest.raises(ValueError, match="không có trong dữ liệu"):
         training.newer_generators_eval(x, y, g, new_groups=["real:cam_a"])  # chỉ nhận nhóm ảnh AI
+
+
+# ---- Đối chứng: thêm nhóm ảnh THẬT có làm mô hình bỏ lọt ảnh AI cùng chủ đề không? -----------------------------
+
+
+def _synthetic_domain_data(seed: int = 0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Ảnh thật 'cũ' và ảnh AI nằm ở hai cụm tách bạch; ảnh AI 'chủ đề thiên tai' nằm sát cụm ảnh thật
+    'thiên tai', chỉ lệch nhẹ về phía ảnh AI — đúng tình huống mô hình có thể học "chủ đề thiên tai ⇒ thật"."""
+    rng = np.random.default_rng(seed)
+    dim = 8
+    axis = np.eye(dim) * 3  # mỗi cụm một trục riêng
+
+    def blob(center: np.ndarray, n: int) -> np.ndarray:
+        return center + rng.normal(0, 0.5, size=(n, dim))
+
+    parts = [
+        (blob(axis[0], 300), 0, "real:old"),
+        (blob(axis[1], 300), 1, "fake:other"),
+        (blob(axis[2], 200), 0, "real:domain"),
+        (blob(axis[2] + 0.2 * axis[1], 150), 1, "fake:probe"),
+    ]
+    x = np.concatenate([p[0] for p in parts]).astype(np.float32)
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    y = np.concatenate([np.full(len(p[0]), p[1]) for p in parts])
+    group = np.concatenate([np.full(len(p[0]), p[2]) for p in parts])
+    return x, y, group
+
+
+def test_real_group_ablation_cho_thay_nhom_that_cung_chu_de_lam_tut_recall() -> None:
+    from ai_detector.training import real_group_ablation
+
+    x, y, group = _synthetic_domain_data()
+    result = real_group_ablation(x, y, group, probe_fake="fake:probe", extra_real=["real:domain"], seed=0)
+    assert result["without"]["probe_recall"] > result["with"]["probe_recall"] + 0.2
+    assert set(result["with"]["extra_false_alarm"]) == {"real:domain"}
+    assert result["without"]["threshold"] > 0 and result["with"]["threshold"] > 0
+
+
+def test_real_group_ablation_khong_dua_nhom_thu_vao_huan_luyen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nhóm AI dùng để thử KHÔNG được lọt vào huấn luyện, và 20% mỗi nguồn ảnh thật được để riêng làm kiểm chứng."""
+    from ai_detector import training as training_module
+
+    sizes: list[int] = []
+    real_fit = training_module._fit
+
+    def spy(x_train: np.ndarray, y_train: np.ndarray, c: float):  # noqa: ANN202
+        sizes.append(len(y_train))
+        return real_fit(x_train, y_train, c)
+
+    monkeypatch.setattr(training_module, "_fit", spy)
+    x, y, group = _synthetic_domain_data()
+    training_module.real_group_ablation(x, y, group, probe_fake="fake:probe", extra_real=["real:domain"], seed=0)
+    # không có extra: 240 thật cũ (300 − 60 kiểm chứng) + 300 AI khác = 540; có extra: + 160 (200 − 40) = 700.
+    # Nếu 150 ảnh nhóm thử lọt vào huấn luyện thì số dòng sẽ là 690/850.
+    assert sizes == [540, 700]
+
+
+def test_real_group_ablation_bao_loi_khi_thieu_nhom() -> None:
+    from ai_detector.training import real_group_ablation
+
+    x, y, group = _synthetic_domain_data()
+    with pytest.raises(ValueError, match="không có trong dữ liệu"):
+        real_group_ablation(x, y, group, probe_fake="fake:khong_co", extra_real=["real:domain"])
+    with pytest.raises(ValueError, match="không có trong dữ liệu"):
+        real_group_ablation(x, y, group, probe_fake="fake:probe", extra_real=["real:khong_co"])
+    with pytest.raises(ValueError, match="phải bắt đầu bằng"):
+        real_group_ablation(x, y, group, probe_fake="real:old", extra_real=["real:domain"])

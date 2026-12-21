@@ -52,8 +52,52 @@ trước khi chuẩn hoá (`--fake-jpeg-prepass`): thay đổi không đáng k�
 (`--crop-mode native`): không tốt hơn thu nhỏ. Gốc rễ là **dữ liệu**, không phải thuật toán: ảnh AI công khai chỉ
 có vài cảnh (các lớp ImageNet, cảnh mộng mơ), kích thước cố định, còn ảnh thật thì khác về kích thước và nội dung.
 
+### Thêm ảnh thiên tai thật (2026-12-21) — kết quả NGƯỢC với kỳ vọng
+
+**Không** lấy ảnh từ bài báo/mạng xã hội: ảnh báo chí có bản quyền của toà soạn/phóng viên, nhiều ảnh chụp người thật
+trong cảnh nạn, và điều khoản các trang này cấm thu thập tự động. Thay vào đó dùng các bộ ảnh thiên tai công khai
+có giấy phép rõ ràng (`scripts/fetch_public_data.py --only-disaster --disaster-per-source 600`):
+
+| Nguồn | Ảnh | Giấy phép | Ghi chú |
+|---|---|---|---|
+| QCRI/DisasterVQA (MEDIC, CrisisMMD, Incidents1M) | 1.392 thật | CC BY-SA 4.0 | lũ, cháy, động đất, sạt lở chụp mặt đất; thu thập 2017–2022, trước thời ảnh AI phổ biến |
+| sunnyallana/flood-depth-benchmark | 300 thật | CC BY-SA 4.0 | lũ chụp gần, chỉ 224×224 |
+| LibreYOLO/fire-smoke-seg | 201 thật | CC BY 4.0 | cháy/khói, chỉ 256×256 |
+| pyronear/wildfires2025 | 300 thật | Apache-2.0 | camera tháp canh rừng; **đã loại** ảnh `synthetic_*` (tổng hợp) và `random_*` (không rõ nguồn) |
+| athkot/fire-and-smoke-synthetic-10k | 300 **AI** | CC BY 4.0 | cháy/khói do FLUX.2-klein tạo, 640×640 |
+
+Đã loại: `Vertex-Test/FireSmokeDataset` (tên tệp `00000-<seed>` kiểu Stable Diffusion → có thể là ảnh AI, nhãn "thật"
+sẽ bị nhiễm), WildfireVLM (ảnh vệ tinh), natural-disasters-news (chỉ là bảng CSV, không có ảnh).
+
+**Phát hiện 1 — ảnh thiên tai thật không phải điểm yếu.** Mô hình cũ, chưa từng thấy ảnh thiên tai nào, chỉ gắn cờ
+nhầm 2,4–3,7% ảnh DisasterVQA/flood_closeview và 0,7% ảnh Pyronear. Ngoại lệ là ảnh 256 px (`fire_smoke_web`, 79–94%
+bị gắn cờ) — chính là lối tắt kích thước đã nêu ở trên, không phải do nội dung cháy.
+
+**Phát hiện 2 — thêm ảnh thật mà thiếu ảnh AI cùng chủ đề làm TỆ đi.** `scripts/ablate.py` huấn luyện hai lần trên
+cùng dữ liệu, chỉ khác có/không có 6 nguồn ảnh thiên tai thật, chưa từng cho mô hình thấy ảnh cháy AI (`flux2_fire`),
+ngưỡng cố định ở FPR 5% trên ảnh thật cũ (6 seed):
+
+| | Bắt được ảnh cháy do AI tạo | Gắn cờ nhầm ảnh thiên tai thật |
+|---|---|---|
+| Không có ảnh thiên tai thật | **53–61%** | 3–4% (trừ ảnh 256 px) |
+| Có ảnh thiên tai thật | **13–16%** | ≈ 0% |
+
+Tức mô hình học lối tắt ngữ nghĩa "cảnh cháy/lũ ⇒ ảnh thật" — đúng loại ảnh mà kẻ gian sẽ dùng AI tạo. Lý do: CLIP
+đóng băng mã hoá chủ yếu *nội dung*, và ảnh AI công khai gần như không có cảnh thiên tai.
+
+**Phát hiện 3 — một bộ sinh ảnh cùng chủ đề chưa đủ.** Bản huấn luyện đầy đủ (ảnh mới + `flux2_fire`), lưu ở
+`artifacts/experiments/v5_disaster/`: (A) AUC 0.957 / bắt 80%; bỏ riêng `flux2_fire` thì chỉ bắt 23%; (C) AUC 0.83,
+bắt 21%; (B) mọi nguồn thiên tai thật ≤ 1,7% (trừ `fire_smoke_web` 94%). Nó học được ảnh cháy của FLUX nhưng không có
+lý do để khái quát sang ảnh thiên tai của Midjourney/ChatGPT/Gemini.
+
+**Quyết định: KHÔNG thay mô hình đóng gói** (`artifacts/model/` vẫn là bản 2026-12-20). Cái giá phải trả của việc hạ
+cờ oan trên ảnh thiên tai thật (từ ~3% xuống ~0%) là bỏ lọt thêm ảnh thiên tai do AI tạo — sai hướng với mục đích
+của bộ phát hiện. Bản v5 chỉ để đối chiếu, **đừng triển khai**.
+
 ### Việc cần làm để dùng thật (theo thứ tự giá trị)
 
+0. **Ảnh AI về thiên tai từ NHIỀU công cụ khác nhau — làm TRƯỚC mọi việc dưới đây.** Thêm ảnh thiên tai thật mà
+   không có ảnh AI cùng chủ đề (nhiều bộ sinh ảnh, không chỉ một) làm mô hình tệ hơn (xem mục trên).
 1. **Ảnh thật chụp bằng chính app** (sạt lở, ngập lụt, đường hỏng — qua camera điện thoại, đã qua bước nén của app)
    bỏ vào `data/real/anh_hien_truong/`. Đây là cách duy nhất để biết tỉ lệ cờ oan thật sự và chọn ngưỡng.
 2. **Ảnh AI từ các công cụ người dùng thật sự dùng** (ChatGPT/DALL·E, Gemini, Midjourney, Grok, Meta AI…) với
@@ -88,6 +132,8 @@ python -m pytest                      # test không cần mạng hay GPU
 #    ảnh AI đời mới (SDXL-Turbo, FLUX, Z-Image…), khoảng 3 GB. Giấy phép từng bộ ở đầu scripts/fetch_public_data.py
 #    (phần lớn là phi thương mại).
 HF_HUB_DISABLE_XET=1 python -m scripts.fetch_public_data --out data
+#    thêm nhóm ảnh thiên tai (DisasterVQA, lũ, cháy, Pyronear + ảnh cháy AI), chỉ tải phần mới, ~0,6 GB:
+HF_HUB_DISABLE_XET=1 python -m scripts.fetch_public_data --out data --only-disaster --disaster-per-source 600
 
 # 1) trích đặc trưng (CPU 4 nhân: khoảng 25 ảnh/giây với ViT-B/32; ~7 phút cho 12 nghìn ảnh)
 #    --feature-set final      : vector cuối của CLIP, 512 chiều (mô hình đóng gói dùng cái này)
@@ -95,6 +141,14 @@ HF_HUB_DISABLE_XET=1 python -m scripts.fetch_public_data --out data
 #    --crop-mode resize|native: thu nhỏ về 224 (mặc định) hoặc cắt 224x224 theo điểm ảnh gốc
 #    --fake-jpeg-prepass      : nén JPEG ngẫu nhiên (q 60–98) ảnh AI trước khi chuẩn hoá
 python -m scripts.extract_features --data data --out cache/features.npz --fake-jpeg-prepass
+
+#    Thêm dữ liệu mới mà không trích lại cái cũ: trích riêng phần mới (cùng cờ) rồi gộp. Hai tệp phải cùng
+#    backbone/bộ trọng số/crop-mode/feature-set/prepass, không thì lệnh gộp dừng với lỗi.
+python -m scripts.merge_features cache/features.npz cache/moi.npz --out cache/features_gop.npz
+
+# 1b) (tuỳ chọn) đối chứng: thêm nhóm ảnh THẬT có làm mô hình bỏ lọt ảnh AI cùng chủ đề không?
+python -m scripts.ablate --features cache/features.npz --probe-fake fake:flux2_fire \
+  --extra-real real:disastervqa_medic,real:flood_closeview
 
 # 2) huấn luyện + đo (A)(B)(C) + ghi artifacts/model/{head.npz,head.json,report.json}
 python -m scripts.train --features cache/features.npz --out artifacts/model \

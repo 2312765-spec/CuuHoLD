@@ -20,6 +20,21 @@ Nguồn dữ liệu và giấy phép (ĐỌC TRƯỚC KHI DÙNG VÀO MỤC ĐÍC
     mô hình có bắt được ảnh của bộ sinh mới không. Nội dung chủ yếu là cảnh mộng mơ (cung điện, vườn, phòng
     đá quý), KHÔNG phải ảnh thiên tai — nó phục vụ đo độ tổng quát hoá theo bộ sinh, không phục vụ miền nội dung.
 
+  Ảnh thiên tai THẬT (lũ, cháy, sạt lở, động đất) — để mô hình không báo động nhầm lên đúng loại ảnh mà người dân
+  sẽ gửi, và không coi "cảnh thiên tai" là dấu hiệu của ảnh thật:
+  * QCRI/DisasterVQA — CC BY-SA 4.0. 1.395 ảnh thiên tai chụp mặt đất (lũ, cháy rừng, động đất, sạt lở…) gom từ
+    MEDIC, CrisisMMD và Incidents1M (thu thập 2017–2022, TRƯỚC thời ảnh AI phổ biến nên nhãn "thật" đáng tin).
+    Ảnh gốc là ảnh mạng xã hội/web của người khác; bộ này chỉ phân phối lại cho nghiên cứu.
+  * sunnyallana/flood-depth-benchmark — CC BY-SA 4.0. 300 ảnh lũ chụp gần mặt đất (224×224, nhỏ).
+  * LibreYOLO/fire-smoke-seg — CC BY 4.0 (Roboflow Universe). ~200 ảnh cháy/khói.
+  * pyronear/wildfires2025 — Apache-2.0. Ảnh camera tháp canh rừng (khói cháy rừng). BỎ các ảnh tên `synthetic_*`
+    (ảnh tổng hợp) và `random_*` (không rõ nguồn) — nếu để lẫn, nhãn "thật" sẽ bị nhiễm ảnh giả.
+  Ảnh thiên tai do AI tạo (nhãn GIẢ, cùng chủ đề):
+  * athkot/fire-and-smoke-synthetic-10k — CC BY 4.0. 9.974 ảnh cháy/khói 640×640 do FLUX.2-klein-4B tạo (không có
+    ảnh thật nào). Chỉ lấy tập validation (~1,5 nghìn ảnh) rồi chọn đều một phần.
+  Đã LOẠI: Vertex-Test/FireSmokeDataset (tên tệp dạng `00000-<seed>` của Stable Diffusion → có thể là ảnh AI),
+  WildfireVLM (ảnh vệ tinh), fliarbi/natural-disasters-news (chỉ là bảng CSV, không có ảnh).
+
 Dữ liệu chỉ để huấn luyện/đánh giá cục bộ, KHÔNG phân phối lại; thư mục data/ bị .gitignore. Mô hình huấn
 luyện trên dữ liệu phi thương mại nên cũng chỉ nên dùng cho mục đích phi thương mại.
 
@@ -63,6 +78,18 @@ MODERN_GENERATORS = {  # thư mục trong kho -> tên nhóm dùng làm nhãn b�
     "stable-diffusion-xl-base-1.0": "sdxl_base",
     "FLUX.1-schnell": "flux1_schnell",
 }
+DISASTERVQA_REPO = "QCRI/DisasterVQA"
+DISASTERVQA_SOURCES = {  # thư mục con -> tên nguồn ảnh thật
+    "MEDIC": "disastervqa_medic",
+    "CrisisMMD": "disastervqa_crisismmd",
+    "Incidents1M": "disastervqa_incidents1m",
+}
+FLOOD_CLOSEVIEW_REPO = "sunnyallana/flood-depth-benchmark"
+FIRE_SMOKE_SEG_REPO = "LibreYOLO/fire-smoke-seg"
+PYRONEAR_REPO = "pyronear/wildfires2025"
+PYRONEAR_CAMERAS = ("hpwren", "pyronear", "chile", "awf", "adf")  # LOẠI `synthetic` (ảnh tổng hợp) và `random`
+FIRE_SYNTH_REPO = "athkot/fire-and-smoke-synthetic-10k"
+FIRE_SYNTH_SHARD = "data/validation-00000-of-00001.parquet"
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 
 
@@ -96,6 +123,52 @@ def group_modern_files(files: list[str]) -> dict[str, list[str]]:
             continue
         groups.setdefault(MODERN_GENERATORS[folder], []).append(name)
     return {group: names for group, names in groups.items() if names}
+
+
+def group_disastervqa_files(files: list[str]) -> dict[str, list[str]]:
+    """Nhóm ảnh DisasterVQA theo nguồn gốc (MEDIC / CrisisMMD / Incidents1M); bỏ tệp chú thích và nguồn lạ."""
+    groups: dict[str, list[str]] = {}
+    for name in files:
+        parts = name.split("/")
+        if len(parts) != 3 or parts[0] != "DisasterVQA" or parts[1] not in DISASTERVQA_SOURCES:
+            continue
+        if name.lower().endswith(_IMAGE_SUFFIXES):
+            groups.setdefault(DISASTERVQA_SOURCES[parts[1]], []).append(name)
+    return {group: sorted(names) for group, names in groups.items()}
+
+
+def group_pyronear_files(files: list[str]) -> dict[str, list[str]]:
+    """Nhóm ảnh Pyro25 theo camera (không phân biệt hoa/thường). BỎ ảnh `synthetic_*` (tổng hợp) và `random_*`
+    (không rõ nguồn): chỉ giữ các camera thật đã liệt kê trong PYRONEAR_CAMERAS."""
+    groups: dict[str, list[str]] = {}
+    for name in files:
+        if not name.startswith("Pyro25/images/") or not name.lower().endswith(_IMAGE_SUFFIXES):
+            continue
+        camera = name.rsplit("/", 1)[-1].split("_", 1)[0].lower()
+        if camera in PYRONEAR_CAMERAS:
+            groups.setdefault(camera, []).append(name)
+    return {camera: sorted(names) for camera, names in groups.items()}
+
+
+def list_images_under(files: list[str], prefixes: tuple[str, ...]) -> list[str]:
+    """Các tệp ảnh nằm trực tiếp dưới một trong các thư mục `prefixes` (không đệ quy sang thư mục anh em)."""
+    return sorted(
+        n for n in files if n.lower().endswith(_IMAGE_SUFFIXES) and any(n.startswith(p) for p in prefixes)
+    )
+
+
+def pick_balanced(groups: dict[str, list[str]], total: int) -> list[str]:
+    """Lấy tổng cộng tối đa `total` phần tử, chia đều giữa các nhóm; nhóm nhỏ không đủ phần thì nhóm lớn bù."""
+    if total <= 0:
+        return []
+    sizes = sorted((len(names), group) for group, names in groups.items() if names)
+    picked: list[str] = []
+    left = total
+    for position, (size, group) in enumerate(sizes):
+        quota = min(size, left // (len(sizes) - position))
+        picked += pick_evenly(groups[group], quota)
+        left -= quota
+    return picked
 
 
 def fetch_genimage(out: Path, shards: int) -> Counter:
@@ -190,6 +263,73 @@ def fetch_modern_generators(out: Path, per_generator: int) -> Counter:
     return counts
 
 
+def _repo_files(repo: str) -> list[str]:
+    return [s["rfilename"] for s in _get_json(f"https://huggingface.co/api/datasets/{repo}")["siblings"]]
+
+
+def _download_repo_images(repo: str, names: list[str], target: Path, counts: Counter, label: str) -> None:
+    """Tải song song các tệp ảnh trong kho `repo`, lưu vào `target`; ảnh nào tải lỗi thì bỏ qua và đếm riêng."""
+
+    def download(name: str) -> bytes | None:
+        def once(force: bool) -> bytes:
+            return Path(hf_hub_download(repo, name, repo_type="dataset", force_download=force)).read_bytes()
+
+        return with_retries(once)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for data in pool.map(download, names):
+            if data is None:
+                counts[f"bỏ qua (tải lỗi):{label}"] += 1
+            elif save_image_bytes(data, target) is not None:
+                counts[f"{target.parent.name}:{label}"] += 1
+
+
+def fetch_disastervqa(out: Path, per_source: int) -> Counter:
+    counts: Counter = Counter()
+    for group, names in sorted(group_disastervqa_files(_repo_files(DISASTERVQA_REPO)).items()):
+        _download_repo_images(DISASTERVQA_REPO, pick_evenly(names, per_source), out / f"real/{group}", counts, group)
+    return counts
+
+
+def fetch_flood_closeview(out: Path) -> Counter:
+    counts: Counter = Counter()
+    names = list_images_under(_repo_files(FLOOD_CLOSEVIEW_REPO), ("images/",))
+    _download_repo_images(FLOOD_CLOSEVIEW_REPO, names, out / "real/flood_closeview", counts, "flood_closeview")
+    return counts
+
+
+def fetch_fire_smoke_web(out: Path) -> Counter:
+    counts: Counter = Counter()
+    names = list_images_under(
+        _repo_files(FIRE_SMOKE_SEG_REPO), ("train/images/", "valid/images/", "test/images/")
+    )
+    _download_repo_images(FIRE_SMOKE_SEG_REPO, names, out / "real/fire_smoke_web", counts, "fire_smoke_web")
+    return counts
+
+
+def fetch_pyronear(out: Path, limit: int) -> Counter:
+    counts: Counter = Counter()
+    names = pick_balanced(group_pyronear_files(_repo_files(PYRONEAR_REPO)), limit)
+    _download_repo_images(PYRONEAR_REPO, names, out / "real/pyronear_cam", counts, "pyronear_cam")
+    return counts
+
+
+def fetch_fire_synthetic(out: Path, limit: int) -> Counter:
+    """Ảnh cháy/khói do FLUX.2-klein tạo (nhãn GIẢ) — ghép đôi nội dung với các nguồn ảnh cháy thật ở trên."""
+    path = hf_hub_download(FIRE_SYNTH_REPO, FIRE_SYNTH_SHARD, repo_type="dataset")
+    pf = pq.ParquetFile(path)
+    stride = max(1, pf.metadata.num_rows // limit)
+    counts: Counter = Counter()
+    row = 0
+    for batch in pf.iter_batches(batch_size=64, columns=["image"]):
+        for image in batch.column("image").to_pylist():
+            if row % stride == 0 and counts["fake:flux2_fire"] < limit:
+                if save_image_bytes(image["bytes"], out / "fake/flux2_fire") is not None:
+                    counts["fake:flux2_fire"] += 1
+            row += 1
+    return counts
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=Path("data"))
@@ -198,15 +338,30 @@ def main() -> None:
     ap.add_argument("--floodnet-images", type=int, default=400)
     ap.add_argument("--places-images", type=int, default=2000)
     ap.add_argument("--modern-per-generator", type=int, default=120, help="mỗi ảnh ~1,2 MB; 0 = bỏ qua nguồn này")
+    ap.add_argument("--disaster-per-source", type=int, default=0,
+                    help="ảnh thiên tai thật từ DisasterVQA mỗi nguồn (MEDIC/CrisisMMD/Incidents1M, ~0,4 MB/ảnh); "
+                         "0 = bỏ qua toàn bộ nhóm ảnh thiên tai bên dưới")
+    ap.add_argument("--only-disaster", action="store_true",
+                    help="chỉ tải nhóm ảnh thiên tai (bỏ qua GenImage/COCO/Places/FloodNet/bộ sinh ảnh đời mới đã có)")
+    ap.add_argument("--pyronear-images", type=int, default=300)
+    ap.add_argument("--fire-synthetic-images", type=int, default=300, help="ảnh cháy do AI tạo (nhãn giả)")
     args = ap.parse_args()
 
     total: Counter = Counter()
-    total += fetch_genimage(args.out, args.genimage_shards)
-    total += fetch_coco(args.out, args.coco_images)
-    total += fetch_floodnet(args.out, args.floodnet_images)
-    total += fetch_places(args.out, args.places_images)
-    if args.modern_per_generator > 0:
-        total += fetch_modern_generators(args.out, args.modern_per_generator)
+    if not args.only_disaster:
+        total += fetch_genimage(args.out, args.genimage_shards)
+        total += fetch_coco(args.out, args.coco_images)
+        total += fetch_floodnet(args.out, args.floodnet_images)
+        total += fetch_places(args.out, args.places_images)
+        if args.modern_per_generator > 0:
+            total += fetch_modern_generators(args.out, args.modern_per_generator)
+    if args.disaster_per_source > 0:
+        total += fetch_disastervqa(args.out, args.disaster_per_source)
+        total += fetch_flood_closeview(args.out)
+        total += fetch_fire_smoke_web(args.out)
+        total += fetch_pyronear(args.out, args.pyronear_images)
+        if args.fire_synthetic_images > 0:
+            total += fetch_fire_synthetic(args.out, args.fire_synthetic_images)
     for group, n in sorted(total.items()):
         print(f"{group:28s} {n}")
 

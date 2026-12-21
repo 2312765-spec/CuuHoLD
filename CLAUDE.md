@@ -2267,16 +2267,35 @@ NestJS, không nằm trong build/CI của dự án); chi tiết + số liệu đ
   nhiều góc/la bàn/GPS ở backend (Mục 15.42) mới là phòng tuyến chính. Máy chủ Render free 512 MB **không chạy nổi**
   PyTorch + CLIP (~1 GB RAM): chạy trên máy riêng của nhóm hoặc máy ≥ 2 GB; backend chịu được dịch vụ tắt (null).
 
+**Bổ sung 2026-12-21 — gom ảnh thiên tai thật từ nguồn mở: kết quả NGƯỢC kỳ vọng, KHÔNG thay mô hình đóng gói.**
+- **Không lấy ảnh từ bài báo/mạng xã hội** (bản quyền, ảnh người thật trong cảnh nạn, điều khoản cấm thu thập tự động;
+  host báo chí cũng nằm ngoài danh sách cho phép). Dùng bộ ảnh công khai có giấy phép: QCRI/DisasterVQA (1.392 ảnh
+  MEDIC/CrisisMMD/Incidents1M, CC BY-SA 4.0, thu thập 2017–2022), flood-depth-benchmark (300, 224 px), fire-smoke-seg
+  (201, 256 px), Pyronear (300 ảnh camera rừng) và **300 ảnh cháy do FLUX.2 tạo** (athkot, nhãn GIẢ). Đã loại bộ có thể
+  lẫn ảnh AI: Pyronear `synthetic_*`/`random_*`, `Vertex-Test/FireSmokeDataset` (tên tệp kiểu seed Stable Diffusion).
+  Chi tiết nguồn/giấy phép ở đầu `ml/ai-detector/scripts/fetch_public_data.py`.
+- **Ảnh thiên tai thật không phải điểm yếu:** mô hình cũ chưa từng thấy ảnh thiên tai vẫn chỉ gắn cờ nhầm 2–4% (ảnh
+  256 px thì 79–94% — lối tắt kích thước, không phải nội dung).
+- **Thêm ảnh thiên tai thật mà thiếu ảnh AI cùng chủ đề làm TỆ đi** (`scripts/ablate.py`, 6 seed, ngưỡng cố định ở FPR 5%):
+  bắt ảnh cháy AI **53–61% → 13–16%**. Mô hình học lối tắt ngữ nghĩa "cảnh cháy/lũ ⇒ ảnh thật" — đúng loại ảnh kẻ gian
+  sẽ tạo bằng AI. Một bộ sinh ảnh cùng chủ đề (FLUX) cũng chưa đủ: bỏ riêng nó thì chỉ bắt 23%.
+- **Quyết định:** giữ `artifacts/model/` (bản 2026-12-20). Bản huấn luyện đủ dữ liệu mới lưu ở
+  `ml/ai-detector/artifacts/experiments/v5_disaster/` chỉ để đối chiếu — **đừng triển khai**.
+- Mã mới (test viết trước, đỏ → xanh, thử đột biến): `merge_features` (gộp tệp đặc trưng, từ chối khi lệch cấu hình),
+  `real_group_ablation` + `scripts/ablate.py`, nguồn ảnh thiên tai ở `fetch_public_data.py --only-disaster`. 96 test, ruff sạch.
+
 **Còn nợ:**
-- [ ] Thêm ảnh thật chụp bằng chính app (`data/real/anh_hien_truong/`) và ảnh AI từ công cụ người dùng thật sự dùng
-  (ChatGPT, Gemini, Midjourney, Grok…, `data/fake/<tên>/`), huấn luyện lại, chỉ tin khi (B) trên ảnh app ≤ ~10% và (C)
-  bắt được phần lớn. Hiện chưa có dữ liệu nào của hai loại này.
+- [ ] **Việc đầu tiên: ảnh AI về thiên tai (lũ, cháy, sạt lở) từ NHIỀU công cụ** (ChatGPT, Gemini, Midjourney, Grok…,
+  `data/fake/<tên>/`) — phải có TRƯỚC khi dùng thêm ảnh thiên tai thật, nếu không mô hình tệ hơn (xem bổ sung 2026-12-21).
+- [ ] Thêm ảnh thật chụp bằng chính app (`data/real/anh_hien_truong/`), huấn luyện lại, chỉ tin khi (B) trên ảnh app
+  ≤ ~10% và (C) bắt được phần lớn. Hiện chưa có dữ liệu thật của app.
 - [ ] Chọn nơi chạy dịch vụ (máy nhóm / VPS ≥ 2 GB) rồi điền `AI_IMAGE_DETECTOR_*`; hoặc dùng dịch vụ thương mại cắm vào
   cùng giao diện `/detect`.
 - [ ] Chưa đo độ trễ suy luận trên máy chủ thật (CPU 4 nhân ~25 ảnh/giây khi trích đặc trưng hàng loạt; 8 giây là hạn của backend).
 
 ---
 
+*Phiên bản: 2.34.0 — Cập nhật: 2026-12-21 (Mục 15.45 bổ sung — gom ảnh thiên tai thật từ nguồn mở có giấy phép; phép đối chứng cho thấy thêm ảnh thật mà thiếu ảnh AI cùng chủ đề làm bắt ảnh cháy AI tụt 57% → 15% nên giữ nguyên mô hình đóng gói)*
 *Phiên bản: 2.33.0 — Cập nhật: 2026-12-20 (Mục 15.45 — bộ phát hiện ảnh AI chạy cục bộ `ml/ai-detector`: CLIP + hồi quy logistic, dịch vụ FastAPI khớp hợp đồng `HttpAiImageDetector`, đo trung thực (A)/(B)/(C): bắt chỉ 19% ảnh của bộ sinh đời mới → bản nền, chưa đủ tin cậy)*
 *Phiên bản: 2.32.0 — Cập nhật: 2026-12-20 (merge `main` vào nhánh `claude/festive-keller-m66jv4`: mục của nhánh đổi số 15.36–15.38 → 15.42–15.44, migration của nhánh đổi `gis/14`/`gis/15` → `gis/17`/`gis/18` vì main đã dùng 14–16; tự phân công theo phương tiện giữ nguyên cùng chuyên môn cấp 4 và ghi đội trong transaction; khoá cache tuyến đội→nạn nhân gồm đội + phương tiện + vị trí đội)*
 *Phiên bản: 2.31.0 — Cập nhật: 2026-12-16 (Mục 15.41 — nạn nhân nhận `sos:updated` qua phòng `sos:{id}`; cấp 4 ưu tiên đội đúng chuyên môn + push NGUY KỊCH cho chỉ huy; bảng Đội cứu hộ trên /map)*

@@ -11,6 +11,8 @@ Nguyên tắc đánh giá (điều làm số liệu đáng tin hay không):
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
@@ -37,6 +39,57 @@ def _fit(x: np.ndarray, y: np.ndarray, c: float) -> LogisticRegression:
     # scikit-learn ≥ 1.10: `alpha` = 1/C (tham số C sắp bị gỡ ở 1.14).
     clf = LogisticRegression(alpha=1.0 / c, max_iter=3000, class_weight="balanced")
     return clf.fit(x, y)
+
+
+def real_group_ablation(
+    x: np.ndarray,
+    y: np.ndarray,
+    group: np.ndarray,
+    probe_fake: str,
+    extra_real: Sequence[str],
+    c: float = 1.0,
+    target_fpr: float = 0.05,
+    val_fraction: float = 0.2,
+    seed: int = 0,
+) -> dict[str, dict]:
+    """Thêm một số nguồn ảnh THẬT vào huấn luyện có làm mô hình bỏ lọt ảnh AI cùng chủ đề không?
+
+    Huấn luyện hai lần trên cùng một tập, chỉ khác việc có/không có các nguồn `extra_real`. Nhóm AI `probe_fake`
+    KHÔNG bao giờ vào huấn luyện. Ngưỡng chọn ở `target_fpr` trên phần kiểm chứng của các nguồn ảnh thật CÒN LẠI
+    (không thuộc `extra_real`), nên hai cấu hình dùng chung một ngưỡng-đo và so sánh được với nhau.
+    Mỗi nguồn ảnh thật để riêng `val_fraction` ảnh làm tập kiểm chứng (không huấn luyện).
+    Trả về {"without"|"with": {threshold, probe_recall, extra_false_alarm{nguồn: tỉ lệ}}}."""
+    extra = list(extra_real)
+    present = set(group.tolist())
+    if not probe_fake.startswith("fake:"):
+        raise ValueError(f"probe_fake phải bắt đầu bằng 'fake:', nhận {probe_fake!r}")
+    for name in [probe_fake, *extra]:
+        if name not in present:
+            raise ValueError(f"nhóm {name!r} không có trong dữ liệu")
+
+    rng = np.random.default_rng(seed)
+    is_val = np.zeros(len(y), dtype=bool)
+    for name in sorted(present):
+        if name.startswith("real:"):
+            idx = np.flatnonzero(group == name)
+            is_val[rng.choice(idx, size=max(1, int(len(idx) * val_fraction)), replace=False)] = True
+
+    is_extra = np.isin(group, extra)
+    is_probe = group == probe_fake
+    base_real = (y == 0) & ~is_extra
+    result: dict[str, dict] = {}
+    for label, use_extra in (("without", False), ("with", True)):
+        train = ~is_probe & ~is_val & ((y == 1) | base_real | (is_extra & use_extra))
+        scores = _fit(x[train], y[train], c).predict_proba(x)[:, 1]
+        threshold = threshold_at_fpr(scores[base_real & is_val], target_fpr)
+        result[label] = {
+            "threshold": float(threshold),
+            "probe_recall": float((scores[is_probe] >= threshold).mean()),
+            "extra_false_alarm": {
+                name: float((scores[(group == name) & is_val] >= threshold).mean()) for name in sorted(extra)
+            },
+        }
+    return result
 
 
 def generator_holdout_eval(
