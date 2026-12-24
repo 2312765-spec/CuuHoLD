@@ -247,3 +247,101 @@ def test_real_group_ablation_bao_loi_khi_thieu_nhom() -> None:
         real_group_ablation(x, y, group, probe_fake="fake:probe", extra_real=["real:khong_co"])
     with pytest.raises(ValueError, match="phải bắt đầu bằng"):
         real_group_ablation(x, y, group, probe_fake="real:old", extra_real=["real:domain"])
+
+
+# ---- Đối chứng tổng quát: có nên thêm cặp "ảnh thật + bản AI cùng nội dung" không? ---------------------------
+
+
+def _synthetic_aligned_data(seed: int = 0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Như _synthetic_domain_data, thêm một CẶP cùng nội dung: ảnh thật `real:ctrl` nằm ở cụm thiên tai và bản AI
+    `fake:aligned` của chính nó, chỉ lệch về hướng "dấu vết AI" (trục 1) — đúng thứ mô hình cần để không còn dựa
+    vào chủ đề."""
+    rng = np.random.default_rng(seed)
+    dim = 8
+    axis = np.eye(dim) * 3
+
+    def blob(center: np.ndarray, n: int) -> np.ndarray:
+        return center + rng.normal(0, 0.5, size=(n, dim))
+
+    parts = [
+        (blob(axis[0], 300), 0, "real:old"),
+        (blob(axis[1], 300), 1, "fake:other"),
+        (blob(axis[2], 200), 0, "real:domain"),
+        (blob(axis[2] + 0.2 * axis[1], 150), 1, "fake:probe"),
+        (blob(axis[2], 100), 0, "real:ctrl"),
+        (blob(axis[2] + 0.2 * axis[1], 100), 1, "fake:aligned"),
+    ]
+    x = np.concatenate([p[0] for p in parts]).astype(np.float32)
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    y = np.concatenate([np.full(len(p[0]), p[1]) for p in parts])
+    group = np.concatenate([np.full(len(p[0]), p[2]) for p in parts])
+    return x, y, group
+
+
+def test_group_ablation_cap_cung_noi_dung_cuu_duoc_recall_bi_tut() -> None:
+    from ai_detector.training import group_ablation
+
+    x, y, group = _synthetic_aligned_data()
+    result = group_ablation(
+        x, y, group, probe_fake="fake:probe",
+        configs={
+            "base": [],
+            "them_that": ["real:domain"],
+            "them_that_va_cap": ["real:domain", "real:ctrl", "fake:aligned"],
+        },
+        seed=0,
+    )
+    base, them, cap = (result[k]["probe_recall"] for k in ("base", "them_that", "them_that_va_cap"))
+    assert them < base - 0.2  # thêm ảnh thật cùng chủ đề làm tụt (lối tắt ngữ nghĩa)
+    assert cap > them + 0.2  # thêm cả cặp cùng nội dung thì phục hồi
+
+
+def test_group_ablation_bao_bao_dong_nham_cho_moi_nhom_that_o_moi_cau_hinh() -> None:
+    from ai_detector.training import group_ablation
+
+    x, y, group = _synthetic_aligned_data()
+    result = group_ablation(
+        x, y, group, probe_fake="fake:probe",
+        configs={"base": [], "full": ["real:domain", "real:ctrl", "fake:aligned"]}, seed=0,
+    )
+    for cfg in ("base", "full"):
+        assert set(result[cfg]["false_alarm"]) == {"real:domain", "real:ctrl"}  # nhóm AI không có "báo động nhầm"
+        assert all(0.0 <= v <= 1.0 for v in result[cfg]["false_alarm"].values())
+
+
+def test_group_ablation_chi_dung_dung_nhom_cua_tung_cau_hinh(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai_detector import training as training_module
+
+    sizes: list[int] = []
+    real_fit = training_module._fit
+
+    def spy(x_train: np.ndarray, y_train: np.ndarray, c: float):  # noqa: ANN202
+        sizes.append(len(y_train))
+        return real_fit(x_train, y_train, c)
+
+    monkeypatch.setattr(training_module, "_fit", spy)
+    x, y, group = _synthetic_aligned_data()
+    training_module.group_ablation(
+        x, y, group, probe_fake="fake:probe",
+        configs={"base": [], "them_that": ["real:domain"], "day_du": ["real:domain", "real:ctrl", "fake:aligned"]},
+        seed=0,
+    )
+    # base: 240 thật cũ + 300 AI khác = 540. +160 (domain: 200 − 40 kiểm chứng) = 700.
+    # đầy đủ: + 80 (ctrl: 100 − 20) + 100 AI cùng nội dung = 880. Nhóm thử (150) không bao giờ vào.
+    assert sizes == [540, 700, 880]
+
+
+def test_group_ablation_bao_loi_dau_vao() -> None:
+    from ai_detector.training import group_ablation
+
+    x, y, group = _synthetic_aligned_data()
+    with pytest.raises(ValueError, match="không có trong dữ liệu"):
+        group_ablation(x, y, group, probe_fake="fake:khong_co", configs={"a": []})
+    with pytest.raises(ValueError, match="không có trong dữ liệu"):
+        group_ablation(x, y, group, probe_fake="fake:probe", configs={"a": ["real:khong_co"]})
+    with pytest.raises(ValueError, match="phải bắt đầu bằng"):
+        group_ablation(x, y, group, probe_fake="real:old", configs={"a": []})
+    with pytest.raises(ValueError, match="cấu hình"):
+        group_ablation(x, y, group, probe_fake="fake:probe", configs={})
+    with pytest.raises(ValueError, match="nhóm thử"):
+        group_ablation(x, y, group, probe_fake="fake:probe", configs={"a": ["fake:probe"]})
