@@ -2211,11 +2211,30 @@ Máy chủ Valhalla công cộng (nếu dùng) không có SLA, điều khoản c
   ("No path could be found for input", HTTP 400) → client trả `null`; `RoutingService.findRoute` thử lại không né và trả `crosses_hazard` + vùng bị cắt, không có
   `profile_approximate`; `estimateTravel` trả `null` khi bị chặn. **Bẫy phát hiện nhờ chạy thật:** tin vào test mô phỏng thì dễ nghĩ mã lỗi nằm trong chuỗi
   thông báo — thực tế `ValhallaError.code = 442`, `http_code = 400` là các thuộc tính riêng (máy chủ HTTP thật đưa chúng vào JSON `error_code`).
-- ⚠️ **Chưa kiểm chứng:** (a) máy chủ Valhalla HTTP thật của một nhà cung cấp (URL, `api_key`, giới hạn `exclude_polygons`, phản hồi quá hạn mức);
-  (b) mạng đường thật của Lâm Đồng — mạng thử chỉ có 6 nút; (c) điện thoại thật.
+- **Đã kiểm chứng với Stadia Maps THẬT (2026-12-24)** — `https://api.stadiamaps.com/route/v1`, gọi qua chính `ValhallaClient` của backend (~70 lượt),
+  trên mạng đường Lâm Đồng thật. Khoá do proxy của môi trường chèn vào header `Stadia-Auth` (agent không thấy giá trị khoá); đường `?api_key=` mà client dùng khi
+  có `VALHALLA_API_KEY` **chưa tự thử** (cùng cơ chế key với tile ở Mục 15.31, và là cách Stadia ghi trong tài liệu).
+  - **Xe máy thật khác ô tô ở đoạn cao tốc:** Đức Trọng → Đà Lạt, ô tô đi cao tốc Liên Khương–Prenn (17,5 km; tổng 30,7 km / 37 phút), xe máy bị buộc đi
+    QL.20 (31,3 km / 49 phút). Phan Thiết → La Gi và nội thành Đà Lạt: xe máy = ô tô (66,2 km / 78 phút; 3,3 km / 6 phút). Bảo Lộc → Đà Lạt 112,4 km / 160 phút
+    (ô tô 111,8 km / 148 phút).
+  - **Độ trễ:** tuần tự p50 124 ms (lượt đầu ~470 ms), tuyến dài 110 km kèm chỉ dẫn ~147 ms; song song 6 lượt tối đa 640 ms, 12 lượt tối đa 891 ms, 0 lỗi.
+  - **Chỉ dẫn tiếng Việt trên dữ liệu thật** (17 chỉ dẫn Bảo Lộc → Đà Lạt): 0 câu rơi vào mặc định "Tiếp tục đi", 0 chỉ dẫn thiếu toạ độ. Điểm giữa biển → `null`
+    (không có đường) đúng thiết kế.
+  - ⚠️ **Giới hạn `exclude_polygons`: tổng CHU VI các vùng ≤ 10.000 m** (`error_code 167`, HTTP 400, "Exceeded maximum circumference for exclude_polygons").
+    Đo: 1 vùng r = 200 m / 1000 m ổn, r = 5000 m lỗi; 5 vùng r = 300 m ổn, 20 vùng r = 300 m lỗi. App cho bán kính cảnh báo tới 5000 m (chu vi ~31 km) và cộng dồn
+    nhiều cảnh báo đỏ → khi tổng chu vi vượt 10 km, MỌI tuyến xe máy qua Valhalla bị từ chối. Client coi là lỗi dịch vụ (503) nên `RoutingService` lùi về ORS xấp xỉ
+    (có `profile_approximate`) — không mất tuyến nhưng mất tính "đúng nghĩa". **Chưa sửa;** hướng khắc phục: chỉ gửi các vùng nằm gần tuyến (hành lang quanh đường
+    thẳng đầu–cuối) và ghi log `error_code` để biết nguyên nhân.
+  - ⚠️ **Phà được coi là đường:** Phú Quý → Phan Thiết trả 110,4 km / 229 phút, trong đó "Phan Thiết - Phú Quý" 105 km là phà (maneuver type 28). Với cứu hộ đường bộ thì
+    thời gian này không đáng tin (phụ thuộc lịch phà). Chưa xử lý.
+  - **Hạn mức:** phản hồi không có header hạn mức (chỉ `stadia-property`, `stadia-router`) → xem mục "Sử dụng tín dụng" ở trang property Stadia; chưa đọc số credit mỗi
+    lượt tốn. Gói Free của Stadia chỉ cho dùng phi thương mại.
+- ⚠️ **Chưa kiểm chứng:** (a) gọi từ máy chủ Render thật (độ trễ từ Render, IP bị chặn không); (b) phản hồi khi hết hạn mức; (c) điện thoại thật.
 
 **Còn nợ**
-- [ ] Chọn nhà cung cấp Valhalla + điền `VALHALLA_ROUTE_URL`/`VALHALLA_API_KEY` trên Render; đo thật hạn mức/độ trễ và ghi lại tại đây.
+- [ ] Đã chọn Stadia Maps và đo (xem trên). **Người dùng tự điền trên Render** (agent không có quyền vào Render): `VALHALLA_ROUTE_URL=https://api.stadiamaps.com/route/v1`
+  và `VALHALLA_API_KEY=<khoá Stadia>`; sau đó thử xe máy trên bản deploy rồi ghi kết quả ở đây.
+- [ ] Xử lý giới hạn chu vi `exclude_polygons` 10 km (chỉ gửi vùng gần tuyến) và phà (loại tuyến có phà hoặc đặt `use_ferry` thấp).
 - [x] ETA của commander theo phương tiện — **xong (2026-12-20)**: `estimateEtaMinutes` + `ROUTE_PROFILE_SPEED_KMH` (ô tô 40, xe máy 35, đi bộ 5 km/h) ở
   `route-profile.ts`; `GisService.findNearestTeams` không còn tự tính ETA trong SQL mà tính ở TypeScript theo `vehicle` từng đội, và **ép
   `distance_meters`/`eta_minutes` về số** (trước đó là chuỗi của driver pg — khớp đúng `docs/api-contract.md`); `RescueTeamsService.updateLocation`
@@ -2311,6 +2330,7 @@ NestJS, không nằm trong build/CI của dự án); chi tiết + số liệu đ
 
 ---
 
+*Phiên bản: 2.36.0 — Cập nhật: 2026-12-24 (Mục 15.44 — đã gọi Stadia Maps Valhalla thật: xe máy tránh cao tốc Liên Khương–Prenn, độ trễ ~120–150 ms; phát hiện giới hạn tổng chu vi `exclude_polygons` 10 km và phà bị coi là đường)*
 *Phiên bản: 2.35.0 — Cập nhật: 2026-12-24 (Mục 15.45 bổ sung — tự sinh ảnh AI cùng nội dung ảnh thiên tai thật bằng VAE SD/SDXL + SD-Turbo img2img; kéo lại +7…8 điểm bắt ảnh cháy AI nhưng vẫn thấp hơn nhiều so với khi chưa thêm ảnh thiên tai thật → giữ nguyên mô hình đóng gói)*
 *Phiên bản: 2.34.0 — Cập nhật: 2026-12-21 (Mục 15.45 bổ sung — gom ảnh thiên tai thật từ nguồn mở có giấy phép; phép đối chứng cho thấy thêm ảnh thật mà thiếu ảnh AI cùng chủ đề làm bắt ảnh cháy AI tụt 57% → 15% nên giữ nguyên mô hình đóng gói)*
 *Phiên bản: 2.33.0 — Cập nhật: 2026-12-20 (Mục 15.45 — bộ phát hiện ảnh AI chạy cục bộ `ml/ai-detector`: CLIP + hồi quy logistic, dịch vụ FastAPI khớp hợp đồng `HttpAiImageDetector`, đo trung thực (A)/(B)/(C): bắt chỉ 19% ảnh của bộ sinh đời mới → bản nền, chưa đủ tin cậy)*
