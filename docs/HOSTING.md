@@ -10,7 +10,8 @@
 ## 0. Thứ tự triển khai (Render + Vercel)
 
 **Trước khi bắt đầu:**
-- Xác nhận đã chạy `gis/12-create-sos-images.sql` và `gis/13-create-push-subscriptions.sql` trên
+- Xác nhận đã chạy ĐỦ mọi file `gis/*.sql` theo thứ tự số, gồm `gis/14`–`gis/19` (thiếu 14, 17, 18, 19 thì đăng nhập, báo cáo hoặc
+  chọn phương tiện lỗi 500), trong đó có `gis/12-create-sos-images.sql` và `gis/13-create-push-subscriptions.sql`, trên
   Supabase (thiếu thì ảnh SOS / thông báo đẩy trả 500).
 - Mật khẩu 3 tài khoản demo (CLAUDE.md Mục 12) trên DB thật không còn là `demo1234` — chạy lại
   `gis/06-seed-demo-users.sql` hoặc đặt mật khẩu mới trước buổi demo.
@@ -41,6 +42,7 @@ Biến môi trường (Environment):
 | `FRONTEND_URL` | Tạm để `https://example.com`, điền đúng ở Bước 3 |
 | `SMS_DRY_RUN` | `true` |
 | `ORS_API_KEY` | key OpenRouteService |
+| `VALHALLA_ROUTE_URL`, `VALHALLA_API_KEY` | (tuỳ chọn) tuyến xe máy: `https://api.stadiamaps.com/route/v1` + key Stadia. Trống → xe máy dùng ORS xấp xỉ |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | khoá mới + `mailto:<email nhóm>` |
 | `TILE_PROXY_USER_AGENT` | (tuỳ chọn) chỉ cần khi bật proxy tile — VD `ten-ung-dung/1.0 (mailto:<email nhóm>)` |
 | `GEOCODE_USER_AGENT` | (tuỳ chọn) User-Agent gửi Nominatim khi tra tên đường; trống → dùng `TILE_PROXY_USER_AGENT` |

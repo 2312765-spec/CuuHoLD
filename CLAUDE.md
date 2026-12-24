@@ -1579,7 +1579,10 @@ Chốt: FE **Vercel**, BE **Render free + ping** `/api/health` 5 phút/lần, t�
   IP Render thấy có thể là IP Vercel (cùng lớp lỗi trên) và Render free 0,1 CPU dùng chung với SOS.
 
 **Kiểm chứng:** BE eslint sạch, 219/219 unit, 25/25 e2e (trừ `app.e2e-spec.ts` cần DB, đỏ sẵn), build sạch; FE build sạch.
-**Còn nợ:** [ ] deploy thật + chạy HOSTING.md Mục 3 (bước 1–9), ghi kết quả vào đây.
+**Còn nợ:** [ ] deploy thật + chạy HOSTING.md Mục 3 (bước 1–9), ghi kết quả vào đây. — **Một phần (2026-12-24, backend trên tài khoản
+Render mới):** build/start đúng lệnh ở HOSTING.md, `/api/health` `database: up`, 3 tài khoản demo đăng nhập được, tạo SOS → tự giao đội → chỉ huy
+và đội cùng thấy → huỷ không phạt, `gis/17–19` có hiệu lực. Bẫy gặp lại đúng như HOSTING.md: chuỗi `db.<ref>.supabase.co` → `ENETUNREACH`,
+đổi sang Session pooler là chạy. Chưa kiểm frontend và bước 7 (IP sau proxy).
 
 ### 15.29 Proxy tile qua backend, cờ mặc định tắt (2026-11-25)
 
@@ -2269,7 +2272,7 @@ NestJS, không nằm trong build/CI của dự án); chi tiết + số liệu đ
   (FastAPI): `POST /detect` nhận byte ảnh thô + `Authorization: Bearer`, trả `{ "ai_probability": 0..1 }` — đúng hợp
   đồng của `HttpAiImageDetector`; `GET /health`. Mỗi lần suy luận xếp hàng 1 luồng, ảnh ≤ 5 MB.
 - **Nối vào backend:** `AI_IMAGE_DETECTOR_URL=http://127.0.0.1:8088/detect`, `AI_IMAGE_DETECTOR_KEY` (cùng giá trị
-  `DETECTOR_API_KEY` của dịch vụ), `AI_IMAGE_DETECTOR_THRESHOLD=0.634`. **Đã chạy thử đầu-cuối:** dịch vụ thật + mô hình
+  `DETECTOR_API_KEY` của dịch vụ), `AI_IMAGE_DETECTOR_THRESHOLD=0.626` (bản 2026-12-20 là 0.634). **Đã chạy thử đầu-cuối:** dịch vụ thật + mô hình
   thật + chính lớp `HttpAiImageDetector` của backend (ts-node) cho điểm đúng; khoá sai → `score: null` (không bao giờ
   thành "sạch"); 401/415/422/413 đúng như thiết kế. **Chưa** thử trên Render/Vercel và chưa thử với ảnh chụp bằng app.
 - **Dữ liệu (tải qua Hugging Face, lưu NGOÀI repo; `data/`, `cache/` bị `.gitignore`):** thật = ImageNet 3500
@@ -2329,6 +2332,19 @@ NestJS, không nằm trong build/CI của dự án); chi tiết + số liệu đ
   Mã mới: `group_ablation` (tổng quát hoá `real_group_ablation`, nhóm thêm có thể là ảnh AI), `ablate.py --config`.
   127 test, ruff sạch. `requirements.txt` thêm `diffusers`/`transformers`/`accelerate` (chỉ cho script sinh ảnh).
 
+**Bổ sung 2026-12-24 (chiều) — bug cấu hình CLIP + bản nhẹ chạy bằng Node (`ml/ai-detector/lite/`).**
+- **Bug thật:** mô hình 2026-12-20 ghép trọng số CLIP `openai` với hàm kích hoạt GELU (`ViT-B-32`), trong khi trọng số đó cần
+  QuickGELU. open_clip chỉ in cảnh báo, không báo lỗi. Lộ ra khi so với bản ONNX chính thức (lệch 0,11 mỗi chiều; đúng cấu hình thì 3e-6).
+  Sửa: `ViT-B-32-quickgelu`, `check_backbone()` từ chối ghép nhầm, huấn luyện lại trên đúng bộ ảnh cũ. Số đo gần như không đổi:
+  (A) AUC 0,969 bắt 84%; (C) AUC 0,80 bắt **19%**; (B) COCO 0,3%, FloodNet 5,8%, Places365 41,3%, ImageNet 36,8%. Ngưỡng mới **0,626**.
+  Các thí nghiệm v5/v6/đa tầng ở trên đo trước khi sửa.
+- **Bản nhẹ:** Node ≥ 20 + `onnxruntime-node` + `sharp`, không cần Python/PyTorch. Bấm đúp `chay-ai.bat` trên Windows; lần đầu tải thân CLIP
+  352 MB (ghim phiên bản + sha256). Có trang thả ảnh xem phần trăm (`/`, chỉ chấm cho chính máy đang chạy) và `POST /detect` cùng hợp đồng với
+  backend. `src/image.js` tự viết phép co ảnh theo thuật toán Pillow nên điểm **trùng khít bản Python** (125 ảnh, lệch 0). Bản nén int8 89 MB bị
+  loại: vector chỉ giống 0,94. RAM ~730 MB nên **không chạy được trên Render Free** (512 MB).
+- Nối vào web trên Render: laptop chạy bản nhẹ + `cloudflared tunnel`, rồi đặt `AI_IMAGE_DETECTOR_*` (`lite/README.md`). ⚠️ Chưa thử qua đường hầm thật
+  và chưa thử trên Windows; mới thử lớp `HttpAiImageDetector` của backend gọi thẳng bản nhẹ (8 ảnh cùng lúc 1,7 giây).
+
 **Còn nợ:**
 - [ ] **Việc đầu tiên: ảnh AI về thiên tai (lũ, cháy, sạt lở) từ NHIỀU công cụ** (ChatGPT, Gemini, Midjourney, Grok…,
   `data/fake/<tên>/`) — phải có TRƯỚC khi dùng thêm ảnh thiên tai thật, nếu không mô hình tệ hơn (xem bổ sung 2026-12-21).
@@ -2364,6 +2380,11 @@ Phương tiện thứ 4: `boat`, giao diện ghi **"Đường biển"** (ngườ
 **Kiểm chứng:** BE 758 unit + 127 e2e, FE 649 test, eslint/tsc/build sạch cả hai; bản `dist` đọc được file dữ liệu. Chromium (390×844, API giả nhưng tuyến do `WaterwayService`
 của `dist` tính trên dữ liệu thật): Phan Thiết → Phú Quý 102 km / ~7 giờ, Cát Tiên → hạ lưu Sông Đồng Nai 39,5 km, hồ Tuyền Lâm 4,2 km, hồ Xuân Hương 1,4 km.
 
+**Đo trên Render Free thật (2026-12-24, backend deploy lại trên tài khoản mới):** tuyến thuỷ ĐẦU TIÊN sau khi khởi động mất
+**10,8 giây** (0,1 CPU dựng đồ thị; máy dev chỉ ~0,1 giây) — quá 8 giây chờ của `http.ts`, và dựng một lượt làm đứng cả server. Các
+lượt sau 0,4–0,7 giây. Sửa: `WaterwayService.onApplicationBootstrap` dựng sẵn ở nền, `WaterGraph.create` chạy từng lát 8 ms rồi nhường
+event loop. ⚠️ Bản sửa này CHƯA đo lại trên Render.
+
 **Giới hạn — nói thẳng khi bảo vệ:**
 - Đây là đường trên BẢN ĐỒ, không phải luồng chạy tàu: không có độ sâu, dòng chảy, ghềnh, cầu thấp, thời tiết biển. Đập/thác **chưa có trên OSM** thì app không biết.
 - **Không mô phỏng vùng ngập lũ**: đường/ruộng bị ngập mà xuồng đi được không có trong dữ liệu — chỉ có sông, hồ, biển cố định.
@@ -2376,6 +2397,8 @@ của `dist` tính trên dữ liệu thật): Phan Thiết → Phú Quý 102 km 
 
 ---
 
+*Phiên bản: 2.38.0 — Cập nhật: 2026-12-24 (Mục 15.45 — sửa CLIP ghép nhầm hàm kích hoạt + huấn luyện lại, bản nhẹ của bộ phát hiện ảnh AI chạy bằng Node; Mục 15.28 — bật Stadia, thông báo đẩy, Turnstile trên bản deploy)*
+*Phiên bản: 2.37.2 — Cập nhật: 2026-12-24 (Mục 15.46 — dựng sẵn đồ thị đường thuỷ lúc khởi động, chia nhỏ để không đứng server; Mục 15.28 — kết quả deploy backend thật)*
 *Phiên bản: 2.37.1 — Cập nhật: 2026-12-24 (Mục 15.46 — giao diện đổi chữ "Xuồng" thành "Đường biển")*
 *Phiên bản: 2.37.0 — Cập nhật: 2026-12-24 (Mục 15.46 — tuyến đường thuỷ cho xuồng/ca nô: A* tự viết trên dữ liệu sông/hồ/biển OSM, cắt tại đập/thác, migration `gis/19`; Mục 15.44 — sửa giới hạn chu vi vùng né 10 km của Stadia và loại phà khỏi tuyến đường bộ)*
 *Phiên bản: 2.36.0 — Cập nhật: 2026-12-24 (Mục 15.44 — đã gọi Stadia Maps Valhalla thật: xe máy tránh cao tốc Liên Khương–Prenn, độ trễ ~120–150 ms; phát hiện giới hạn tổng chu vi `exclude_polygons` 10 km và phà bị coi là đường)*

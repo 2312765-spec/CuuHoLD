@@ -1,8 +1,8 @@
 {
-  "threshold": 0.6340973973274232,
+  "threshold": 0.62624329328537,
   "meta": {
-    "version": "ViT-B-32-20261220-5432823f",
-    "backbone": "ViT-B-32",
+    "version": "ViT-B-32-quickgelu-20261224-5432823f",
+    "backbone": "ViT-B-32-quickgelu",
     "pretrained": "openai",
     "crop_mode": "resize",
     "feature_set": "final",
@@ -13,6 +13,6 @@
       "real": 7605,
       "fake": 4233
     },
-    "created_utc": "2026-12-20T16:49:15+00:00"
+    "created_utc": "2026-12-24T12:37:17+00:00"
   }
 }

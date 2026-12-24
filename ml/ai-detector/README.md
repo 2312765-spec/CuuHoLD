@@ -26,18 +26,24 @@ Hợp đồng nằm ở `backend/src/hazard-reports/verification/ai-detection.ts
 
   Báo cáo còn có "AUC chỉ-từ-kích-thước": cao nghĩa là tập dữ liệu lệch và số liệu không đáng tin.
 
-## Kết quả đo thật (2026-12-20) — ĐỌC TRƯỚC KHI TIN ĐIỂM SỐ
+## Bản nhẹ chạy bằng Node (`lite/`)
+
+Cùng mô hình, điểm trùng với bản Python, có trang thả ảnh vào xem phần trăm và chạy được bằng cách bấm đúp trên
+Windows. Dùng bản này để demo hoặc nối vào web: xem `lite/README.md`. Huấn luyện lại xong nhớ chạy
+`python -m scripts.export_lite`.
+
+## Kết quả đo thật (2026-12-24) — ĐỌC TRƯỚC KHI TIN ĐIỂM SỐ
 
 Mô hình đóng gói sẵn ở `artifacts/model/` (CLIP ViT-B/32 + hồi quy logistic, đặc trưng 512 chiều, ngưỡng gợi ý
-0.634). Dữ liệu: 7605 ảnh thật (ImageNet 3500, Places365 2000, COCO 1500, FloodNet UAV 605) và 4233 ảnh AI (7 bộ
+0.626). Dữ liệu: 7605 ảnh thật (ImageNet 3500, Places365 2000, COCO 1500, FloodNet UAV 605) và 4233 ảnh AI (7 bộ
 GenImage 2022–23 × 500, cộng 7 bộ sinh đời mới SDXL-Turbo, SDXL, SD 1.5, FLUX.1/2/3, Z-Image-Turbo, 64–120 ảnh mỗi
 bộ, 768 px). Toàn bộ chạy trên CPU, không GPU.
 
 | Câu hỏi | Kết quả | Đọc thế nào |
 |---|---|---|
-| (A) bỏ từng bộ sinh ảnh, AUC trung bình | 0.966 (bắt 82% ở FPR 5%) | **Lạc quan giả** với bộ đời mới: bộ cùng họ còn trong tập huấn luyện |
-| **(C) bộ sinh ảnh đời mới chưa từng thấy** | **AUC 0.81, chỉ bắt 19% ở FPR 5%** | Con số trung thực. FLUX.x và Z-Image-Turbo chỉ bắt 10–15%; SD 1.5/SDXL/SDXL-Turbo bắt 27–33% |
-| (B) báo động nhầm, nguồn thật lạ | COCO 0.6% · FloodNet UAV 8.9% · Places365 28.9% · ImageNet 40.4% | Ảnh thật *lớn* (COCO, UAV) ổn; ảnh thật *nhỏ* (256 px, ≤ 500 px) bị gắn cờ oan nhiều |
+| (A) bỏ từng bộ sinh ảnh, AUC trung bình | 0.969 (bắt 84% ở FPR 5%) | **Lạc quan giả** với bộ đời mới: bộ cùng họ còn trong tập huấn luyện |
+| **(C) bộ sinh ảnh đời mới chưa từng thấy** | **AUC 0.80, chỉ bắt 19% ở FPR 5%** | Con số trung thực. FLUX.x và Z-Image-Turbo chỉ bắt 7–12%; SD 1.5/SDXL/SDXL-Turbo bắt 24–35% |
+| (B) báo động nhầm, nguồn thật lạ | COCO 0.3% · FloodNet UAV 5.8% · Places365 41.3% · ImageNet 36.8% | Ảnh thật *lớn* (COCO, UAV) ổn; ảnh thật *nhỏ* (256 px, ≤ 500 px) bị gắn cờ oan nhiều |
 | Lối tắt kích thước | AUC 0.94 | Chỉ cần nhìn kích thước ảnh đã đoán được nhãn: một phần điểm số đến từ đây |
 
 Chi tiết từng bộ sinh ảnh: `artifacts/model/report.json`. **Kết luận trung thực: đây là bản nền (baseline) để
@@ -45,6 +51,12 @@ chứng minh dây chuyền chạy thông suốt, CHƯA đủ tin cậy làm bộ
 nhưng bỏ lọt phần lớn ảnh từ công cụ mới, và có thể gắn cờ oan ảnh thật độ phân giải thấp. Vì backend chỉ dùng điểm
 làm *cờ cảnh báo* cho quản trị viên (không tự duyệt/từ chối), việc dùng thử là an toàn, nhưng đừng coi
 "không có cờ" là "ảnh thật".
+
+⚠️ **Sửa cấu hình ngày 2026-12-24.** Bản 2026-12-20 ghép trọng số CLIP của OpenAI với hàm kích hoạt GELU, trong khi
+trọng số đó cần QuickGELU; open_clip chỉ cảnh báo chứ không báo lỗi. Phát hiện khi đối chiếu với bản ONNX chính thức.
+Đã đổi sang `ViT-B-32-quickgelu`, chặn cấu hình ghép nhầm và huấn luyện lại trên đúng bộ ảnh cũ: số đo gần như không đổi
+(A 0,966 → 0,969; C 0,81 → 0,80), nhưng điểm giờ khớp mọi bản CLIP chuẩn. Các thí nghiệm bên dưới (đa tầng, v5, v6, sinh
+cặp ảnh) đo TRƯỚC khi sửa, chưa đo lại hết.
 
 Đã thử và **không** cứu được: (1) đặc trưng nhiều tầng của CLIP (`--feature-set multilayer`): (A) tốt hơn
 (0.977) nhưng (B) tệ hơn (Places365 57%) và (C) tương đương (AUC 0.84, bắt 18%); (2) nén JPEG ngẫu nhiên ảnh AI
@@ -90,7 +102,7 @@ Tức mô hình học lối tắt ngữ nghĩa "cảnh cháy/lũ ⇒ ảnh thậ
 bắt 21%; (B) mọi nguồn thiên tai thật ≤ 1,7% (trừ `fire_smoke_web` 94%). Nó học được ảnh cháy của FLUX nhưng không có
 lý do để khái quát sang ảnh thiên tai của Midjourney/ChatGPT/Gemini.
 
-**Quyết định: KHÔNG thay mô hình đóng gói** (`artifacts/model/` vẫn là bản 2026-12-20). Cái giá phải trả của việc hạ
+**Quyết định: KHÔNG thay mô hình đóng gói** (`artifacts/model/` vẫn dùng bộ ảnh của bản 2026-12-20). Cái giá phải trả của việc hạ
 cờ oan trên ảnh thiên tai thật (từ ~3% xuống ~0%) là bỏ lọt thêm ảnh thiên tai do AI tạo — sai hướng với mục đích
 của bộ phát hiện. Bản v5 chỉ để đối chiếu, **đừng triển khai**.
 

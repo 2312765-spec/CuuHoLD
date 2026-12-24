@@ -1,7 +1,7 @@
 """Bước 1+2: quét thư mục dữ liệu, chuẩn hoá ảnh như app, trích đặc trưng CLIP, ghi file .npz.
 
     python -m scripts.extract_features --data data --out cache/features.npz \
-        --backbone ViT-B-32 --pretrained openai
+        --backbone ViT-B-32-quickgelu --pretrained openai
 
 `--pretrained` là tên thẻ của open_clip (ví dụ "openai") hoặc ĐƯỜNG DẪN tới file trọng số đã tải
 sẵn (dùng khi máy không truy cập được Hugging Face).
@@ -21,7 +21,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--out", type=Path, default=Path("cache/features.npz"))
-    ap.add_argument("--backbone", default="ViT-B-32")
+    ap.add_argument("--backbone", default="ViT-B-32-quickgelu")
     ap.add_argument("--pretrained", default="openai")
     ap.add_argument("--crop-mode", choices=["resize", "native"], default="resize",
                     help="resize = CLIP mặc định; native = cắt 224x224 giữa theo điểm ảnh gốc")

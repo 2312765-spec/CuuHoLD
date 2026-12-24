@@ -31,6 +31,28 @@ const TU = { lat: 11.001, lng: 108.0 }; // cách sông ~111 m
 const DEN = { lat: 11.0, lng: 108.04 }; // ngay trên mặt nước
 
 describe('WaterwayService', () => {
+  it('server vừa khởi động là dựng sẵn đồ thị — người hỏi đầu tiên không phải chờ', async () => {
+    const service = new FakeWaterwayService([DATA]);
+    service.onApplicationBootstrap();
+    expect(service.reads).toBe(1);
+
+    const route = await service.route({ from: TU, to: DEN, detailed: false });
+
+    expect(route).not.toBeNull();
+    expect(service.reads).toBe(1);
+  });
+
+  it('dựng sẵn bị lỗi → server vẫn chạy, lần hỏi sau tự đọc lại', async () => {
+    const service = new FakeWaterwayService([new Error('hỏng'), DATA]);
+    service.onApplicationBootstrap();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const route = await service.route({ from: TU, to: DEN, detailed: false });
+
+    expect(route).not.toBeNull();
+    expect(service.reads).toBe(2);
+  });
+
   it('tuyến đã chuẩn hoá: quãng đường gồm cả đoạn đi bộ hai đầu, thời gian = xuồng 15 km/h + đi bộ 5 km/h', async () => {
     const route = await new FakeWaterwayService([DATA]).route({
       from: TU,

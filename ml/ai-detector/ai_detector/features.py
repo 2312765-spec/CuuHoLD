@@ -42,10 +42,16 @@ def native_center_crop(image: Image.Image, size: int = 224) -> Image.Image:
     return img.crop((left, top, left + size, top + size))
 
 
+def check_backbone(model_name: str, pretrained: str) -> None:
+    """Trọng số "openai" cần QuickGELU. Ghép với cấu hình GELU thường, open_clip chỉ cảnh báo rồi trả đặc trưng lệch."""
+    if pretrained == "openai" and not model_name.endswith("-quickgelu"):
+        raise ValueError(f"trọng số openai phải dùng cấu hình {model_name}-quickgelu, không phải {model_name}")
+
+
 class ClipEmbedder:
     def __init__(
         self,
-        model_name: str = "ViT-B-32",
+        model_name: str = "ViT-B-32-quickgelu",
         pretrained: str = "openai",
         device: str = "cpu",
         batch_size: int = 16,
@@ -56,6 +62,7 @@ class ClipEmbedder:
             raise ValueError(f"crop_mode phải là một trong {CROP_MODES}")
         if feature_set not in FEATURE_SETS:
             raise ValueError(f"feature_set phải là một trong {FEATURE_SETS}")
+        check_backbone(model_name, pretrained)
         import open_clip
         import torch
 

@@ -1,11 +1,11 @@
 {
-  "version": "ViT-B-32-20261220-5432823f",
-  "threshold": 0.6340973973274232,
+  "version": "ViT-B-32-quickgelu-20261224-5432823f",
+  "threshold": 0.62624329328537,
   "shortcut_auc": 0.9418345229935483,
   "warnings": [
     "Chỉ nhìn kích thước/dung lượng ảnh đã đoán được nhãn (AUC 0.94): tập dữ liệu lệch giữa ảnh thật và ảnh AI nên mô hình có thể học lối tắt, số liệu không đáng tin. Hãy cân bằng kích thước/nguồn giữa hai lớp.",
-    "Gặp nguồn ảnh THẬT chưa từng thấy (real:imagenet), mô hình gắn cờ nhầm 40% ảnh thật (mục tiêu 5%). Ảnh hiện trường thật của người dân là một miền như vậy: KHÔNG nên triển khai khi chưa thêm ảnh thật thuộc miền đó và đo lại.",
-    "Với bộ sinh ảnh đời mới chưa từng thấy (fake:flux1_schnell, fake:flux2_klein, fake:flux3_klein, fake:sd15_modern, fake:sdxl_base, fake:sdxl_turbo, fake:z_image_turbo) mô hình chỉ bắt được 19% ảnh AI khi chấp nhận gắn cờ nhầm 5% ảnh thật (AUC 0.81). Công cụ sinh ảnh mới hơn dữ liệu huấn luyện sẽ lọt phần lớn — cần huấn luyện lại định kỳ với ảnh từ các công cụ người dùng thật sự dùng."
+    "Gặp nguồn ảnh THẬT chưa từng thấy (real:places365), mô hình gắn cờ nhầm 41% ảnh thật (mục tiêu 5%). Ảnh hiện trường thật của người dân là một miền như vậy: KHÔNG nên triển khai khi chưa thêm ảnh thật thuộc miền đó và đo lại.",
+    "Với bộ sinh ảnh đời mới chưa từng thấy (fake:flux1_schnell, fake:flux2_klein, fake:flux3_klein, fake:sd15_modern, fake:sdxl_base, fake:sdxl_turbo, fake:z_image_turbo) mô hình chỉ bắt được 19% ảnh AI khi chấp nhận gắn cờ nhầm 5% ảnh thật (AUC 0.80). Công cụ sinh ảnh mới hơn dữ liệu huấn luyện sẽ lọt phần lớn — cần huấn luyện lại định kỳ với ảnh từ các công cụ người dùng thật sự dùng."
   ],
   "data": {
     "n_real": 7605,
@@ -37,158 +37,158 @@
       {
         "held_out_fake": "fake:adm",
         "n_fake": 500,
-        "auc": 0.962746298487837,
-        "tpr_at_target_fpr": 0.8008
+        "auc": 0.9753006706114398,
+        "tpr_at_target_fpr": 0.8696
       },
       {
         "held_out_fake": "fake:biggan",
         "n_fake": 500,
-        "auc": 0.9750020249835636,
-        "tpr_at_target_fpr": 0.8584
+        "auc": 0.9651205522682446,
+        "tpr_at_target_fpr": 0.7848
       },
       {
         "held_out_fake": "fake:flux1_schnell",
         "n_fake": 64,
-        "auc": 0.9851976495726495,
-        "tpr_at_target_fpr": 0.90625
+        "auc": 0.9872230440499672,
+        "tpr_at_target_fpr": 0.9125
       },
       {
         "held_out_fake": "fake:flux2_klein",
         "n_fake": 119,
-        "auc": 0.9866120807297278,
-        "tpr_at_target_fpr": 0.934453781512605
+        "auc": 0.9872587141365421,
+        "tpr_at_target_fpr": 0.9495798319327731
       },
       {
         "held_out_fake": "fake:flux3_klein",
         "n_fake": 110,
-        "auc": 0.9872715318869165,
+        "auc": 0.987388679696372,
         "tpr_at_target_fpr": 0.94
       },
       {
         "held_out_fake": "fake:glide",
         "n_fake": 500,
-        "auc": 0.9804711637080866,
-        "tpr_at_target_fpr": 0.8904
+        "auc": 0.9831014858645627,
+        "tpr_at_target_fpr": 0.9052
       },
       {
         "held_out_fake": "fake:midjourney",
         "n_fake": 500,
-        "auc": 0.9071406180144641,
-        "tpr_at_target_fpr": 0.5272
+        "auc": 0.9023186850756083,
+        "tpr_at_target_fpr": 0.5328
       },
       {
         "held_out_fake": "fake:sd15",
         "n_fake": 500,
-        "auc": 0.9417588165680473,
-        "tpr_at_target_fpr": 0.6764
+        "auc": 0.9531863247863248,
+        "tpr_at_target_fpr": 0.7276
       },
       {
         "held_out_fake": "fake:sd15_modern",
         "n_fake": 120,
-        "auc": 0.9806866096866098,
-        "tpr_at_target_fpr": 0.9066666666666666
+        "auc": 0.9862816129739208,
+        "tpr_at_target_fpr": 0.9483333333333334
       },
       {
         "held_out_fake": "fake:sdxl_base",
         "n_fake": 80,
-        "auc": 0.9968083497698883,
+        "auc": 0.9963763971071663,
         "tpr_at_target_fpr": 1.0
       },
       {
         "held_out_fake": "fake:sdxl_turbo",
         "n_fake": 120,
-        "auc": 0.9925393381547227,
-        "tpr_at_target_fpr": 0.9866666666666667
+        "auc": 0.995126671049748,
+        "tpr_at_target_fpr": 0.9916666666666667
       },
       {
         "held_out_fake": "fake:vqdm",
         "n_fake": 500,
-        "auc": 0.926845154503616,
-        "tpr_at_target_fpr": 0.6104
+        "auc": 0.9319064299802762,
+        "tpr_at_target_fpr": 0.6316
       },
       {
         "held_out_fake": "fake:wukong",
         "n_fake": 500,
-        "auc": 0.916065641025641,
-        "tpr_at_target_fpr": 0.5572
+        "auc": 0.9349084286653517,
+        "tpr_at_target_fpr": 0.6496
       },
       {
         "held_out_fake": "fake:z_image_turbo",
         "n_fake": 120,
-        "auc": 0.9804507999123383,
-        "tpr_at_target_fpr": 0.9083333333333333
+        "auc": 0.9821402586017971,
+        "tpr_at_target_fpr": 0.925
       }
     ],
-    "mean_auc": 0.9656854340717221,
-    "mean_tpr_at_target_fpr": 0.821655032012805,
+    "mean_auc": 0.9691169967762373,
+    "mean_tpr_at_target_fpr": 0.8405914165666267,
     "target_fpr": 0.05
   },
   "real_domain_holdout": [
     {
       "held_out_real": "real:coco",
       "n": 1500,
-      "flagged_fraction": 0.006
+      "flagged_fraction": 0.0033333333333333335
     },
     {
       "held_out_real": "real:floodnet_uav",
       "n": 605,
-      "flagged_fraction": 0.08925619834710743
+      "flagged_fraction": 0.05785123966942149
     },
     {
       "held_out_real": "real:imagenet",
       "n": 3500,
-      "flagged_fraction": 0.4037142857142857
+      "flagged_fraction": 0.3677142857142857
     },
     {
       "held_out_real": "real:places365",
       "n": 2000,
-      "flagged_fraction": 0.289
+      "flagged_fraction": 0.413
     }
   ],
-  "worst_real_domain_flagged": 0.4037142857142857,
+  "worst_real_domain_flagged": 0.413,
   "oof_real_false_alarm_at_threshold": 0.049967126890203814,
   "new_generator_holdout": {
     "generators": [
       {
         "generator": "fake:flux1_schnell",
         "n": 64,
-        "auc": 0.7334648257725181,
-        "tpr_at_target_fpr": 0.109375
+        "auc": 0.724724687705457,
+        "tpr_at_target_fpr": 0.09375
       },
       {
         "generator": "fake:flux2_klein",
         "n": 119,
-        "auc": 0.7879966187658495,
-        "tpr_at_target_fpr": 0.15126050420168066
+        "auc": 0.7600340333372008,
+        "tpr_at_target_fpr": 0.1092436974789916
       },
       {
         "generator": "fake:flux3_klein",
         "n": 110,
-        "auc": 0.7577526746757517,
-        "tpr_at_target_fpr": 0.1
+        "auc": 0.7329675452752377,
+        "tpr_at_target_fpr": 0.07272727272727272
       },
       {
         "generator": "fake:sd15_modern",
         "n": 120,
-        "auc": 0.8511483673022135,
-        "tpr_at_target_fpr": 0.325
+        "auc": 0.8759051062897217,
+        "tpr_at_target_fpr": 0.35
       },
       {
         "generator": "fake:sdxl_base",
         "n": 80,
-        "auc": 0.8866042077580539,
-        "tpr_at_target_fpr": 0.275
+        "auc": 0.8553895463510848,
+        "tpr_at_target_fpr": 0.2375
       },
       {
         "generator": "fake:sdxl_turbo",
         "n": 120,
-        "auc": 0.8598356344510191,
-        "tpr_at_target_fpr": 0.26666666666666666
+        "auc": 0.8843271970195048,
+        "tpr_at_target_fpr": 0.31666666666666665
       },
       {
         "generator": "fake:z_image_turbo",
         "n": 120,
-        "auc": 0.79376506684199,
+        "auc": 0.77997150997151,
         "tpr_at_target_fpr": 0.11666666666666667
       }
     ],
@@ -201,8 +201,8 @@
       "fake:vqdm",
       "fake:wukong"
     ],
-    "mean_auc": 0.810081056509628,
-    "mean_tpr_at_target_fpr": 0.19199554821928771,
+    "mean_auc": 0.8019028037071024,
+    "mean_tpr_at_target_fpr": 0.18522204336279965,
     "target_fpr": 0.05
   },
   "note": "Chỉ số đo bằng cách giữ lại nguyên một bộ sinh ảnh + một nguồn ảnh thật mỗi lượt. Ảnh app thu bằng camera điện thoại sẽ khác phân phối ảnh trong tập huấn luyện — phải đo lại trên ảnh chụp thật trong app trước khi tin vào ngưỡng."
