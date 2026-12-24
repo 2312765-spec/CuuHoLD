@@ -20,14 +20,25 @@ export interface RouteProfileSpec {
 }
 
 export const ROUTE_PROFILE_SPECS: Record<RouteProfile, RouteProfileSpec> = {
-  car: { orsProfile: 'driving-car', avoidFeatures: [], approximate: false },
-  foot: { orsProfile: 'foot-walking', avoidFeatures: [], approximate: false },
+  // "ferries" cho MỌI phương tiện: phà phụ thuộc lịch chạy/thời tiết, không phải đường bộ đội cứu hộ đi được ngay
+  // (VD đảo Phú Quý ↔ Phan Thiết). Tài liệu ORS ghi dùng được cho driving-* và foot-*, chưa thử với key thật →
+  // RoutingService có đường lùi khi ORS từ chối.
+  car: {
+    orsProfile: 'driving-car',
+    avoidFeatures: ['ferries'],
+    approximate: false,
+  },
+  foot: {
+    orsProfile: 'foot-walking',
+    avoidFeatures: ['ferries'],
+    approximate: false,
+  },
   // ORS (bản miễn phí) không có profile xe máy. Xấp xỉ: đường ô tô nhưng tránh cao tốc (xe máy bị cấm vào,
   // Lâm Đồng có cao tốc Liên Khương – Prenn…). Hệ quả cần nói thẳng: không dùng được các lối nhỏ xe máy đi
   // được mà ô tô không đi được, và thời gian tính theo tốc độ ô tô.
   motorcycle: {
     orsProfile: 'driving-car',
-    avoidFeatures: ['highways'],
+    avoidFeatures: ['highways', 'ferries'],
     approximate: true,
   },
 };

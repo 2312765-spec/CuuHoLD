@@ -21,7 +21,10 @@ import type {
   NormalizedRoute,
   RouteInstruction,
 } from './route.types';
-import { ValhallaClient } from './valhalla/valhalla.client';
+import {
+  ValhallaAvoidLimitError,
+  ValhallaClient,
+} from './valhalla/valhalla.client';
 
 export type { RouteInstruction };
 
@@ -108,6 +111,16 @@ function isOrsNoRoute(e: unknown): boolean {
   );
 }
 
+// ORS trả 400 mã 2003 khi một tham số có giá trị profile đó không nhận (đã gặp thật: "highways" với foot-walking).
+function isOrsInvalidParameter(e: unknown): boolean {
+  const response = (
+    e as {
+      response?: { status?: number; data?: { error?: { code?: unknown } } };
+    }
+  )?.response;
+  return response?.status === 400 && response.data?.error?.code === 2003;
+}
+
 interface OrsStep {
   instruction: string;
   distance: number;
@@ -159,6 +172,8 @@ function buildOrsOptions(
 @Injectable()
 export class RoutingService {
   private readonly logger = new Logger(RoutingService.name);
+  // Profile ORS đã từ chối tham số tránh phà — nhớ lại để không tốn 2 lượt gọi cho mỗi tuyến.
+  private readonly ferryOptionRejected = new Set<string>();
 
   constructor(
     private config: ConfigService,
@@ -356,7 +371,8 @@ export class RoutingService {
         });
         return { route, approximate: false };
       } catch (e: unknown) {
-        state.valhallaFailed = true;
+        // Vượt giới hạn vùng cảnh báo ≠ dịch vụ hỏng: lượt thử lại KHÔNG né vẫn dùng được Valhalla.
+        state.valhallaFailed = !(e instanceof ValhallaAvoidLimitError);
         const message = e instanceof Error ? e.message : String(e);
         this.logger.warn(
           `Valhalla lỗi — lùi về OpenRouteService (xe máy xấp xỉ): ${message}`,
@@ -385,6 +401,7 @@ export class RoutingService {
     avoidPolygons: AvoidPolygons | null,
     detailed: boolean,
     profile: RouteProfile,
+    skipFerryOption = false,
   ): Promise<OrsResponse | null> {
     const apiKey = this.config.get<string>('ORS_API_KEY');
     if (!apiKey) {
@@ -394,7 +411,11 @@ export class RoutingService {
     }
     // Tra từ danh sách trắng — profile (tên ORS) đi vào ĐƯỜNG DẪN URL nên không bao giờ lấy từ chuỗi client gửi.
     const spec = ROUTE_PROFILE_SPECS[profile];
-    const options = buildOrsOptions(avoidPolygons, spec.avoidFeatures);
+    const avoidFeatures =
+      skipFerryOption || this.ferryOptionRejected.has(spec.orsProfile)
+        ? spec.avoidFeatures.filter((f) => f !== 'ferries')
+        : spec.avoidFeatures;
+    const options = buildOrsOptions(avoidPolygons, avoidFeatures);
     try {
       const res = await axios.post<OrsResponse>(
         `${ORS_BASE_URL}/${spec.orsProfile}/geojson`,
@@ -442,6 +463,22 @@ export class RoutingService {
       return res.data;
     } catch (e: unknown) {
       if (isOrsNoRoute(e)) return null;
+      if (isOrsInvalidParameter(e) && avoidFeatures.includes('ferries')) {
+        this.logger.warn(
+          `ORS từ chối tham số tránh phà cho ${spec.orsProfile} — gọi lại không kèm`,
+        );
+        const retried = await this.requestOrsRoute(
+          from,
+          to,
+          avoidPolygons,
+          detailed,
+          profile,
+          true,
+        );
+        // Chỉ nhớ khi gọi lại THÀNH CÔNG: mã 2003 cũng có thể do tham số khác, đừng tắt oan việc tránh phà.
+        this.ferryOptionRejected.add(spec.orsProfile);
+        return retried;
+      }
       const message = e instanceof Error ? e.message : String(e);
       this.logger.warn(`OpenRouteService error: ${message}`);
       throw new ServiceUnavailableException(

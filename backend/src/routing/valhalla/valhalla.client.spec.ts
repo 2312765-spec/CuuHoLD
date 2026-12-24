@@ -1,7 +1,7 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
-import { ValhallaClient } from './valhalla.client';
+import { ValhallaAvoidLimitError, ValhallaClient } from './valhalla.client';
 import type { AvoidPolygons } from '../route.types';
 
 jest.mock('axios');
@@ -414,6 +414,154 @@ describe('ValhallaClient', () => {
         .catch((e: Error) => e);
 
       expect((err as Error).message).not.toContain('khoa-bi-mat');
+    });
+  });
+});
+
+// Giới hạn tổng chu vi exclude_polygons 10.000 m + phà — cả hai phát hiện khi gọi Stadia Maps thật (Mục 15.44).
+describe('ValhallaClient — vượt giới hạn chu vi vùng cảnh báo', () => {
+  // Vùng vuông cạnh ~2,2 km (chu vi ~8,8 km): 2 vùng là vượt hạn mức, mỗi lượt chỉ gửi được 1.
+  function square(lat: number, lng: number, half = 0.01): number[][] {
+    return [
+      [lng - half, lat - half],
+      [lng + half, lat - half],
+      [lng + half, lat + half],
+      [lng - half, lat + half],
+      [lng - half, lat - half],
+    ];
+  }
+  const NEAR = square(11.945, 108.47);
+  const FAR = square(11.945, 108.6);
+  const AVOID_TWO: AvoidPolygons = {
+    type: 'MultiPolygon',
+    coordinates: [[FAR], [NEAR]],
+  };
+  const okThrough = (points: [number, number][]) => ({
+    data: {
+      trip: {
+        summary: { length: 5, time: 600, has_ferry: false },
+        legs: [{ shape: encode(points) }],
+      },
+    },
+  });
+  const CLEAR = okThrough([
+    [11.94, 108.44],
+    [11.95, 108.45],
+  ]);
+  const THROUGH_FAR = okThrough([
+    [11.94, 108.44],
+    [11.99, 108.5],
+    [11.945, 108.6],
+    [11.95, 108.45],
+  ]);
+  const THROUGH_NEAR = okThrough([
+    [11.94, 108.44],
+    [11.945, 108.47],
+    [11.95, 108.45],
+  ]);
+  const bodyOf = (i: number): Record<string, unknown> =>
+    (axiosMock.post.mock.calls[i] as [string, Record<string, unknown>])[1];
+  const go = () =>
+    new ValhallaClient(buildConfig(CONFIGURED)).route({
+      from: FROM,
+      to: TO,
+      avoidPolygons: AVOID_TWO,
+      detailed: false,
+    });
+
+  beforeEach(() => {
+    axiosMock.post.mockReset();
+  });
+
+  it('chỉ gửi vùng gần tuyến; tuyến trả về không cắt vùng bị bỏ → dùng luôn, 1 lượt gọi', async () => {
+    axiosMock.post.mockResolvedValue(CLEAR);
+
+    const r = await go();
+
+    expect(r?.distance_meters).toBe(5000);
+    expect(axiosMock.post).toHaveBeenCalledTimes(1);
+    expect(bodyOf(0).exclude_polygons).toEqual([NEAR]);
+  });
+
+  it('tuyến cắt vùng bị bỏ → thử lại MỘT lần, ưu tiên gửi đúng vùng đó', async () => {
+    axiosMock.post
+      .mockResolvedValueOnce(THROUGH_FAR)
+      .mockResolvedValueOnce(CLEAR);
+
+    const r = await go();
+
+    expect(r?.distance_meters).toBe(5000);
+    expect(axiosMock.post).toHaveBeenCalledTimes(2);
+    expect(bodyOf(1).exclude_polygons).toEqual([FAR]);
+  });
+
+  it('thử lại vẫn cắt một vùng bị bỏ → ValhallaAvoidLimitError, KHÔNG trả tuyến xuyên cảnh báo mà không báo', async () => {
+    axiosMock.post
+      .mockResolvedValueOnce(THROUGH_FAR)
+      .mockResolvedValueOnce(THROUGH_NEAR);
+
+    await expect(go()).rejects.toThrow(ValhallaAvoidLimitError);
+    expect(axiosMock.post).toHaveBeenCalledTimes(2);
+  });
+
+  it('vùng bị cắt quá lớn, không cách nào gửi được → báo ngay, không gọi lượt thứ hai vô ích', async () => {
+    axiosMock.post.mockResolvedValue(THROUGH_NEAR);
+    const huge = square(11.945, 108.47, 0.03);
+
+    await expect(
+      new ValhallaClient(buildConfig(CONFIGURED)).route({
+        from: FROM,
+        to: TO,
+        avoidPolygons: { type: 'MultiPolygon', coordinates: [[huge]] },
+        detailed: false,
+      }),
+    ).rejects.toThrow(ValhallaAvoidLimitError);
+    expect(axiosMock.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('máy chủ vẫn báo vượt giới hạn (error_code 167) → ValhallaAvoidLimitError', async () => {
+    axiosMock.post.mockRejectedValue(valhallaError(400, 167));
+
+    await expect(go()).rejects.toThrow(ValhallaAvoidLimitError);
+  });
+});
+
+describe('ValhallaClient — phà không phải đường bộ', () => {
+  const withFerry = (hasFerry: boolean) => ({
+    data: {
+      trip: {
+        ...VALHALLA_OK.data.trip,
+        summary: { length: 110.4, time: 13740, has_ferry: hasFerry },
+      },
+    },
+  });
+  const go = () =>
+    new ValhallaClient(buildConfig(CONFIGURED)).route({
+      from: FROM,
+      to: TO,
+      avoidPolygons: null,
+      detailed: false,
+    });
+
+  beforeEach(() => {
+    axiosMock.post.mockReset();
+  });
+
+  it('tuyến có đoạn đi phà (đảo Phú Quý ↔ đất liền) → null = không có đường bộ', async () => {
+    axiosMock.post.mockResolvedValue(withFerry(true));
+    await expect(go()).resolves.toBeNull();
+  });
+
+  it('has_ferry=false → vẫn là tuyến bình thường', async () => {
+    axiosMock.post.mockResolvedValue(withFerry(false));
+    await expect(go()).resolves.toMatchObject({ distance_meters: 110400 });
+  });
+
+  it('xin máy chủ hạn chế dùng phà khi còn đường bộ khác', async () => {
+    axiosMock.post.mockResolvedValue(withFerry(false));
+    await go();
+    expect(sent().body.costing_options).toEqual({
+      motorcycle: { use_ferry: 0 },
     });
   });
 });

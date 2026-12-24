@@ -23,10 +23,10 @@ describe('ROUTE_PROFILE_SPECS (phương tiện → profile OpenRouteService)', (
     expect(DEFAULT_ROUTE_PROFILE).toBe('car');
   });
 
-  it('ô tô → driving-car, không loại trừ gì thêm, không phải ước tính', () => {
+  it('ô tô → driving-car, chỉ tránh phà, không phải ước tính', () => {
     expect(ROUTE_PROFILE_SPECS.car).toEqual({
       orsProfile: 'driving-car',
-      avoidFeatures: [],
+      avoidFeatures: ['ferries'],
       approximate: false,
     });
   });
@@ -34,7 +34,7 @@ describe('ROUTE_PROFILE_SPECS (phương tiện → profile OpenRouteService)', (
   it('đi bộ → foot-walking, KHÔNG gửi avoid_features của xe (ORS từ chối "highways" cho profile đi bộ)', () => {
     expect(ROUTE_PROFILE_SPECS.foot).toEqual({
       orsProfile: 'foot-walking',
-      avoidFeatures: [],
+      avoidFeatures: ['ferries'],
       approximate: false,
     });
   });
@@ -42,7 +42,7 @@ describe('ROUTE_PROFILE_SPECS (phương tiện → profile OpenRouteService)', (
   it('xe máy → ORS không có profile xe máy: dùng đường ô tô nhưng tránh cao tốc (xe máy cấm vào), đánh dấu là ước tính', () => {
     expect(ROUTE_PROFILE_SPECS.motorcycle).toEqual({
       orsProfile: 'driving-car',
-      avoidFeatures: ['highways'],
+      avoidFeatures: ['highways', 'ferries'],
       approximate: true,
     });
   });

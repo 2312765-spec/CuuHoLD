@@ -5,7 +5,10 @@ import {
 import axios from 'axios';
 import { ConfigService } from '@nestjs/config';
 import { RoutingService } from './routing.service';
-import type { ValhallaClient } from './valhalla/valhalla.client';
+import {
+  ValhallaAvoidLimitError,
+  type ValhallaClient,
+} from './valhalla/valhalla.client';
 import type { GisService } from '../gis/gis.service';
 import type { HazardsService } from '../hazards/hazards.service';
 
@@ -340,9 +343,9 @@ describe('RoutingService', () => {
 
       const [, body] = axiosMock.post.mock.calls[0] as [
         string,
-        { options?: unknown },
+        { options?: { avoid_polygons?: unknown } },
       ];
-      expect(body.options).toBeUndefined();
+      expect(body.options?.avoid_polygons).toBeUndefined();
     });
 
     // Bản deploy thật (12/2026): 1 cảnh báo sạt lở 200 m nằm ngay trên đường ra của đội khiến ORS báo
@@ -416,10 +419,10 @@ describe('RoutingService', () => {
 
         expect(axiosMock.post).toHaveBeenCalledTimes(2);
         const [first, second] = axiosMock.post.mock.calls.map(
-          (c) => c[1] as { options?: unknown },
+          (c) => c[1] as { options?: { avoid_polygons?: unknown } },
         );
-        expect(first.options).toBeDefined(); // lần 1: né vùng cảnh báo
-        expect(second.options).toBeUndefined(); // lần 2: không né
+        expect(first.options?.avoid_polygons).toBeDefined(); // lần 1: né vùng cảnh báo
+        expect(second.options?.avoid_polygons).toBeUndefined(); // lần 2: không né
         expect(route.distance_meters).toBe(5040);
         expect(route.duration_seconds).toBe(456);
         expect(route.crosses_hazard).toBe(true);
@@ -579,7 +582,8 @@ describe('RoutingService', () => {
     const teamOf = (body: { coordinates: number[][] }) =>
       Math.round((body.coordinates[0][1] - 11.9) / 0.01);
     const hasAvoid = (body: { options?: unknown }) =>
-      body.options !== undefined;
+      (body.options as { avoid_polygons?: unknown } | undefined)
+        ?.avoid_polygons !== undefined;
 
     const build = (avoid: typeof AVOID | null) =>
       new RoutingService(
@@ -764,33 +768,35 @@ describe('RoutingService — phương tiện di chuyển', () => {
     axiosMock.post.mockResolvedValue(ORS_OK);
   });
 
-  it('không truyền profile → ô tô (driving-car), không gửi avoid_features, kết quả ghi rõ profile=car', async () => {
+  it('không truyền profile → ô tô (driving-car), chỉ tránh phà, kết quả ghi rõ profile=car', async () => {
     const r = await build().findRoute(11.94, 108.44, 11.95, 108.45);
 
     expect(sent().url).toContain('/driving-car/geojson');
-    expect(sent().body.options).toBeUndefined();
+    expect(sent().body.options).toEqual({ avoid_features: ['ferries'] });
     expect(r.profile).toBe('car');
     expect(r.profile_approximate).toBeUndefined();
   });
 
-  it('đi bộ → foot-walking, không gửi avoid_features, profile=foot', async () => {
+  it('đi bộ → foot-walking, chỉ tránh phà, profile=foot', async () => {
     const r = await build().findRoute(11.94, 108.44, 11.95, 108.45, {
       profile: 'foot',
     });
 
     expect(sent().url).toContain('/foot-walking/geojson');
-    expect(sent().body.options).toBeUndefined();
+    expect(sent().body.options).toEqual({ avoid_features: ['ferries'] });
     expect(r.profile).toBe('foot');
     expect(r.profile_approximate).toBeUndefined();
   });
 
-  it('xe máy → đường ô tô nhưng avoid_features=["highways"], đánh dấu profile_approximate', async () => {
+  it('xe máy → đường ô tô nhưng avoid_features=["highways","ferries"], đánh dấu profile_approximate', async () => {
     const r = await build().findRoute(11.94, 108.44, 11.95, 108.45, {
       profile: 'motorcycle',
     });
 
     expect(sent().url).toContain('/driving-car/geojson');
-    expect(sent().body.options).toEqual({ avoid_features: ['highways'] });
+    expect(sent().body.options).toEqual({
+      avoid_features: ['highways', 'ferries'],
+    });
     expect(r.profile).toBe('motorcycle');
     expect(r.profile_approximate).toBe(true);
   });
@@ -802,8 +808,59 @@ describe('RoutingService — phương tiện di chuyển', () => {
 
     expect(sent().body.options).toEqual({
       avoid_polygons: AVOID,
-      avoid_features: ['highways'],
+      avoid_features: ['highways', 'ferries'],
     });
+  });
+
+  // Tham số "ferries" chỉ mới đối chiếu tài liệu ORS, chưa thử với key thật — sai thì MỌI tuyến hỏng, nên phải có đường lùi.
+  it('ORS từ chối tham số (400 mã 2003) → gọi lại không kèm "ferries"; các lượt sau của phương tiện đó không gửi nữa', async () => {
+    const badParam = Object.assign(new Error('400'), {
+      response: { status: 400, data: { error: { code: 2003 } } },
+    });
+    axiosMock.post.mockRejectedValueOnce(badParam);
+    const service = build();
+    const go = () =>
+      service.findRoute(11.94, 108.44, 11.95, 108.45, {
+        profile: 'motorcycle',
+      });
+
+    await expect(go()).resolves.toMatchObject({ profile: 'motorcycle' });
+    expect(axiosMock.post).toHaveBeenCalledTimes(2);
+    expect(sent(1).body.options).toEqual({ avoid_features: ['highways'] });
+
+    await go();
+    expect(axiosMock.post).toHaveBeenCalledTimes(3);
+    expect(sent(2).body.options).toEqual({ avoid_features: ['highways'] });
+  });
+
+  it('gọi lại mà vẫn 2003 (nguyên nhân là tham số KHÁC) → không tắt oan việc tránh phà ở lượt sau', async () => {
+    const badParam = Object.assign(new Error('400'), {
+      response: { status: 400, data: { error: { code: 2003 } } },
+    });
+    axiosMock.post
+      .mockRejectedValueOnce(badParam)
+      .mockRejectedValueOnce(badParam);
+    const service = build();
+
+    await expect(
+      service.findRoute(11.94, 108.44, 11.95, 108.45),
+    ).rejects.toThrow(ServiceUnavailableException);
+    await service.findRoute(11.94, 108.44, 11.95, 108.45);
+
+    expect(sent(2).body.options).toEqual({ avoid_features: ['ferries'] });
+  });
+
+  it('lỗi 400 khác (hoặc vẫn bị từ chối sau khi bỏ "ferries") → 503 như cũ, không lặp vô hạn', async () => {
+    axiosMock.post.mockRejectedValue(
+      Object.assign(new Error('400'), {
+        response: { status: 400, data: { error: { code: 2003 } } },
+      }),
+    );
+
+    await expect(
+      build().findRoute(11.94, 108.44, 11.95, 108.45),
+    ).rejects.toThrow(ServiceUnavailableException);
+    expect(axiosMock.post).toHaveBeenCalledTimes(2);
   });
 
   it('đi bộ + có vùng cảnh báo → vẫn né vùng cảnh báo (sạt lở chặn cả người đi bộ)', async () => {
@@ -812,7 +869,10 @@ describe('RoutingService — phương tiện di chuyển', () => {
     });
 
     expect(sent().url).toContain('/foot-walking/geojson');
-    expect(sent().body.options).toEqual({ avoid_polygons: AVOID });
+    expect(sent().body.options).toEqual({
+      avoid_polygons: AVOID,
+      avoid_features: ['ferries'],
+    });
   });
 
   it('xe máy: không có đường tránh cảnh báo → thử lại KHÔNG né cảnh báo nhưng VẪN tránh cao tốc', async () => {
@@ -829,9 +889,11 @@ describe('RoutingService — phương tiện di chuyển', () => {
 
     expect(sent(0).body.options).toEqual({
       avoid_polygons: AVOID,
-      avoid_features: ['highways'],
+      avoid_features: ['highways', 'ferries'],
     });
-    expect(sent(1).body.options).toEqual({ avoid_features: ['highways'] });
+    expect(sent(1).body.options).toEqual({
+      avoid_features: ['highways', 'ferries'],
+    });
     expect(r.crosses_hazard).toBe(true);
     expect(r.profile).toBe('motorcycle');
   });
@@ -849,7 +911,7 @@ describe('RoutingService — phương tiện di chuyển', () => {
     await build().estimateTravel(11.94, 108.44, 11.95, 108.45, null);
 
     expect(sent().url).toContain('/driving-car/geojson');
-    expect(sent().body.options).toBeUndefined();
+    expect(sent().body.options).toEqual({ avoid_features: ['ferries'] });
   });
 });
 
@@ -1096,6 +1158,23 @@ describe('RoutingService — xe máy qua Valhalla', () => {
     axiosMock.post.mockResolvedValue(ORS_OK);
   });
 
+  it('Valhalla không gửi hết được vùng cảnh báo → lượt đó dùng ORS (né được tất cả), nhưng KHÔNG coi Valhalla là hỏng: lượt thử lại không né vẫn dùng Valhalla', async () => {
+    const v = fakeValhalla();
+    v.route
+      .mockRejectedValueOnce(new ValhallaAvoidLimitError())
+      .mockResolvedValueOnce(VALHALLA_ROUTE);
+    axiosMock.post.mockRejectedValueOnce(noRoute()); // ORS: né hết thì không có đường
+
+    const r = await build(v, AVOID).findRoute(11.94, 108.44, 11.95, 108.45, {
+      profile: 'motorcycle',
+    });
+
+    expect(v.route).toHaveBeenCalledTimes(2);
+    expect(r.distance_meters).toBe(3500);
+    expect(r.crosses_hazard).toBe(true);
+    expect(r.profile_approximate).toBeUndefined();
+  });
+
   it('xe máy + đã cấu hình Valhalla → dùng Valhalla (không gọi ORS), kết quả là tuyến xe máy thật, KHÔNG gắn cờ ước tính', async () => {
     const v = fakeValhalla();
 
@@ -1146,7 +1225,7 @@ describe('RoutingService — xe máy qua Valhalla', () => {
       { options?: { avoid_features?: string[] } },
     ];
     expect(url).toContain('/driving-car/');
-    expect(body.options?.avoid_features).toEqual(['highways']);
+    expect(body.options?.avoid_features).toEqual(['highways', 'ferries']);
     expect(r).toMatchObject({
       profile: 'motorcycle',
       profile_approximate: true,
