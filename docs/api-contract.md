@@ -578,9 +578,9 @@ Tìm đội cứu hộ `available` gần một toạ độ (PostGIS `ST_DWithin`
 }
 ```
 `eta_minutes` là ước tính thô theo đường CHIM BAY, không phải routing thật; tính theo `vehicle` của từng đội (ô tô 40, xe máy 35,
-đi bộ 5 km/h — `ROUTE_PROFILE_SPEED_KMH`; đội chưa có phương tiện tính như ô tô). `distance_meters`/`eta_minutes` là SỐ (không còn là
+đi bộ 5, xuồng 15 km/h — `ROUTE_PROFILE_SPEED_KMH`; đội chưa có phương tiện tính như ô tô). `distance_meters`/`eta_minutes` là SỐ (không còn là
 chuỗi của driver pg). Sự kiện socket `team:location-updated` có `estimatedArrival` tính cùng công thức, theo phương tiện của đội.
-`vehicle` (`car` | `motorcycle` | `foot`, từ 2026-12-20, CLAUDE.md Mục 15.44) là phương tiện đội đã đăng ký — để biết đội
+`vehicle` (`car` | `motorcycle` | `foot` | `boat`, CLAUDE.md Mục 15.44, 15.46) là phương tiện đội đã đăng ký — để biết đội
 đi bằng gì; chọn đội tự động dùng đúng giá trị này khi tính thời gian đi thật.
 
 ### GET /api/gis/sos-heatmap
@@ -635,7 +635,7 @@ Role: `rescuer`. Tuyến đường bộ THẬT từ vị trí rescuer tới nạ
 | `fromLng` | ✅ | -180..180 |
 | `toLat` | ✅ | -90..90 — vị trí nạn nhân |
 | `toLng` | ✅ | -180..180 |
-| `profile` | ❌ | Phương tiện: `car` (ô tô, mặc định) \| `motorcycle` (xe máy — **xấp xỉ**) \| `foot` (đi bộ). Giá trị khác → `400`. Xem "Phương tiện" bên dưới |
+| `profile` | ❌ | Phương tiện: `car` (ô tô, mặc định) \| `motorcycle` (xe máy — **xấp xỉ**) \| `foot` (đi bộ) \| `boat` (xuồng/ca nô — đường thuỷ). Giá trị khác → `400`. Xem "Phương tiện" bên dưới |
 
 **200 OK**
 ```json
@@ -645,7 +645,9 @@ Role: `rescuer`. Tuyến đường bộ THẬT từ vị trí rescuer tới nạ
     "distance_meters": 1626,
     "duration_seconds": 145,
     "profile": "car",            // phương tiện tuyến được tính cho
-    "profile_approximate": true, // optional — CHỈ có với "motorcycle": tuyến/thời gian chỉ là ước tính
+    "profile_approximate": true, // optional — xe máy chưa có Valhalla, và MỌI tuyến "boat": chỉ là ước tính
+    "access_start_meters": 520,  // optional — CHỈ "boat": quãng đưa xuồng ra mặt nước (không nằm trong geometry)
+    "access_end_meters": 780,    // optional — CHỈ "boat": quãng từ chỗ cập bờ tới nạn nhân
     "geometry": [[11.94, 108.44], [11.941, 108.441]],
     "instructions": [{ "text": "Rẽ phải vào Trần Phú", "distance_meters": 500 }],
     "crosses_hazard": true,   // optional — CHỈ có khi không có đường nào tránh được vùng cảnh báo chặn đường (xem dưới)
@@ -681,11 +683,11 @@ là ràng buộc CỨNG: nếu các vùng chặn cắt hết lối ra/vào của
 xanh liền, không vẽ tuyến thay thế (cũng không né vùng đó) và ghi rõ "xuyên vùng cảnh báo" ở chú thích bản
 đồ + thẻ nhiệm vụ. `503` giờ chỉ còn khi chính lần thử không né cũng không có tuyến.
 
-**Phương tiện (`profile`, từ 2026-12-20, CLAUDE.md Mục 15.43).** Tên `car`/`motorcycle`/`foot` là tên phía app, backend
+**Phương tiện (`profile`, từ 2026-12-20, CLAUDE.md Mục 15.43).** Tên `car`/`motorcycle`/`foot`/`boat` là tên phía app, backend
 tự đổi sang profile OpenRouteService từ một bảng cố định (client không chọn được tên profile ORS):
 `car` → `driving-car`; `foot` → `foot-walking`; `motorcycle` → `driving-car` kèm `options.avoid_features: ["highways"]`
 (ORS không có profile xe máy; xấp xỉ = đường ô tô tránh cao tốc, nên có thể bỏ sót lối nhỏ xe máy đi được và thời gian tính theo
-tốc độ ô tô — vì vậy response có `profile_approximate: true`). Vùng cảnh báo đỏ áp dụng cho cả 3 phương tiện. Chọn đội tự động và
+tốc độ ô tô — vì vậy response có `profile_approximate: true`). Vùng cảnh báo đỏ áp dụng cho cả 3 phương tiện đường bộ. Chọn đội tự động và
 `GET /api/sos/:id/team-route` giờ tính theo phương tiện ĐỘI đã đăng ký (`PATCH /api/rescue-teams/:id/vehicle`, Mục 4).
 
 **Xe máy đúng nghĩa qua Valhalla (từ 2026-12-20, CLAUDE.md Mục 15.44).** Khi `VALHALLA_ROUTE_URL` được cấu hình, tuyến
@@ -693,6 +695,18 @@ tốc độ ô tô — vì vậy response có `profile_approximate: true`). Vùn
 response KHÔNG có `profile_approximate`; vùng cảnh báo đỏ truyền qua `exclude_polygons`. Chưa cấu hình, hoặc Valhalla lỗi/hết hạn
 mức → tự lùi về ORS như mô tả trên (kèm `profile_approximate: true`). Valhalla không có tiếng Việt, nên `instructions[].text`
 của tuyến xe máy do backend tự sinh theo loại bước rẽ (VD "Rẽ phải vào Đường Vòng").
+Máy chủ Stadia giới hạn TỔNG CHU VI các vùng né ≤ 10 km: backend chỉ gửi các vùng gần tuyến nhất trong hạn mức, rồi tự kiểm
+tuyến trả về có cắt vùng nào đã bỏ ra không (có thì gọi lại kèm vùng đó; vẫn không được thì lùi về ORS).
+
+**Phà không phải đường bộ (từ 2026-12-24).** Tuyến `car`/`motorcycle`/`foot` không đi phà: ORS nhận thêm
+`options.avoid_features: ["ferries"]`, tuyến Valhalla có `has_ferry` bị coi là không có đường (VD Phan Thiết → đảo Phú Quý → `503`).
+
+**Đường thuỷ `boat` (từ 2026-12-24, CLAUDE.md Mục 15.46).** Backend tự tìm đường (A*) trên dữ liệu sông, hồ, biển đóng gói sẵn —
+không gọi dịch vụ ngoài, không cần `ORS_API_KEY`. Khác đường bộ:
+- `geometry` chỉ là phần trên mặt nước; `distance_meters`/`duration_seconds` ĐÃ gồm hai quãng `access_*_meters` (đường chim bay).
+- Không kiểm ranh giới tỉnh (nạn nhân có thể ở ngoài khơi) và không né cảnh báo chặn đường bộ → không bao giờ có `crosses_hazard`.
+- Không có tuyến thay thế; luôn có `profile_approximate: true` (bản đồ không biết mực nước, dòng chảy, ghềnh đá, cầu thấp).
+- `503` khi một đầu cách mặt nước > 2 km, hoặc hai mặt nước không thông nhau (đập, thác). KHÔNG lùi sang đường bộ.
 
 ### GET /api/hazards
 Cảnh báo/chặn đường đang hoạt động (sạt lở, cây đổ, ngập lụt, nguy hiểm khác). Mọi role đã
@@ -862,7 +876,8 @@ Role: `rescuer`, `commander`.
 `lat`/`lng` có thể là `null` nếu đội chưa từng gửi vị trí (`current_location IS NULL`).
 `active_sos_*` (CLAUDE.md 15.41): SOS chưa kết thúc mới nhất giao cho đội — cả 3 là `null` khi đội rảnh.
 `updated_at` đổi cả khi đội gửi GPS lẫn khi đổi trạng thái. `vehicle`
-(`car` | `motorcycle` | `foot`, mặc định `car`) cần migration `gis/18-add-team-vehicle.sql` — **chạy migration TRƯỚC khi
+(`car` | `motorcycle` | `foot` | `boat`, mặc định `car`) cần migration `gis/18-add-team-vehicle.sql` và
+`gis/19-allow-boat-vehicle.sql` (giá trị `boat`) — **chạy migration TRƯỚC khi
 triển khai backend mới**, nếu không các truy vấn đọc cột này lỗi 500.
 
 ### PATCH /api/rescue-teams/:id/location
@@ -885,7 +900,7 @@ Role: `rescuer`, phải là **leader** của đội đó (`403` nếu không ph�
 UUID). Lưu phương tiện của đội lên server để chọn đội tự động (`POST /api/sos`) và đường nạn nhân xem đội tới
 (`GET /api/sos/:id/team-route`) tính đúng phương tiện thay vì mặc định ô tô — CLAUDE.md Mục 15.44.
 
-**Body**: `{ "vehicle": "motorcycle" }` — enum `car | motorcycle | foot`; giá trị khác (hoặc có field lạ) → `400`.
+**Body**: `{ "vehicle": "motorcycle" }` — enum `car | motorcycle | foot | boat` (`boat` cần `gis/19`); giá trị khác (hoặc có field lạ) → `400`.
 
 **200 OK**
 ```json

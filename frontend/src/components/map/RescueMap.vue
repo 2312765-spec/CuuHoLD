@@ -490,6 +490,7 @@ function buildRouteLayer() {
         .addTo(routeLayer)
     } else {
       L.polyline(rt.geometry, { color: '#2563eb', weight: 4 }).addTo(routeLayer)
+      if (rt.profile === 'boat') veDoanLenXuongNuoc(rt, r)
     }
   } else {
     L.polyline(
@@ -509,6 +510,21 @@ function buildRouteLayer() {
     fillOpacity: 1
   })
     .bindTooltip('Vị trí của bạn', { direction: 'top' })
+    .addTo(routeLayer)
+}
+
+// Đường thuỷ chỉ có phần trên mặt nước — nối thêm nét đứt từ chỗ đang đứng ra bến và từ chỗ cập bờ tới nạn nhân, để không
+// ai hiểu nhầm là xuồng tới được tận nơi.
+function veDoanLenXuongNuoc(rt: RouteResult, r: { from: ToaDo; to: ToaDo }): void {
+  const dau = rt.geometry[0]
+  const cuoi = rt.geometry[rt.geometry.length - 1]
+  if (!routeLayer || !dau || !cuoi) return
+  const kieu: L.PolylineOptions = { color: '#1f3d2e', weight: 3, dashArray: '4 7' }
+  L.polyline([[r.from.lat, r.from.lng], dau], kieu)
+    .bindTooltip('Đưa xuồng ra mặt nước', { sticky: true })
+    .addTo(routeLayer)
+  L.polyline([cuoi, [r.to.lat, r.to.lng]], kieu)
+    .bindTooltip('Từ chỗ cập bờ tới nạn nhân', { sticky: true })
     .addTo(routeLayer)
 }
 

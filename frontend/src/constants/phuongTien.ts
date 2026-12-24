@@ -11,7 +11,8 @@ export interface ThongTinPhuongTien {
   // Tốc độ giả định khi KHÔNG có tuyến thật (đường chim bay dự phòng). Ô tô 40 km/h khớp backend
   // GisService.findNearestTeams (SRS F-GIS-01); xe máy/đi bộ là ước lượng thô, giao diện luôn ghi "ước tính".
   tocDoUocTinhKmh: number
-  // true khi backend không có profile đúng phương tiện này (xe máy) → tuyến/thời gian chỉ là xấp xỉ.
+  // true khi tuyến/thời gian chỉ là xấp xỉ: xe máy (có thể phải dùng đường ô tô tránh cao tốc), xuồng (bản đồ không
+  // biết mực nước, dòng chảy, ghềnh đá, cầu thấp).
   uocTinh: boolean
   // Giá trị `travelmode` của Google Maps URL (link dự phòng); null = để mặc định (lái xe).
   googleTravelMode: 'two-wheeler' | 'walking' | null
@@ -41,6 +42,15 @@ export const DANH_SACH_PHUONG_TIEN: readonly ThongTinPhuongTien[] = [
     tocDoUocTinhKmh: 5,
     uocTinh: false,
     googleTravelMode: 'walking'
+  },
+  {
+    id: 'boat',
+    nhan: 'Xuồng',
+    nhanTuyen: 'đường thuỷ (ước tính)',
+    tocDoUocTinhKmh: 15,
+    uocTinh: true,
+    // Google Maps không dẫn đường thuỷ. Chỉ dùng khi app không có GPS (RescuerView) → mở chỉ đường bộ mặc định.
+    googleTravelMode: null
   }
 ]
 
@@ -62,5 +72,6 @@ export function thongTinPhuongTien(id: RouteProfile): ThongTinPhuongTien {
 export function nhanDuongDiCuaDoi(profile: RouteProfile | undefined, uocTinh: boolean): string {
   if (profile === 'foot') return 'Đội đi bộ'
   if (profile === 'motorcycle') return uocTinh ? 'Đội đi xe máy (ước tính)' : 'Đội đi xe máy'
+  if (profile === 'boat') return 'Đội đi xuồng (ước tính)'
   return 'Theo đường bộ'
 }

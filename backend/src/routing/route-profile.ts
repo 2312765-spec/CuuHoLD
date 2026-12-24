@@ -1,9 +1,12 @@
-// Phương tiện di chuyển của tuyến đường (CLAUDE.md Mục 15.43). Tên phía app (`car`/`motorcycle`/`foot`)
+// Phương tiện di chuyển của tuyến đường (CLAUDE.md Mục 15.43). Tên phía app (`car`/`motorcycle`/`foot`/`boat`)
 // KHÁC tên profile của OpenRouteService — client chỉ được chọn trong danh sách này, còn tên profile ORS
 // (đi vào ĐƯỜNG DẪN URL gọi ORS) luôn tra từ bảng bên dưới, KHÔNG BAO GIỜ ghép từ chuỗi client gửi.
 
-export const ROUTE_PROFILES = ['car', 'motorcycle', 'foot'] as const;
+export const ROUTE_PROFILES = ['car', 'motorcycle', 'foot', 'boat'] as const;
 export type RouteProfile = (typeof ROUTE_PROFILES)[number];
+// Phương tiện đi đường bộ, tính bằng OpenRouteService/Valhalla. `boat` (xuồng/ca nô) đi đường thuỷ, tính bằng
+// WaterwayService (Mục 15.46) — kiểu tách riêng để trình biên dịch chặn việc gửi nhầm "boat" cho ORS.
+export type LandProfile = Exclude<RouteProfile, 'boat'>;
 
 // Mặc định giữ đúng hành vi cũ (mọi nơi chưa biết phương tiện — chọn đội tự động, đường nạn nhân xem —
 // đều tính theo ô tô).
@@ -19,7 +22,7 @@ export interface RouteProfileSpec {
   approximate: boolean;
 }
 
-export const ROUTE_PROFILE_SPECS: Record<RouteProfile, RouteProfileSpec> = {
+export const ROUTE_PROFILE_SPECS: Record<LandProfile, RouteProfileSpec> = {
   // "ferries" cho MỌI phương tiện: phà phụ thuộc lịch chạy/thời tiết, không phải đường bộ đội cứu hộ đi được ngay
   // (VD đảo Phú Quý ↔ Phan Thiết). Tài liệu ORS ghi dùng được cho driving-* và foot-*, chưa thử với key thật →
   // RoutingService có đường lùi khi ORS từ chối.
@@ -54,11 +57,13 @@ export function isRouteProfile(value: unknown): value is RouteProfile {
 
 // Tốc độ giả định (km/h) để ước tính thời gian từ KHOẢNG CÁCH CHIM BAY khi chưa có tuyến thật (danh sách đội gợi ý
 // cho chỉ huy, thời gian đến trong sự kiện vị trí đội). Ô tô 40 km/h là con số cũ của SRS F-GIS-01; xe máy/đi bộ là
-// ước lượng thô. PHẢI khớp frontend/src/constants/phuongTien.ts (`tocDoUocTinhKmh`) — có test khoá ở phuongTien.spec.ts.
+// ước lượng thô. Xuồng 15 km/h: xuồng máy chở người trên sông
+// có vật cản, chậm hơn nhiều so với tốc độ tối đa của ca nô. PHẢI khớp frontend/src/constants/phuongTien.ts (`tocDoUocTinhKmh`) — có test khoá ở phuongTien.spec.ts.
 export const ROUTE_PROFILE_SPEED_KMH: Record<RouteProfile, number> = {
   car: 40,
   motorcycle: 35,
   foot: 5,
+  boat: 15,
 };
 
 // Số phút ước tính đi hết `distanceMeters` mét theo đường chim bay bằng phương tiện `vehicle`, làm tròn phút gần

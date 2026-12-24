@@ -236,7 +236,8 @@ rescue-gis-lamdong/
 │   ├── 10-hazard-reports-and-severity.sql   11-hazard-reports-dedupe.sql
 │   ├── 12-create-sos-images.sql        13-create-push-subscriptions.sql
 │   ├── 14-add-phone-verified.sql       15-add-sos-severity.sql   16-fix-severity-source-check.sql
-│   └── 17-hazard-report-photos.sql     18-add-team-vehicle.sql
+│   ├── 17-hazard-report-photos.sql     18-add-team-vehicle.sql
+│   └── 19-allow-boat-vehicle.sql       (thêm phương tiện 'boat' — Mục 15.46)
 │       (17: nhiều ảnh/báo cáo + cờ xác minh — Mục 15.42; 18: phương tiện của đội — Mục 15.44)
 │      (KHÔNG có gis/queries.sql — SQL PostGIS viết thẳng trong các *.service.ts, có tham số)
 │
@@ -424,9 +425,9 @@ GET    /api/geocode/search               — Tìm địa điểm theo tên, ORS 
 GET    /api/rescue-teams                 — Danh sách đội (rescuer/commander)
 PATCH  /api/rescue-teams/:id/location    — Cập nhật GPS đội, mỗi 30 giây (rescuer)
 PATCH  /api/rescue-teams/:id/status      — Cập nhật trạng thái đội (rescuer)
-PATCH  /api/rescue-teams/:id/vehicle     — Lưu phương tiện của đội car|motorcycle|foot — chọn đội tự động + đường nạn nhân xem tính theo đó (rescuer, leader — Mục 15.38)
+PATCH  /api/rescue-teams/:id/vehicle     — Lưu phương tiện của đội car|motorcycle|foot|boat — chọn đội tự động + đường nạn nhân xem tính theo đó (rescuer, leader — Mục 15.38)
 
-GET    /api/routing/route                — Tuyến đường OpenRouteService theo phương tiện `profile` = car|motorcycle|foot (mặc định car; xe máy: Valhalla nếu có cấu hình, không thì xấp xỉ bằng ORS — Mục 15.37, 15.38), né cảnh báo đỏ; không né được thì đi xuyên + cờ crosses_hazard (rescuer — Mục 15.35)
+GET    /api/routing/route                — Tuyến đường OpenRouteService theo phương tiện `profile` = car|motorcycle|foot|boat (mặc định car; xe máy: Valhalla nếu có cấu hình, không thì xấp xỉ bằng ORS — Mục 15.43, 15.44; boat: đường thuỷ, A* tự viết — Mục 15.46), né cảnh báo đỏ; không né được thì đi xuyên + cờ crosses_hazard (rescuer — Mục 15.35)
 
 GET    /api/hazards                      — Cảnh báo đang hoạt động (JWT)
 GET    /api/hazards/all                  — Mọi cảnh báo, gồm đã gỡ (commander)
@@ -2223,10 +2224,18 @@ Máy chủ Valhalla công cộng (nếu dùng) không có SLA, điều khoản c
   - ⚠️ **Giới hạn `exclude_polygons`: tổng CHU VI các vùng ≤ 10.000 m** (`error_code 167`, HTTP 400, "Exceeded maximum circumference for exclude_polygons").
     Đo: 1 vùng r = 200 m / 1000 m ổn, r = 5000 m lỗi; 5 vùng r = 300 m ổn, 20 vùng r = 300 m lỗi. App cho bán kính cảnh báo tới 5000 m (chu vi ~31 km) và cộng dồn
     nhiều cảnh báo đỏ → khi tổng chu vi vượt 10 km, MỌI tuyến xe máy qua Valhalla bị từ chối. Client coi là lỗi dịch vụ (503) nên `RoutingService` lùi về ORS xấp xỉ
-    (có `profile_approximate`) — không mất tuyến nhưng mất tính "đúng nghĩa". **Chưa sửa;** hướng khắc phục: chỉ gửi các vùng nằm gần tuyến (hành lang quanh đường
-    thẳng đầu–cuối) và ghi log `error_code` để biết nguyên nhân.
+    (có `profile_approximate`) — không mất tuyến nhưng mất tính "đúng nghĩa". **Đã sửa (2026-12-24)** — xem "Sửa 2 vấn đề
+    trên" ngay dưới.
   - ⚠️ **Phà được coi là đường:** Phú Quý → Phan Thiết trả 110,4 km / 229 phút, trong đó "Phan Thiết - Phú Quý" 105 km là phà (maneuver type 28). Với cứu hộ đường bộ thì
-    thời gian này không đáng tin (phụ thuộc lịch phà). Chưa xử lý.
+    thời gian này không đáng tin (phụ thuộc lịch phà). **Đã sửa (2026-12-24)**, xem dưới.
+  - **Sửa 2 vấn đề trên (2026-12-24, TDD, đo lại bằng Stadia thật):**
+    (1) `valhalla/exclude-polygons.ts` giữ tổng chu vi ≤ 9.500 m: gửi hết nếu đủ chỗ, không thì ưu tiên vùng gần đường thẳng đầu–cuối. **Vùng bị bỏ ra không được im
+    lặng:** tuyến trả về bị kiểm có cắt vùng nào đã bỏ không; có → gọi lại một lần với các vùng đó ưu tiên trước; vẫn không gửi hết được → `ValhallaAvoidLimitError`, lượt đó
+    dùng ORS (né được tất cả) mà KHÔNG coi Valhalla là hỏng. Đo thật: 50 vùng r = 300 m (trước đây lỗi 167) → 3,3 km / 6 phút, 5 vùng được gửi, tuyến cắt 0 vùng; 2 vùng ngay trên
+    đường + 12 vùng xa → đi vòng 45,4 km, cắt 0/14.
+    (2) Phà: Valhalla gửi `use_ferry: 0` và tuyến có `trip.summary.has_ferry` bị coi là "không có đường bộ" (Phú Quý → Phan Thiết giờ trả `null`); ORS nhận thêm
+    `avoid_features: ["ferries"]` cho cả 3 phương tiện. ⚠️ Tham số ORS này **chưa thử với key ORS thật** (máy làm việc không có key) → có đường lùi: ORS từ chối (400 mã 2003) thì gọi
+    lại không kèm và nhớ cho các lượt sau.
   - **Hạn mức:** phản hồi không có header hạn mức (chỉ `stadia-property`, `stadia-router`) → xem mục "Sử dụng tín dụng" ở trang property Stadia; chưa đọc số credit mỗi
     lượt tốn. Gói Free của Stadia chỉ cho dùng phi thương mại.
 - ⚠️ **Chưa kiểm chứng:** (a) gọi từ máy chủ Render thật (độ trễ từ Render, IP bị chặn không); (b) phản hồi khi hết hạn mức; (c) điện thoại thật.
@@ -2234,7 +2243,8 @@ Máy chủ Valhalla công cộng (nếu dùng) không có SLA, điều khoản c
 **Còn nợ**
 - [ ] Đã chọn Stadia Maps và đo (xem trên). **Người dùng tự điền trên Render** (agent không có quyền vào Render): `VALHALLA_ROUTE_URL=https://api.stadiamaps.com/route/v1`
   và `VALHALLA_API_KEY=<khoá Stadia>`; sau đó thử xe máy trên bản deploy rồi ghi kết quả ở đây.
-- [ ] Xử lý giới hạn chu vi `exclude_polygons` 10 km (chỉ gửi vùng gần tuyến) và phà (loại tuyến có phà hoặc đặt `use_ferry` thấp).
+- [x] Giới hạn chu vi `exclude_polygons` 10 km và phà — **xong (2026-12-24)**, xem trên.
+- [ ] Thử `avoid_features: ["ferries"]` với key ORS thật (log `ORS từ chối tham số tránh phà` là dấu hiệu bị từ chối).
 - [x] ETA của commander theo phương tiện — **xong (2026-12-20)**: `estimateEtaMinutes` + `ROUTE_PROFILE_SPEED_KMH` (ô tô 40, xe máy 35, đi bộ 5 km/h) ở
   `route-profile.ts`; `GisService.findNearestTeams` không còn tự tính ETA trong SQL mà tính ở TypeScript theo `vehicle` từng đội, và **ép
   `distance_meters`/`eta_minutes` về số** (trước đó là chuỗi của driver pg — khớp đúng `docs/api-contract.md`); `RescueTeamsService.updateLocation`
@@ -2328,8 +2338,45 @@ NestJS, không nằm trong build/CI của dự án); chi tiết + số liệu đ
   cùng giao diện `/detect`.
 - [ ] Chưa đo độ trễ suy luận trên máy chủ thật (CPU 4 nhân ~25 ảnh/giây khi trích đặc trưng hàng loạt; 8 giây là hạn của backend).
 
+### 15.46 Tuyến đường thuỷ cho xuồng/ca nô — A* tự viết trên dữ liệu sông, hồ, biển (2026-12-24)
+
+Yêu cầu: "làm thêm tuyến đường thuỷ". Không dịch vụ nào nhóm đang dùng (ORS, Valhalla) có phương tiện xuồng, nên backend **tự tìm đường**.
+Phương tiện thứ 4: `boat` ("Xuồng"). Nhánh `claude/festive-keller-m66jv4`, TDD.
+- **Dữ liệu** `backend/src/routing/waterway/data/lamdong-waterways.json` (539 KB, gzip ~92 KB; `nest-cli.json` `assets` chép sang `dist`), sinh bằng
+  `cd backend && npm run build:waterways` (`scripts/build-waterways.mjs`, ~35 giây). Nguồn: Overture Maps bản 2026-12-16.0, lấy từ OpenStreetMap (ODbL —
+  ghi công OSM đã có ở góc bản đồ). Không sửa tay. Gồm ~2.000 km sông (124 xã + 3 km quanh ranh), 164 hồ ≥ 0,15 km² (lưới 55 m, hồ lớn 110 m), biển
+  (lưới 1,1 km, cách bờ/đảo ≥ ~440 m), 354 chỗ nối sông–hồ–biển. **Bỏ kênh** (mương thuỷ lợi, kênh dẫn vào tua-bin), đoạn ngầm, `boat=no`, sông cạn theo mùa.
+- ⛔ **An toàn: xuồng không bao giờ được chỉ qua đập hay thác.** Sông bị cắt tại 287 đập/tràn/thác. Test vài cặp hồ đều xanh nhưng phép kiểm độc lập **mọi cạnh** vẫn lộ
+  13 cạnh lưới hồ vắt qua thân đập (Đồng Nai 3, Đa M'Bri...) và 19 cạnh sát một thác → ô hồ gần đập giờ bị loại (≥ 3/4 bước lưới), và script **tự kiểm lại
+  toàn bộ cạnh, > 0 cạnh cắt đập thì không ghi file**. Kiểm lại bằng chương trình khác: 294.426 cạnh, 0 cắt đập, 0 sát thác.
+- **Tìm đường** `waterway/water-graph.ts` (thuần, không phụ thuộc Nest): A* với hàng đợi ưu tiên; điểm xuất phát/đích nối vào mặt nước gần nhất ≤ 2 km **của vùng nước thông
+  tới đích** (không mắc vào ao cụt); trên lưới thì kéo thẳng các đoạn nhìn thấy nhau, không lách khe chéo giữa hai mỏm đất. 103 nghìn nút, dựng ~90 ms ở lần hỏi
+  đầu tiên, ~30 MB RAM, mỗi tuyến ≤ 15 ms.
+- **`RoutingService`**: `boat` không cần `ORS_API_KEY`, không kiểm ranh giới tỉnh (nạn nhân ngoài khơi), không né cảnh báo chặn **đường bộ**. Tốc độ giả định 15 km/h trên
+  nước, 5 km/h cho quãng khiêng xuồng/lên bờ. Luôn `profile_approximate: true`. Không có đường thuỷ → `503`, KHÔNG lùi sang đường bộ. Kiểu `LandProfile` chặn gửi nhầm `boat` cho ORS.
+- **Chọn đội tự động**: đội xuồng tính thời gian bằng đường thuỷ, nên khi đường bộ bị chặn hết mà xuồng tới được thì xuồng thắng. Đội xuồng KHÔNG có đường thuỷ → chế độ
+  `no_waterway`, xếp sau cả đội phải xuyên vùng cảnh báo, vẫn giao khi không còn ai (timeline ghi "đội cần đổi phương tiện"). ORS lỗi thì một chuyến xuồng dài không được
+  thắng đội ô tô ở gần chỉ vì là đội duy nhất tính được thời gian.
+- **Frontend**: nút thứ 4 "Xuồng" ở màn hình đội cứu hộ; đường liền là phần trên nước, nét đứt là quãng đưa xuồng ra nước và từ chỗ cập bờ tới nạn nhân; chú thích nói thẳng app
+  không biết mực nước, dòng chảy, ghềnh đá, cầu thấp. Đọc chỉ dẫn từ 150 m (đường bộ 60 m). Nạn nhân thấy "Đội đi xuồng (ước tính)". Thời gian ≥ 90 phút hiện dạng giờ + phút.
+- ⚠️ **Migration `gis/19-allow-boat-vehicle.sql` — cần tự chạy trên Supabase, SAU 18, TRƯỚC khi deploy.** Chưa chạy thì chọn "Xuồng" sẽ báo lỗi khi lưu (3 phương tiện kia không sao).
+
+**Kiểm chứng:** BE 758 unit + 127 e2e, FE 649 test, eslint/tsc/build sạch cả hai; bản `dist` đọc được file dữ liệu. Chromium (390×844, API giả nhưng tuyến do `WaterwayService`
+của `dist` tính trên dữ liệu thật): Phan Thiết → Phú Quý 102 km / ~7 giờ, Cát Tiên → hạ lưu Sông Đồng Nai 39,5 km, hồ Tuyền Lâm 4,2 km, hồ Xuân Hương 1,4 km.
+
+**Giới hạn — nói thẳng khi bảo vệ:**
+- Đây là đường trên BẢN ĐỒ, không phải luồng chạy tàu: không có độ sâu, dòng chảy, ghềnh, cầu thấp, thời tiết biển. Đập/thác **chưa có trên OSM** thì app không biết.
+- **Không mô phỏng vùng ngập lũ**: đường/ruộng bị ngập mà xuồng đi được không có trong dữ liệu — chỉ có sông, hồ, biển cố định.
+- Sông hẹp chỉ có trục giữa; nạn nhân ở xa mặt nước > 2 km thì không có tuyến.
+
+**Còn nợ:**
+- [ ] Chưa thử trên điện thoại/xuồng thật; tốc độ 15 km/h là giả định, nên hỏi lực lượng cứu hộ địa phương.
+- [ ] Bản đồ nạn nhân chưa vẽ nét đứt từ chỗ cập bờ tới nạn nhân (màn hình đội cứu hộ có).
+- [ ] Cảnh báo loại "nguy hiểm khác" đặt trên mặt nước chưa được tuyến thuỷ né.
+
 ---
 
+*Phiên bản: 2.37.0 — Cập nhật: 2026-12-24 (Mục 15.46 — tuyến đường thuỷ cho xuồng/ca nô: A* tự viết trên dữ liệu sông/hồ/biển OSM, cắt tại đập/thác, migration `gis/19`; Mục 15.44 — sửa giới hạn chu vi vùng né 10 km của Stadia và loại phà khỏi tuyến đường bộ)*
 *Phiên bản: 2.36.0 — Cập nhật: 2026-12-24 (Mục 15.44 — đã gọi Stadia Maps Valhalla thật: xe máy tránh cao tốc Liên Khương–Prenn, độ trễ ~120–150 ms; phát hiện giới hạn tổng chu vi `exclude_polygons` 10 km và phà bị coi là đường)*
 *Phiên bản: 2.35.0 — Cập nhật: 2026-12-24 (Mục 15.45 bổ sung — tự sinh ảnh AI cùng nội dung ảnh thiên tai thật bằng VAE SD/SDXL + SD-Turbo img2img; kéo lại +7…8 điểm bắt ảnh cháy AI nhưng vẫn thấp hơn nhiều so với khi chưa thêm ảnh thiên tai thật → giữ nguyên mô hình đóng gói)*
 *Phiên bản: 2.34.0 — Cập nhật: 2026-12-21 (Mục 15.45 bổ sung — gom ảnh thiên tai thật từ nguồn mở có giấy phép; phép đối chứng cho thấy thêm ảnh thật mà thiếu ảnh AI cùng chủ đề làm bắt ảnh cháy AI tụt 57% → 15% nên giữ nguyên mô hình đóng gói)*

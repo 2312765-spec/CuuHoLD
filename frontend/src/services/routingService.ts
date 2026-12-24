@@ -10,7 +10,7 @@ import { CONFIG } from '@/config'
 import type { RouteProfile, RouteResult } from '@/types'
 import type { ToaDo } from '@/utils/geo'
 
-// profile: phương tiện (mặc định ô tô). Backend chỉ nhận car | motorcycle | foot, giá trị khác bị 400.
+// profile: phương tiện (mặc định ô tô). Backend chỉ nhận car | motorcycle | foot | boat, giá trị khác bị 400.
 export async function layTuyenDuongThat(
   from: ToaDo,
   to: ToaDo,

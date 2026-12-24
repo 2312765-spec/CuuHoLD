@@ -22,7 +22,7 @@ import SosTimeline from '@/components/sos/SosTimeline.vue'
 import { fetchRescueTeams, capNhatViTriDoi, capNhatPhuongTienDoi } from '@/services/rescueTeamsService'
 import { layTuyenDuongThat } from '@/services/routingService'
 import { layCanhBaoDangHoatDong } from '@/services/hazardsService'
-import { khoangCachMet, etaPhut } from '@/utils/geo'
+import { khoangCachMet, etaPhut, dinhDangKhoangCach, dinhDangPhut } from '@/utils/geo'
 import { docLocal, ghiLocal } from '@/utils/khoLuuTru'
 import {
   DANH_SACH_PHUONG_TIEN,
@@ -312,7 +312,10 @@ const tuyenThatLoi = ref(false)
 // Link Google Maps chỉ hiện khi đường bộ trong app KHÔNG dùng được: khi tuyến thật đã vẽ lên bản đồ
 // thì rescuer không cần (và không bị đẩy sang) app khác. Chưa có GPS lần đầu/đang tải lần đầu thì
 // CHƯA hiện — tránh hiện rồi biến mất sau 1-2 giây khi đường bộ về tới.
-const hienLinkDuPhong = computed(() => !routeThat.value && (gpsLoi.value || tuyenThatLoi.value))
+// Đang đi xuồng mà không có đường thuỷ thì cũng không hiện: Google Maps chỉ dẫn đường bộ, việc cần làm là đổi phương tiện.
+const hienLinkDuPhong = computed(
+  () => !routeThat.value && (gpsLoi.value || (tuyenThatLoi.value && phuongTien.value !== 'boat'))
+)
 
 // Số thứ tự của lần tải mới nhất: phản hồi về MUỘN của lần tải cũ (VD vừa đổi ô tô → đi bộ, hoặc đổi nhiệm vụ)
 // bị bỏ, không được đè lên tuyến của lựa chọn hiện tại.
@@ -363,6 +366,8 @@ watch(selectedSos, () => {
 // nhưng không quá chặt tới mức 1 lần đọc GPS hơi lệch (WiFi-based trên laptop, xem Mục 15.12)
 // làm bỏ lỡ luôn bước đó.
 const NGUONG_DOC_M = 60
+// Đường thuỷ: tuyến vẽ theo tim sông/lưới mặt hồ, xuồng thường chạy lệch cả trăm mét — ngưỡng 60 m sẽ bỏ lỡ câu đọc.
+const NGUONG_DOC_THUY_M = 150
 const chiSoBuocTiep = ref(0)
 
 // Route thật LUÔN được tính lại từ đúng vị trí HIỆN TẠI của rescuer mỗi lần refresh (xem
@@ -411,7 +416,8 @@ function kiemTraDocHuongDanRe(): void {
   if (!lastPosition.value || !routeThat.value) return
   const buoc = routeThat.value.instructions[chiSoBuocTiep.value]
   if (!buoc) return
-  if (khoangCachMet(lastPosition.value, buoc) <= NGUONG_DOC_M) {
+  const nguong = routeThat.value.profile === 'boat' ? NGUONG_DOC_THUY_M : NGUONG_DOC_M
+  if (khoangCachMet(lastPosition.value, buoc) <= nguong) {
     docToHuongDan(buoc.text)
     chiSoBuocTiep.value += 1
   }
@@ -488,17 +494,23 @@ function quangDuong(sos: SosRequest): string | null {
     const xuyen = routeThat.value.crosses_hazard === true ? ' · ⚠ xuyên vùng cảnh báo chặn đường' : ''
     // Nhãn theo phương tiện CỦA TUYẾN (backend cũ không trả profile = ô tô), không theo lựa chọn hiện tại.
     const nhan = thongTinPhuongTien(routeThat.value.profile ?? 'car').nhanTuyen
-    return `≈ ${km} km ${nhan} · ~${phut} phút${xuyen}`
+    return `≈ ${km} km ${nhan} · ~${dinhDangPhut(phut)}${xuyen}`
   }
   if (!lastPosition.value) return null
   const met = khoangCachMet(lastPosition.value, sos)
   const tocDo = thongTinPhuongTien(phuongTien.value).tocDoUocTinhKmh
-  return `≈ ${(met / 1000).toFixed(1)} km đường chim bay · ~${etaPhut(met, tocDo)} phút (ước tính ${tocDo} km/h)`
+  return `≈ ${(met / 1000).toFixed(1)} km đường chim bay · ~${dinhDangPhut(etaPhut(met, tocDo))} (ước tính ${tocDo} km/h)`
 }
 
 // Xe máy là tuyến XẤP XỈ — luôn nói rõ, kể cả khi đang đi xuyên vùng cảnh báo.
 const GHI_CHU_XE_MAY =
   ' Xe máy: app tính theo đường ô tô và tránh cao tốc nên chỉ là ước tính — có thể còn lối nhỏ xe máy đi được mà app chưa biết, thời gian chỉ để tham khảo.'
+
+function ghiChuDuongThuy(tuyen: RouteResult): string {
+  const xuong = dinhDangKhoangCach(tuyen.access_start_meters ?? 0)
+  const len = dinhDangKhoangCach(tuyen.access_end_meters ?? 0)
+  return `Đường liền là đường thuỷ theo sông, hồ, biển trên bản đồ; nét đứt là quãng đưa xuồng ra mặt nước (~${xuong}) và từ chỗ cập bờ tới nạn nhân (~${len}). Chỉ là ước tính: app không biết mực nước, dòng chảy, ghềnh đá hay cầu thấp — người lái phải tự quan sát.`
+}
 
 function hintBanDo(): string {
   if (!lastPosition.value) {
@@ -514,9 +526,15 @@ function hintBanDo(): string {
     ]
     return `Đường cam đi xuyên vùng cảnh báo chặn đường${loai.length ? ' (' + loai.join(', ') + ')' : ''} vì không có đường tránh — hãy thận trọng và báo chỉ huy nếu không đi qua được. Hướng dẫn rẽ vẫn tự đọc to khi bạn tới gần.${routeThat.value.profile_approximate ? GHI_CHU_XE_MAY : ''}`
   }
+  if (routeThat.value?.profile === 'boat') return ghiChuDuongThuy(routeThat.value)
   if (routeThat.value) {
     const loaiTuyen = routeThat.value.profile === 'foot' ? 'tuyến đi bộ thật' : 'tuyến đường bộ thật'
     return `Đường liền là ${loaiTuyen} — hướng dẫn rẽ sẽ tự đọc to khi bạn tới gần.${routeThat.value.profile_approximate ? GHI_CHU_XE_MAY : ''}`
+  }
+  if (phuongTien.value === 'boat') {
+    return dangTaiRouteThat.value && !tuyenThatLoi.value
+      ? 'Đang tìm đường thuỷ...'
+      : 'Không tìm được đường thuỷ tới nạn nhân — có thể nơi này xa sông, hồ, biển, hoặc bị đập, thác chặn. Nét đứt là đường chim bay. Hãy chọn phương tiện khác.'
   }
   if (dangTaiRouteThat.value && !tuyenThatLoi.value) return 'Đang tải tuyến đường bộ thật...'
   return 'Chưa tải được đường bộ trong app — nét đứt là đường chim bay, không phải tuyến đường bộ. Tạm thời có thể mở Google Maps (dự phòng) ở thẻ nhiệm vụ bên dưới.'

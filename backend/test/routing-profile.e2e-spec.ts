@@ -63,7 +63,7 @@ describe('HTTP GET /api/routing/route — phương tiện', () => {
     });
   });
 
-  it.each(['car', 'motorcycle', 'foot'])(
+  it.each(['car', 'motorcycle', 'foot', 'boat'])(
     'profile=%s → chuyển đúng cho service',
     async (profile) => {
       await request(app.getHttpServer())

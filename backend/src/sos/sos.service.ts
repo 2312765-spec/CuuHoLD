@@ -80,6 +80,8 @@ interface AutoAssignChoice {
   crossesHazard: boolean;
   // Ca cấp 4 và đội được chọn là đội đúng chuyên môn (chỉ để ghi chú vào dòng thời gian).
   dungChuyenMon: boolean;
+  // Đội xuồng/ca nô được giao dù không có đường thuỷ tới nạn nhân (không còn đội nào khác).
+  khongDuongThuy: boolean;
 }
 
 // Dùng chung cho findById() và findMyActive() — cùng shape cột, chỉ khác WHERE.
@@ -480,8 +482,14 @@ export class SosService {
       return null;
     }
     if (!choice) return null;
-    const { chosen, travel, closerSkipped, crossesHazard, dungChuyenMon } =
-      choice;
+    const {
+      chosen,
+      travel,
+      closerSkipped,
+      crossesHazard,
+      dungChuyenMon,
+      khongDuongThuy,
+    } = choice;
     const doi = chosen;
     // actor_id gán cho chính victim — không có "commander" nào thao tác ở bước tự động
     // này, nhưng actor_id tham chiếu users.id nên không gán được giá trị hệ thống/null;
@@ -496,11 +504,15 @@ export class SosService {
     const chuyenTxt = dungChuyenMon
       ? `; ca nguy kịch — ưu tiên đội đúng chuyên môn (${chuyenMon})`
       : '';
-    const note = crossesHazard
-      ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, KHÔNG có đường tránh vùng cảnh báo chặn đường — tuyến đi xuyên vùng cảnh báo, cần thận trọng${boQua})`
-      : travel
-        ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, đã tránh vùng cảnh báo${boQua})`
-        : `Tự động phân công đội gần nhất: ${chosen.name}`;
+    const note = khongDuongThuy
+      ? `Tự động phân công đội gần nhất: ${chosen.name} (đội đi xuồng/ca nô nhưng không có đường thuỷ tới nạn nhân — đội cần đổi phương tiện hoặc chỉ huy đổi đội)`
+      : travel && chosen.vehicle === 'boat'
+        ? `Tự động phân công đội: ${chosen.name} (xuồng/ca nô, đường thuỷ ~${phut} phút${boQua})`
+        : crossesHazard
+          ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, KHÔNG có đường tránh vùng cảnh báo chặn đường — tuyến đi xuyên vùng cảnh báo, cần thận trọng${boQua})`
+          : travel
+            ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, đã tránh vùng cảnh báo${boQua})`
+            : `Tự động phân công đội gần nhất: ${chosen.name}`;
     const noteDayDu = chuyenTxt ? `${note}${chuyenTxt}` : note;
     try {
       await this.dataSource.transaction(async (m) => {
@@ -557,6 +569,10 @@ export class SosService {
       closerSkipped: number;
     } | null = null;
 
+    // Đội xuồng/ca nô không có đường thuỷ tới nạn nhân: xếp sau cả đội phải xuyên vùng cảnh báo, nhưng vẫn giao khi
+    // không còn ai (đội có thể đổi phương tiện) thay vì bỏ rơi SOS.
+    let noWaterway: RoutableNearestTeam | null = null;
+
     for (const tier of AUTO_ASSIGN_TIERS) {
       const found = await this.gisService.findNearestTeams(
         lat,
@@ -595,6 +611,7 @@ export class SosService {
           if (p.mode === 'through_hazard') {
             throughHazard = this.nhanhHon(throughHazard, p);
           }
+          if (p.mode === 'no_waterway') noWaterway ??= p.team;
           conLai = candidates.filter((t) => !chuyen.includes(t));
           if (conLai.length === 0) continue;
         }
@@ -610,6 +627,10 @@ export class SosService {
         this.logger.warn(
           `SOS ${sosId}: ${conLai.length} đội trong ${tier.radiusM / 1000}km không có đường tránh vùng cảnh báo chặn đường`,
         );
+        continue;
+      }
+      if (pick.mode === 'no_waterway') {
+        noWaterway ??= pick.team;
         continue;
       }
       if (pick.team) {
@@ -632,8 +653,22 @@ export class SosService {
         `SOS ${sosId}: không đội nào có đường tránh vùng cảnh báo — giao đội ${chosen.name}, tuyến đi xuyên vùng cảnh báo`,
       );
     }
+    const khongDuongThuy = !chosen && noWaterway !== null;
+    if (khongDuongThuy) {
+      chosen = noWaterway;
+      this.logger.warn(
+        `SOS ${sosId}: chỉ còn đội xuồng/ca nô không có đường thuỷ tới nạn nhân — vẫn giao, đội phải đổi phương tiện`,
+      );
+    }
     if (!chosen) return null;
-    return { chosen, travel, closerSkipped, crossesHazard, dungChuyenMon };
+    return {
+      chosen,
+      travel,
+      closerSkipped,
+      crossesHazard,
+      dungChuyenMon,
+      khongDuongThuy,
+    };
   }
 
   // Nhận đội trong CÙNG câu ghi với điều kiện còn 'available' — đọc trạng thái rồi mới ghi thì 2 SOS

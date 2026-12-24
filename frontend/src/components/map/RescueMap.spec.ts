@@ -420,6 +420,29 @@ describe('RescueMap — tuyến đường bộ của đội cứu hộ', () => {
     expect(kieu.some((k) => k.color === '#2563eb')).toBe(false)
     expect(kieu.some((k) => k.color === '#93c5fd')).toBe(false)
   })
+
+  it('đường thuỷ → vẽ thêm 2 đoạn nét đứt: chỗ đang đứng → chỗ xuống nước, chỗ cập bờ → nạn nhân', () => {
+    const geometry: [number, number][] = [
+      [11.957, 108.448],
+      [11.965, 108.452]
+    ]
+    const ve = veTuyen({
+      ...TUYEN,
+      geometry,
+      alternate_geometry: undefined,
+      alternate_distance_meters: undefined,
+      profile: 'boat',
+      access_start_meters: 520,
+      access_end_meters: 780
+    } as never)
+
+    const netDut = ve.mock.calls.filter((c) => (c[1] as L.PolylineOptions).dashArray).map((c) => c[0])
+    expect(netDut).toEqual([
+      [[ROUTE.from.lat, ROUTE.from.lng], geometry[0]],
+      [geometry[1], [ROUTE.to.lat, ROUTE.to.lng]]
+    ])
+    expect(kieuCacDuong(ve).some((k) => k.color === '#2563eb' && !k.dashArray)).toBe(true)
+  })
 })
 
 // Tooltip Leaflet nhận chuỗi là gán bằng innerHTML — tên nạn nhân (tự đăng ký), tên người báo cáo và

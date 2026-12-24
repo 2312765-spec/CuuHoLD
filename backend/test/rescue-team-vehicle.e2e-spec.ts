@@ -65,7 +65,7 @@ describe('HTTP PATCH /api/rescue-teams/:id/vehicle', () => {
     );
   });
 
-  it.each(['car', 'motorcycle', 'foot'])(
+  it.each(['car', 'motorcycle', 'foot', 'boat'])(
     'vehicle=%s → 200, service nhận đúng id đội + vehicle + id người đang đăng nhập',
     async (vehicle) => {
       const res = await request(app.getHttpServer())

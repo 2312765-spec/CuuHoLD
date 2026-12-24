@@ -550,6 +550,96 @@ describe('SosService', () => {
       expect(timelineParams[2] as string).not.toContain('xuyên vùng cảnh báo');
     });
 
+    describe('đội xuồng/ca nô (Mục 15.46)', () => {
+      const ghiChu = () =>
+        (dataSource.query.mock.calls[4] as [string, unknown[]])[1][2] as string;
+      const giaoCho = () =>
+        (dataSource.query.mock.calls[2] as [string, unknown[]])[1][1];
+      const khongCoDuongThuy = (t: ReturnType<typeof team>) => ({
+        mode: 'no_waterway',
+        team: t,
+        travel: null,
+        closerSkipped: 0,
+      });
+      beforeEach(() => {
+        dataSource.query
+          .mockResolvedValueOnce([sosRow('sos-x')])
+          .mockResolvedValueOnce(ghi())
+          .mockResolvedValueOnce(ghi())
+          .mockResolvedValueOnce(ghi());
+      });
+      const gui = () =>
+        service.create({ lat: 11.5, lng: 107.4, type: 'flood' }, victim);
+
+      it('tầng 10km chỉ có đội xuồng không có đường thuỷ → tìm tiếp tầng 20km', async () => {
+        const x = team('x');
+        const c = team('c');
+        gisService.findNearestTeams
+          .mockResolvedValueOnce([x])
+          .mockResolvedValueOnce([x, c]);
+        routingService.pickBestTeamByRoad
+          .mockResolvedValueOnce(khongCoDuongThuy(x))
+          .mockResolvedValueOnce({
+            mode: 'straight_line',
+            team: c,
+            travel: null,
+            closerSkipped: 0,
+          });
+
+        expect((await gui()).status).toBe('assigned');
+        expect(giaoCho()).toBe('c');
+      });
+
+      it('không còn đội nào khác → vẫn giao đội xuồng, timeline ghi rõ phải đổi phương tiện (không để SOS pending)', async () => {
+        const x = team('x');
+        gisService.findNearestTeams
+          .mockResolvedValueOnce([x])
+          .mockResolvedValueOnce([x]);
+        routingService.pickBestTeamByRoad.mockResolvedValueOnce(
+          khongCoDuongThuy(x),
+        );
+
+        expect((await gui()).status).toBe('assigned');
+        expect(giaoCho()).toBe('x');
+        expect(ghiChu()).toContain('không có đường thuỷ');
+        expect(ghiChu()).toContain('đổi phương tiện');
+      });
+
+      it('đội ô tô đi xuyên vùng cảnh báo được ưu tiên hơn đội xuồng không có đường thuỷ', async () => {
+        const x = team('x');
+        const a = team('a');
+        gisService.findNearestTeams
+          .mockResolvedValueOnce([x])
+          .mockResolvedValueOnce([x, a]);
+        routingService.pickBestTeamByRoad
+          .mockResolvedValueOnce(khongCoDuongThuy(x))
+          .mockResolvedValueOnce({
+            mode: 'through_hazard',
+            team: a,
+            travel: { distance_meters: 3000, duration_seconds: 300 },
+            closerSkipped: 0,
+          });
+
+        await gui();
+        expect(giaoCho()).toBe('a');
+      });
+
+      it('giao đội xuồng có đường thuỷ → timeline ghi "đường thuỷ", không ghi "đường bộ"', async () => {
+        const x = { ...team('x'), vehicle: 'boat' };
+        gisService.findNearestTeams.mockResolvedValueOnce([x]);
+        routingService.pickBestTeamByRoad.mockResolvedValueOnce({
+          mode: 'road',
+          team: x,
+          travel: { distance_meters: 5000, duration_seconds: 1200 },
+          closerSkipped: 0,
+        });
+
+        await gui();
+        expect(ghiChu()).toContain('đường thuỷ ~20 phút');
+        expect(ghiChu()).not.toContain('đường bộ');
+      });
+    });
+
     it('cả 2 tầng đều chỉ có đường xuyên vùng cảnh báo → chọn đội xuyên NHANH hơn giữa các tầng', async () => {
       dataSource.query
         .mockResolvedValueOnce([sosRow('sos-r6')])

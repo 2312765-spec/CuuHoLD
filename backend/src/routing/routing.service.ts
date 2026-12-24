@@ -13,9 +13,10 @@ import type { CrossedHazard } from '../hazards/hazards.service';
 import {
   DEFAULT_ROUTE_PROFILE,
   ROUTE_PROFILE_SPECS,
+  ROUTE_PROFILE_SPEED_KMH,
   isRouteProfile,
 } from './route-profile';
-import type { RouteProfile } from './route-profile';
+import type { LandProfile, RouteProfile } from './route-profile';
 import type {
   AvoidPolygons,
   NormalizedRoute,
@@ -25,6 +26,8 @@ import {
   ValhallaAvoidLimitError,
   ValhallaClient,
 } from './valhalla/valhalla.client';
+import { distanceMeters } from './waterway/water-graph';
+import { WaterwayService } from './waterway/waterway.service';
 
 export type { RouteInstruction };
 
@@ -51,15 +54,20 @@ export interface RouteResult {
   profile: RouteProfile;
   // true khi tuyến chỉ là XẤP XỈ phương tiện: xe máy mà CHƯA có Valhalla (hoặc Valhalla đang lỗi) nên phải dùng
   // đường ô tô tránh cao tốc của ORS — giao diện phải ghi rõ đây là tuyến/thời gian ƯỚC TÍNH. Vắng mặt = tuyến
-  // đúng phương tiện (VD xe máy tính bằng Valhalla).
+  // đúng phương tiện (VD xe máy tính bằng Valhalla). Xuồng/ca nô LUÔN là ước tính: bản đồ không biết mực nước, dòng
+  // chảy, ghềnh đá, cầu thấp.
   profile_approximate?: true;
+  // Chỉ xuồng/ca nô: quãng đưa xuồng ra mặt nước và quãng từ chỗ cập bờ tới nạn nhân — đã tính trong
+  // distance_meters/duration_seconds nhưng KHÔNG có trong geometry.
+  access_start_meters?: number;
+  access_end_meters?: number;
 }
 
 export interface FindRouteOptions {
   // true (mặc định): kèm hướng dẫn rẽ tiếng Việt + 1 tuyến thay thế — cho đội cứu hộ đang đi. false: chỉ
   // đường + thời gian (nạn nhân xem đội đang tới) — nhẹ hơn và đỡ tốn quota ORS.
   detailed?: boolean;
-  // Phương tiện: car (mặc định) | motorcycle | foot. Chỉ nhận giá trị trong ROUTE_PROFILES.
+  // Phương tiện: car (mặc định) | motorcycle | foot | boat. Chỉ nhận giá trị trong ROUTE_PROFILES.
   profile?: RouteProfile;
 }
 
@@ -75,6 +83,8 @@ export interface TravelEstimate {
 // - 'through_hazard': mọi đội ứng viên đều KHÔNG có đường tránh được cảnh báo chặn đường, nhưng có đường
 //   nếu đi xuyên vùng cảnh báo → trả đội đi xuyên NHANH NHẤT (travel = thời gian đi xuyên). Nơi gọi nên coi
 //   đây là phương án CUỐI (ưu tiên đội có đường sạch ở bán kính xa hơn) rồi ghi rõ vào dòng thời gian.
+// - 'no_waterway': chỉ còn đội xuồng/ca nô mà không có đường thuỷ tới nạn nhân → phương án cuối cùng, sau cả
+//   'through_hazard' (đội phải đổi phương tiện mới đi được).
 // - 'blocked': không có ứng viên nào để chọn.
 export type TeamPick<T> =
   | { mode: 'road'; team: T; travel: TravelEstimate; closerSkipped: number }
@@ -85,6 +95,7 @@ export type TeamPick<T> =
       travel: TravelEstimate;
       closerSkipped: number;
     }
+  | { mode: 'no_waterway'; team: T; travel: null; closerSkipped: number }
   | { mode: 'blocked'; team: null; travel: null; closerSkipped: number };
 
 export interface RoutableTeam {
@@ -100,6 +111,16 @@ export interface RoutableTeam {
 // Phương tiện dùng để tính đường cho 1 đội: giá trị trong danh sách trắng, còn lại coi là ô tô.
 function vehicleOf(team: RoutableTeam): RouteProfile {
   return isRouteProfile(team.vehicle) ? team.vehicle : DEFAULT_ROUTE_PROFILE;
+}
+
+// Thời gian lạc quan nhất có thể: đi thẳng theo đường chim bay với tốc độ giả định của phương tiện.
+function straightLineSeconds(
+  team: RoutableTeam,
+  toLat: number,
+  toLng: number,
+): number {
+  const meters = distanceMeters(team.lat, team.lng, toLat, toLng);
+  return (meters / 1000 / ROUTE_PROFILE_SPEED_KMH[vehicleOf(team)]) * 3600;
 }
 
 function isOrsNoRoute(e: unknown): boolean {
@@ -182,6 +203,8 @@ export class RoutingService {
     // Xe máy đúng nghĩa (CLAUDE.md Mục 15.44). @Optional + mặc định để nơi dựng thủ công (test) không phải truyền;
     // trong Nest, RoutingModule cung cấp ValhallaClient thật.
     @Optional() private valhalla: ValhallaClient = new ValhallaClient(config),
+    // Xuồng/ca nô (CLAUDE.md Mục 15.46).
+    @Optional() private waterway: WaterwayService = new WaterwayService(),
   ) {}
 
   // Ước lượng thời gian/quãng đường THẬT theo phương tiện (đã né cảnh báo nếu truyền avoidPolygons). Trả null khi nhà
@@ -197,15 +220,23 @@ export class RoutingService {
   ): Promise<TravelEstimate | null> {
     // Danh sách trắng — tên profile đi vào ĐƯỜNG DẪN URL gọi ORS nên không tin chuỗi thô (xem requestOrsRoute).
     const safe = isRouteProfile(profile) ? profile : DEFAULT_ROUTE_PROFILE;
-    this.assertCanRoute(safe);
-    const { route } = await this.requestRoute(
-      { valhallaFailed: false },
-      safe,
-      { lat: fromLat, lng: fromLng },
-      { lat: toLat, lng: toLng },
-      avoidPolygons,
-      false,
-    );
+    const from = { lat: fromLat, lng: fromLng };
+    const to = { lat: toLat, lng: toLng };
+    let route: NormalizedRoute | null;
+    if (safe === 'boat') {
+      route = await this.waterway.route({ from, to, detailed: false });
+    } else {
+      this.assertCanRoute(safe);
+      const attempt = await this.requestRoute(
+        { valhallaFailed: false },
+        safe,
+        from,
+        to,
+        avoidPolygons,
+        false,
+      );
+      route = attempt.route;
+    }
     return route
       ? {
           distance_meters: route.distance_meters,
@@ -215,10 +246,11 @@ export class RoutingService {
   }
 
   // Chọn đội đến NHANH NHẤT theo đường thật trong số các ứng viên (đã xếp theo đường chim bay, gần → xa), mỗi đội
-  // tính theo PHƯƠNG TIỆN CỦA CHÍNH ĐỘI ĐÓ (vehicle: ô tô / xe máy / đi bộ).
+  // tính theo PHƯƠNG TIỆN CỦA CHÍNH ĐỘI ĐÓ (vehicle: ô tô / xe máy / đi bộ / xuồng).
   // Chỉ tốn lượt gọi ORS khi cần: đang có cảnh báo chặn đường, HOẶC có ≥2 ứng viên mà không phải đội nào cũng đi ô tô
   // (đội đi bộ gần nhất chim bay chưa chắc đến sớm nhất — thứ tự chim bay không còn đúng). Còn lại giữ nguyên đội đầu
-  // danh sách (đường chim bay) như trước.
+  // danh sách (đường chim bay) như trước. Đội xuồng thì luôn phải tính (không tốn lượt gọi nào): nó có thể không có
+  // đường thuỷ nào tới nạn nhân.
   async pickBestTeamByRoad<T extends RoutableTeam>(
     candidates: T[],
     toLat: number,
@@ -231,7 +263,8 @@ export class RoutingService {
     const mixedVehicles =
       candidates.length > 1 &&
       candidates.some((t) => vehicleOf(t) !== DEFAULT_ROUTE_PROFILE);
-    if (!avoid && !mixedVehicles) {
+    const isBoat = (i: number): boolean => vehicleOf(candidates[i]) === 'boat';
+    if (!avoid && !mixedVehicles && !isBoat(0)) {
       return {
         mode: 'straight_line',
         team: candidates[0],
@@ -258,6 +291,23 @@ export class RoutingService {
     });
     if (bestIdx >= 0) {
       const r = settled[bestIdx] as PromiseFulfilledResult<TravelEstimate>;
+      // Xuồng tính tại chỗ nên không bao giờ lỗi mạng. Khi dịch vụ đường bộ hỏng, đừng để một chuyến xuồng vài giờ
+      // thắng đội ô tô ở gần chỉ vì nó là đội duy nhất có con số: so tạm với thời gian theo đường chim bay.
+      if (isBoat(bestIdx)) {
+        const quicker = candidates.findIndex(
+          (t, i) =>
+            settled[i].status === 'rejected' &&
+            straightLineSeconds(t, toLat, toLng) < r.value.duration_seconds,
+        );
+        if (quicker >= 0) {
+          return {
+            mode: 'straight_line',
+            team: candidates[quicker],
+            travel: null,
+            closerSkipped: quicker,
+          };
+        }
+      }
       return {
         mode: 'road',
         team: candidates[bestIdx],
@@ -266,14 +316,27 @@ export class RoutingService {
       };
     }
 
+    // Đội xuồng không có đường thuỷ tới nạn nhân thì chưa đi được (khác "chưa kết luận") → chỉ dùng khi không còn ai.
+    const usable = candidates
+      .map((_, i) => i)
+      .filter((i) => !(isBoat(i) && settled[i].status === 'fulfilled'));
+    if (usable.length === 0) {
+      return {
+        mode: 'no_waterway',
+        team: candidates[0],
+        travel: null,
+        closerSkipped: 0,
+      };
+    }
+
     // Không có cảnh báo nào mà vẫn không tính được đường cho đội nào (ORS lỗi, hoặc điểm không nằm gần đường) →
     // không có gì để so sánh, giữ đội gần nhất chim bay thay vì bỏ rơi SOS.
     if (!avoid) {
       return {
         mode: 'straight_line',
-        team: candidates[0],
+        team: candidates[usable[0]],
         travel: null,
-        closerSkipped: 0,
+        closerSkipped: usable[0],
       };
     }
 
@@ -282,7 +345,7 @@ export class RoutingService {
     // rừng — không liên quan cảnh báo). Thử lại KHÔNG né cảnh báo: có tuyến → bị cảnh báo chặn thật.
     const unknown: number[] = []; // chưa kết luận được → vẫn đủ điều kiện (xếp theo chim bay)
     const throughHazard: { idx: number; travel: TravelEstimate }[] = [];
-    for (let i = 0; i < candidates.length; i++) {
+    for (const i of usable) {
       const r = settled[i];
       if (r.status === 'rejected') {
         unknown.push(i);
@@ -335,13 +398,13 @@ export class RoutingService {
   }
 
   // Xe máy chỉ dùng Valhalla khi đã cấu hình; ô tô/đi bộ luôn dùng ORS.
-  private valhallaUsable(profile: RouteProfile): boolean {
+  private valhallaUsable(profile: LandProfile): boolean {
     return profile === 'motorcycle' && this.valhalla.isConfigured();
   }
 
   // Thiếu ORS_API_KEY chỉ là lỗi khi lượt tính phụ thuộc ORS — xe máy qua Valhalla thì không cần. (Nếu Valhalla lỗi
   // giữa chừng mà cũng thiếu ORS_API_KEY thì requestOrsRoute tự ném 503.)
-  private assertCanRoute(profile: RouteProfile): void {
+  private assertCanRoute(profile: LandProfile): void {
     if (this.valhallaUsable(profile)) return;
     if (!this.config.get<string>('ORS_API_KEY')) {
       throw new ServiceUnavailableException(
@@ -355,7 +418,7 @@ export class RoutingService {
   // nhớ trong `state` để các lượt thử lại sau đó không chờ timeout Valhalla lần nữa.
   private async requestRoute(
     state: { valhallaFailed: boolean },
-    profile: RouteProfile,
+    profile: LandProfile,
     from: { lat: number; lng: number },
     to: { lat: number; lng: number },
     avoidPolygons: AvoidPolygons | null,
@@ -400,7 +463,7 @@ export class RoutingService {
     to: { lat: number; lng: number },
     avoidPolygons: AvoidPolygons | null,
     detailed: boolean,
-    profile: RouteProfile,
+    profile: LandProfile,
     skipFerryOption = false,
   ): Promise<OrsResponse | null> {
     const apiKey = this.config.get<string>('ORS_API_KEY');
@@ -559,6 +622,13 @@ export class RoutingService {
     if (!isRouteProfile(profile)) {
       throw new BadRequestException('Phương tiện không hợp lệ');
     }
+    if (profile === 'boat') {
+      return this.findWaterRoute(
+        { lat: fromLat, lng: fromLng },
+        { lat: toLat, lng: toLng },
+        detailed,
+      );
+    }
     // Chặn TRƯỚC khi gọi nhà cung cấp tuyến (đỡ tốn quota free tier) — chỉ tìm đường trong phạm vi tỉnh Lâm
     // Đồng, dùng lại ranh giới 123 xã/phường sẵn có trong PostGIS (wards.boundary), không cần
     // file/bảng riêng nào khác.
@@ -639,6 +709,22 @@ export class RoutingService {
       result.hazards_crossed = await this.findCrossedSafely(route.geometry);
     }
     return result;
+  }
+
+  // Xuồng/ca nô. Khác đường bộ ở 2 chỗ có chủ đích: không kiểm ranh giới tỉnh (nạn nhân có thể ở ngoài khơi, dữ liệu
+  // mặt nước tự giới hạn phạm vi), và không né cảnh báo chặn đường (sạt lở, cây đổ, ngập là chuyện của đường bộ).
+  private async findWaterRoute(
+    from: { lat: number; lng: number },
+    to: { lat: number; lng: number },
+    detailed: boolean,
+  ): Promise<RouteResult> {
+    const route = await this.waterway.route({ from, to, detailed });
+    if (!route) {
+      throw new ServiceUnavailableException(
+        'Không có đường thuỷ nối tới vị trí này (xa sông, hồ, biển hoặc bị đập, thác chặn)',
+      );
+    }
+    return { ...route, profile: 'boat', profile_approximate: true };
   }
 
   // Tra vùng cảnh báo bị tuyến cắt chỉ để BÁO THÊM cho người đi — DB lỗi thì vẫn phải trả tuyến (đang

@@ -43,7 +43,7 @@ export class RouteQueryDto {
     enum: ROUTE_PROFILES,
     default: 'car',
     description:
-      'Phương tiện: car (ô tô), motorcycle (xe máy — xấp xỉ: đường ô tô tránh cao tốc), foot (đi bộ). Bỏ trống = car.',
+      'Phương tiện: car (ô tô), motorcycle (xe máy — xấp xỉ: đường ô tô tránh cao tốc), foot (đi bộ), boat (xuồng/ca nô — đường thuỷ trên sông, hồ, biển). Bỏ trống = car.',
   })
   @IsOptional()
   @IsIn(ROUTE_PROFILES)

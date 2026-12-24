@@ -92,6 +92,17 @@ const TUYEN_XE_MAY: RouteResult = {
   instructions: []
 }
 
+const TUYEN_THUY: RouteResult = {
+  distance_meters: 5200,
+  duration_seconds: 1500,
+  profile: 'boat',
+  profile_approximate: true,
+  geometry: [[12.0, 108.42], [11.95, 108.44]],
+  instructions: [{ text: 'Đưa xuồng xuống nước tại đây. Đi theo Sông A', distance_meters: 4000, lat: 12.0, lng: 108.42 }],
+  access_start_meters: 520,
+  access_end_meters: 780
+}
+
 const KHOA = 'rescue.phuongTien'
 const LINK_GOOGLE = 'https://www.google.com/maps/dir/?api=1&destination=11.9465,108.4419'
 
@@ -139,16 +150,16 @@ describe('RescuerView — chọn phương tiện', () => {
     wrapper = null
   })
 
-  it('có thanh chọn 3 phương tiện (radiogroup có tên), mặc định ô tô và tải tuyến theo ô tô', async () => {
+  it('có thanh chọn 4 phương tiện (radiogroup có tên), mặc định ô tô và tải tuyến theo ô tô', async () => {
     vi.mocked(routingService.layTuyenDuongThat).mockResolvedValue(TUYEN_OTO)
     const w = await mountManHinh()
     await coViTri(TU.lat, TU.lng)
 
     expect(w.get('[role="radiogroup"]').attributes('aria-label')).toBe('Phương tiện di chuyển')
     const radios = nutRadio(w)
-    expect(radios.map((r) => r.attributes('value'))).toEqual(['car', 'motorcycle', 'foot'])
+    expect(radios.map((r) => r.attributes('value'))).toEqual(['car', 'motorcycle', 'foot', 'boat'])
     expect((radios[0].element as HTMLInputElement).checked).toBe(true)
-    expect(w.get('[role="radiogroup"]').text()).toMatch(/Ô tô.*Xe máy.*Đi bộ/)
+    expect(w.get('[role="radiogroup"]').text()).toMatch(/Ô tô.*Xe máy.*Đi bộ.*Xuồng/)
     expect(routingService.layTuyenDuongThat).toHaveBeenCalledWith(TU, DEN, 'car')
   })
 
@@ -226,6 +237,50 @@ describe('RescuerView — chọn phương tiện', () => {
     const hint = w.get('.map-hint').text()
     expect(hint).toContain('ước tính')
     expect(hint).toContain('cao tốc')
+  })
+
+  it('xuồng: ghi "đường thuỷ (ước tính)", nói rõ quãng khiêng xuồng/lên bờ và điều bản đồ KHÔNG biết; không lẫn ghi chú xe máy', async () => {
+    localStorage.setItem(KHOA, 'boat')
+    vi.mocked(routingService.layTuyenDuongThat).mockResolvedValue(TUYEN_THUY)
+    const w = await mountManHinh()
+    await coViTri(TU.lat, TU.lng)
+
+    expect(routingService.layTuyenDuongThat).toHaveBeenCalledWith(TU, DEN, 'boat')
+    expect(w.get('.sos-card').text()).toContain('≈ 5.2 km đường thuỷ (ước tính) · ~25 phút')
+    const hint = w.get('.map-hint').text()
+    expect(hint).toContain('520 m')
+    expect(hint).toContain('780 m')
+    expect(hint).toContain('mực nước')
+    expect(hint).not.toContain('cao tốc')
+    expect(hint).not.toContain('đường bộ')
+  })
+
+  it('xuồng mà không có đường thuỷ: nói đúng lý do + bảo đổi phương tiện, KHÔNG mời mở Google Maps (chỉ có đường bộ)', async () => {
+    localStorage.setItem(KHOA, 'boat')
+    vi.mocked(routingService.layTuyenDuongThat).mockResolvedValue(null)
+    const w = await mountManHinh()
+    await coViTri(TU.lat, TU.lng)
+
+    const hint = w.get('.map-hint').text()
+    expect(hint).toContain('Không tìm được đường thuỷ')
+    expect(hint).toContain('chọn phương tiện khác')
+    expect(linkGoogle(w)).toHaveLength(0)
+  })
+
+  it('xuồng: đọc chỉ dẫn từ xa hơn đường bộ (sông rộng, xuồng hiếm khi chạy đúng tim sông)', async () => {
+    const doc = vi.fn()
+    vi.stubGlobal('speechSynthesis', { speak: doc, getVoices: () => [], cancel: vi.fn() })
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+    localStorage.setItem(KHOA, 'boat')
+    vi.mocked(routingService.layTuyenDuongThat).mockResolvedValue(TUYEN_THUY)
+    await mountManHinh()
+    await coViTri(TU.lat, TU.lng)
+    expect(doc).not.toHaveBeenCalled()
+
+    await coViTri(12.0011, 108.42) // cách điểm xuống nước ~122 m
+    expect(doc).toHaveBeenCalledTimes(1)
+    expect((doc.mock.calls[0][0] as { text: string }).text).toContain('xuống nước tại đây')
+    vi.unstubAllGlobals()
   })
 
   it('ô tô: không có ghi chú "ước tính" thừa', async () => {
@@ -360,7 +415,7 @@ describe('RescuerView — phương tiện của đội lưu trên server', () =>
     const w = await mountVoi({ ...DOI, vehicle: 'car' }, false)
 
     expect(w.text()).toContain('Chưa có nhiệm vụ nào được phân công')
-    expect(nutRadio(w)).toHaveLength(3)
+    expect(nutRadio(w)).toHaveLength(4)
 
     await nutRadio(w)[1].setValue(true)
     await flushPromises()

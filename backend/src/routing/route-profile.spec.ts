@@ -18,8 +18,8 @@ async function loiProfile(profile: unknown): Promise<boolean> {
 }
 
 describe('ROUTE_PROFILE_SPECS (phương tiện → profile OpenRouteService)', () => {
-  it('có đúng 3 phương tiện: ô tô, xe máy, đi bộ; mặc định ô tô', () => {
-    expect([...ROUTE_PROFILES]).toEqual(['car', 'motorcycle', 'foot']);
+  it('có đúng 4 phương tiện: ô tô, xe máy, đi bộ, xuồng/ca nô; mặc định ô tô', () => {
+    expect([...ROUTE_PROFILES]).toEqual(['car', 'motorcycle', 'foot', 'boat']);
     expect(DEFAULT_ROUTE_PROFILE).toBe('car');
   });
 
@@ -47,10 +47,10 @@ describe('ROUTE_PROFILE_SPECS (phương tiện → profile OpenRouteService)', (
     });
   });
 
-  it('mọi phương tiện đều có cấu hình (không thiếu khoá)', () => {
-    for (const p of ROUTE_PROFILES) {
-      expect(ROUTE_PROFILE_SPECS[p]).toBeDefined();
-    }
+  it('mọi phương tiện đường bộ đều có cấu hình ORS; xuồng thì KHÔNG (tính bằng WaterwayService)', () => {
+    expect(Object.keys(ROUTE_PROFILE_SPECS).sort()).toEqual(
+      ROUTE_PROFILES.filter((p) => p !== 'boat').sort(),
+    );
   });
 });
 
@@ -59,7 +59,7 @@ describe('RouteQueryDto.profile (nằm trong URL gọi ORS nên phải là danh 
     expect(await loiProfile(undefined)).toBe(false);
   });
 
-  it.each(['car', 'motorcycle', 'foot'])('nhận "%s"', async (p) => {
+  it.each(['car', 'motorcycle', 'foot', 'boat'])('nhận "%s"', async (p) => {
     expect(await loiProfile(p)).toBe(false);
   });
 
@@ -77,11 +77,12 @@ describe('RouteQueryDto.profile (nằm trong URL gọi ORS nên phải là danh 
 });
 
 describe('estimateEtaMinutes (thời gian ước tính theo đường chim bay, theo phương tiện)', () => {
-  it('tốc độ giả định: ô tô 40 (SRS F-GIS-01), xe máy 35, đi bộ 5 km/h', () => {
+  it('tốc độ giả định: ô tô 40 (SRS F-GIS-01), xe máy 35, đi bộ 5, xuồng 15 km/h', () => {
     expect(ROUTE_PROFILE_SPEED_KMH).toEqual({
       car: 40,
       motorcycle: 35,
       foot: 5,
+      boat: 15,
     });
   });
 

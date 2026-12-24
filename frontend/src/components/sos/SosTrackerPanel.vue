@@ -8,7 +8,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import type { ActiveSos } from '@/composables/useSos'
 import { SOS_TYPE_LABEL, SOS_STATUS_LABEL } from '@/constants/sosLabels'
 import { nhanDuongDiCuaDoi } from '@/constants/phuongTien'
-import { khoangCachMet, etaPhut, dinhDangKhoangCach } from '@/utils/geo'
+import { khoangCachMet, etaPhut, dinhDangKhoangCach, dinhDangPhut } from '@/utils/geo'
 
 const props = defineProps<{
   activeSos: ActiveSos
@@ -93,14 +93,14 @@ const khoangCachDoi = computed(() => {
     </div>
     <template v-if="duongBo">
       <p class="sos-tracker-note">
-        {{ duongBo.nhan }} còn <b>~{{ duongBo.text }}</b> · dự kiến đến sau <b>~{{ duongBo.phut }} phút</b>
+        {{ duongBo.nhan }} còn <b>~{{ duongBo.text }}</b> · dự kiến đến sau <b>~{{ dinhDangPhut(duongBo.phut) }}</b>
       </p>
       <p v-if="duongBo.xuyenVungCanhBao" class="sos-tracker-note sos-tracker-note--warn">
         ⚠️ Đường đi của đội phải xuyên qua vùng cảnh báo chặn đường — có thể đến chậm hơn dự kiến.
       </p>
     </template>
     <p v-else-if="dangHoatDong && khoangCachDoi" class="sos-tracker-note">
-      Cách bạn <b>~{{ khoangCachDoi.text }}</b> · ETA <b>~{{ khoangCachDoi.eta }} phút</b>
+      Cách bạn <b>~{{ khoangCachDoi.text }}</b> · ETA <b>~{{ dinhDangPhut(khoangCachDoi.eta) }}</b>
       <br />(đường chim bay, ước tính 40 km/h)
     </p>
 

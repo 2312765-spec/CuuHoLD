@@ -1,4 +1,4 @@
-// Kiểu dùng chung giữa RoutingService và các nhà cung cấp tuyến (OpenRouteService, Valhalla). Mọi nhà cung cấp trả
+// Kiểu dùng chung giữa RoutingService và các nhà cung cấp tuyến (OpenRouteService, Valhalla, WaterwayService). Mọi nhà cung cấp trả
 // về NormalizedRoute — RoutingService không cần biết tuyến đến từ đâu khi lắp kết quả cho client.
 
 export interface RouteInstruction {
@@ -19,6 +19,10 @@ export interface NormalizedRoute {
   instructions: RouteInstruction[];
   alternate_geometry?: [number, number][];
   alternate_distance_meters?: number;
+  // Chỉ tuyến đường thuỷ: quãng từ chỗ xuất phát tới mặt nước và từ chỗ cập bờ tới nạn nhân (đường chim bay). Hai
+  // đoạn này ĐÃ tính trong distance_meters/duration_seconds nhưng KHÔNG nằm trong geometry.
+  access_start_meters?: number;
+  access_end_meters?: number;
 }
 
 // Vùng cần tránh: GeoJSON MultiPolygon [lng, lat] do HazardsService buffer sẵn từ các cảnh báo chặn đường (đỏ).

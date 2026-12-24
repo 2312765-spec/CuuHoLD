@@ -27,6 +27,13 @@ export function etaPhut(met: number, tocDoKmh: number = TOC_DO_GIA_DINH_KMH): nu
   return Math.max(1, Math.round((met / 1000 / tocDoKmh) * 60))
 }
 
+// "~422 phút" không ai đọc nhanh được — từ 1 giờ rưỡi trở lên đổi sang giờ + phút.
+export function dinhDangPhut(phut: number): string {
+  if (phut < 90) return `${phut} phút`
+  const du = phut % 60
+  return `${Math.floor(phut / 60)} giờ${du ? ` ${du} phút` : ''}`
+}
+
 export function dinhDangKhoangCach(met: number): string {
   // So sánh sau khi làm tròn — tránh hiện "1000 m" với 999.6 m.
   if (Math.round(met) < 1000) return `${Math.round(met)} m`
