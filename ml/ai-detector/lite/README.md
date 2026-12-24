@@ -14,13 +14,13 @@ Máy khác: `npm ci --omit=dev && npm start`.
 
 Web chạy trên Render không gọi thẳng vào laptop được, nên cần một đường hầm tạm:
 
-1. Để cửa sổ con AI chạy, mở cửa sổ lệnh thứ hai: `winget install Cloudflare.cloudflared` (một lần), rồi
-   `cloudflared tunnel --url http://127.0.0.1:8088`. Nó in ra địa chỉ dạng `https://....trycloudflare.com`.
+1. Để cửa sổ con AI chạy, bấm đúp `noi-web.bat`. Nó tự cài `cloudflared` nếu chưa có rồi hiện địa chỉ dạng
+   `https://....trycloudflare.com/detect`. (Máy khác: `node src/tunnel.js`.)
 2. Đặt 3 biến môi trường cho backend trên Render:
 
    | Biến | Giá trị |
    |---|---|
-   | `AI_IMAGE_DETECTOR_URL` | địa chỉ ở bước 1 + `/detect` |
+   | `AI_IMAGE_DETECTOR_URL` | địa chỉ ở bước 1 |
    | `AI_IMAGE_DETECTOR_KEY` | nội dung tệp `model/khoa.txt` (tự sinh ở lần chạy đầu, không commit) |
    | `AI_IMAGE_DETECTOR_THRESHOLD` | `threshold` trong `model/head.json`, làm tròn 3 chữ số |
 
