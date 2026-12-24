@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { coDauHieuAi, mucAiCuaAnh, moTaAnh, tomTatXacMinh } from './xacMinhBaoCao'
+import { readFileSync } from 'node:fs'
+import { coDauHieuAi, mucAiCuaAnh, moTaAnh, NGUONG_AI_CAO, tomTatXacMinh } from './xacMinhBaoCao'
 import type { ReportPhotoInfo } from '@/types'
 
 const anh = (over: Partial<ReportPhotoInfo> = {}): ReportPhotoInfo => ({
@@ -16,12 +17,12 @@ describe('mucAiCuaAnh', () => {
   it('chưa chấm (null) → "chua", KHÔNG phải "thap": thiếu điểm không có nghĩa là ảnh thật', () => {
     expect(mucAiCuaAnh(anh())).toBe('chua')
   })
-  it('điểm thấp / vừa / cao theo ngưỡng 0.4 và 0.7', () => {
+  it('điểm thấp / vừa / cao theo ngưỡng 0.4 và ngưỡng gắn cờ', () => {
     expect(mucAiCuaAnh(anh({ ai_score: 0.1 }))).toBe('thap')
     expect(mucAiCuaAnh(anh({ ai_score: 0.39 }))).toBe('thap')
     expect(mucAiCuaAnh(anh({ ai_score: 0.4 }))).toBe('vua')
-    expect(mucAiCuaAnh(anh({ ai_score: 0.69 }))).toBe('vua')
-    expect(mucAiCuaAnh(anh({ ai_score: 0.7 }))).toBe('cao')
+    expect(mucAiCuaAnh(anh({ ai_score: 0.62 }))).toBe('vua')
+    expect(mucAiCuaAnh(anh({ ai_score: 0.68 }))).toBe('cao')
     expect(mucAiCuaAnh(anh({ ai_score: 1 }))).toBe('cao')
   })
   it('metadata khai do AI tạo → "cao" bất kể điểm', () => {
@@ -67,5 +68,15 @@ describe('tomTatXacMinh', () => {
     expect(tomTatXacMinh({ level: 'warn', flags: [] }).lop).toBe('ver--warn')
     expect(tomTatXacMinh({ level: 'risk', flags: [] }).lop).toBe('ver--risk')
     expect(tomTatXacMinh({ level: null, flags: [] }).lop).toBe('ver--none')
+  })
+})
+
+// Lệch nhau thì commander thấy báo cáo bị gắn cờ mà không ảnh nào hiện đỏ.
+describe('ngưỡng ảnh nghi AI', () => {
+  it('trùng ngưỡng của mô hình đang dùng (ml/ai-detector/lite)', () => {
+    const { threshold } = JSON.parse(
+      readFileSync('../ml/ai-detector/lite/model/head.json', 'utf8')
+    ) as { threshold: number }
+    expect(NGUONG_AI_CAO).toBeCloseTo(threshold, 3)
   })
 })

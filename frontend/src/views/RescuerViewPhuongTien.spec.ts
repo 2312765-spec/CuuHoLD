@@ -227,7 +227,19 @@ describe('RescuerView — chọn phương tiện', () => {
     expect(w.get('.map-hint').text()).toContain('đi bộ')
   })
 
-  it('xe máy: luôn nói rõ là ước tính (đường ô tô tránh cao tốc), không giả làm tuyến xe máy chính xác', async () => {
+  it('xe máy có tuyến xe máy thật (Valhalla): không ghi "ước tính"', async () => {
+    localStorage.setItem(KHOA, 'motorcycle')
+    const { profile_approximate: _boQua, ...tuyenThat } = TUYEN_XE_MAY
+    vi.mocked(routingService.layTuyenDuongThat).mockResolvedValue(tuyenThat)
+    const w = await mountManHinh()
+    await coViTri(TU.lat, TU.lng)
+
+    expect(w.get('.sos-card').text()).toContain('đi xe máy')
+    expect(w.get('.sos-card').text()).not.toContain('ước tính')
+    expect(w.get('.map-hint').text()).not.toContain('cao tốc')
+  })
+
+  it('xe máy khi máy chủ chỉ có tuyến xấp xỉ: nói rõ là ước tính (đường ô tô tránh cao tốc)', async () => {
     localStorage.setItem(KHOA, 'motorcycle')
     vi.mocked(routingService.layTuyenDuongThat).mockResolvedValue(TUYEN_XE_MAY)
     const w = await mountManHinh()

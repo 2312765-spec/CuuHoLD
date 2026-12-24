@@ -4,9 +4,9 @@
 import { tenHuong } from '@/utils/huongLaBan'
 import type { ReportPhotoInfo, ReportVerification } from '@/types'
 
-// 0.7 = ngưỡng mặc định của backend (AI_IMAGE_DETECTOR_THRESHOLD); backend có thể đặt khác, nhưng khi
-// vượt ngưỡng của nó thì cờ ai_suspected cũng hiện ở phần tóm tắt. 0.4 = mức "nên xem kỹ".
-const NGUONG_AI_CAO = 0.7
+// Ngưỡng của mô hình đang dùng (ml/ai-detector/lite/model/head.json), cũng là AI_IMAGE_DETECTOR_THRESHOLD đặt
+// trên máy chủ. Lệch nhau thì báo cáo bị gắn cờ mà không ảnh nào hiện đỏ. 0.4 = mức "nên xem kỹ".
+export const NGUONG_AI_CAO = 0.626
 const NGUONG_AI_VUA = 0.4
 
 export type MucAi = 'chua' | 'thap' | 'vua' | 'cao'
