@@ -129,6 +129,10 @@ class MinHeap {
   }
 }
 
+// Dựng đồ thị chia nhỏ (WaterGraph.create): mỗi lượt chạy tối đa chừng này rồi nhường, và cứ ngần này phần tử mới xem giờ.
+const SLICE_MS = 8;
+const STEP_ITEMS = 3000;
+
 export class WaterGraph {
   private readonly lat: number[] = [];
   private readonly lng: number[] = [];
@@ -137,24 +141,55 @@ export class WaterGraph {
   private readonly cellOf: number[] = [];
   // Danh sách kề dạng mảng phẳng (CSR): cạnh của nút u nằm ở [edgeStart[u], edgeStart[u + 1]). Mảng số thay cho hàng
   // trăm nghìn object nhỏ — máy chủ miễn phí chỉ có 512 MB RAM.
-  private readonly edgeStart: Int32Array;
-  private readonly edgeTo: Int32Array;
-  private readonly edgeName: Int16Array;
-  private readonly edgeMeters: Float32Array;
-  private readonly component: Int32Array;
+  private edgeStart = new Int32Array(0);
+  private edgeTo = new Int32Array(0);
+  private edgeName = new Int16Array(0);
+  private edgeMeters = new Float32Array(0);
+  private component = new Int32Array(0);
 
-  constructor(private readonly data: WaterwayData) {
+  constructor(
+    private readonly data: WaterwayData,
+    buildNow = true,
+  ) {
+    if (!buildNow) return;
+    const steps = this.build();
+    while (!steps.next().done) continue;
+  }
+
+  // Như `new WaterGraph(data)` nhưng cứ SLICE_MS lại nhường event loop: máy chủ miễn phí (0,1 CPU) mất ~10 giây để dựng,
+  // dựng một lượt thì trong lúc đó mọi yêu cầu khác, kể cả SOS, đều phải đứng chờ.
+  static async create(data: WaterwayData): Promise<WaterGraph> {
+    const graph = new WaterGraph(data, false);
+    const steps = graph.build();
+    let sliceStart = performance.now();
+    while (!steps.next().done) {
+      if (performance.now() - sliceStart < SLICE_MS) continue;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      sliceStart = performance.now();
+    }
+    return graph;
+  }
+
+  // Mỗi `yield` là một chỗ có thể tạm dừng.
+  private *build(): Generator<void, void> {
+    const { data } = this;
     const index = new Map<number, number>();
     const edges: number[] = []; // bộ ba (a, b, tên) nối tiếp nhau
     // Lưới trước, sông sau: điểm cuối của đoạn nối trùng toạ độ ô lưới sẽ dùng lại đúng nút lưới đó.
-    data.grids.forEach((g, i) => this.addGrid(g, i, index, edges));
-    for (const line of data.lines) this.addLine(line, index, edges);
+    for (const [i, g] of data.grids.entries()) {
+      yield* this.addGrid(g, i, index, edges);
+    }
+    for (const line of data.lines) {
+      this.addLine(line, index, edges);
+      yield;
+    }
 
     const degree = new Int32Array(this.lat.length + 1);
     for (let i = 0; i < edges.length; i += 3) {
       degree[edges[i]]++;
       degree[edges[i + 1]]++;
     }
+    yield;
     this.edgeStart = new Int32Array(this.lat.length + 1);
     for (let u = 0; u < this.lat.length; u++) {
       this.edgeStart[u + 1] = this.edgeStart[u] + degree[u];
@@ -176,8 +211,9 @@ export class WaterGraph {
         this.edgeName[at] = name;
         this.edgeMeters[at] = meters;
       }
+      if (i % STEP_ITEMS === 0) yield;
     }
-    this.component = this.labelComponents();
+    yield* this.labelComponents();
   }
 
   get nodeCount(): number {
@@ -216,12 +252,12 @@ export class WaterGraph {
     return distanceMeters(this.lat[a], this.lng[a], this.lat[b], this.lng[b]);
   }
 
-  private addGrid(
+  private *addGrid(
     g: WaterwayGrid,
     gridIndex: number,
     index: Map<number, number>,
     edges: number[],
-  ): void {
+  ): Generator<void, void> {
     const ids = new Int32Array(g.rows * g.cols).fill(-1);
     for (let r = 0; r < g.rows; r++) {
       for (let c = 0; c < g.cols; c++) {
@@ -235,6 +271,7 @@ export class WaterGraph {
           cell,
         );
       }
+      yield;
     }
     const at = (r: number, c: number): number =>
       r < 0 || c < 0 || r >= g.rows || c >= g.cols ? -1 : ids[r * g.cols + c];
@@ -255,6 +292,7 @@ export class WaterGraph {
         if (northWest >= 0 && west >= 0 && north >= 0)
           edges.push(id, northWest, g.n);
       }
+      yield;
     }
   }
 
@@ -276,15 +314,17 @@ export class WaterGraph {
   }
 
   // Đánh số các vùng nước thông nhau: biết ngay hai đầu có tới được nhau không, khỏi chạy A* vô ích.
-  private labelComponents(): Int32Array {
+  private *labelComponents(): Generator<void, void> {
     const label = new Int32Array(this.lat.length).fill(-1);
     let next = 0;
+    let visited = 0;
     for (let s = 0; s < label.length; s++) {
       if (label[s] >= 0) continue;
       label[s] = next;
       const stack = [s];
       while (stack.length > 0) {
         const u = stack.pop() as number;
+        if (++visited % STEP_ITEMS === 0) yield;
         for (let e = this.edgeStart[u]; e < this.edgeStart[u + 1]; e++) {
           const to = this.edgeTo[e];
           if (label[to] >= 0) continue;
@@ -294,7 +334,7 @@ export class WaterGraph {
       }
       next++;
     }
-    return label;
+    this.component = label;
   }
 
   // Điểm nước gần nhất của TỪNG vùng nước trong tầm MAX_ACCESS_METERS. Không chỉ lấy một điểm gần nhất: điểm đó có thể

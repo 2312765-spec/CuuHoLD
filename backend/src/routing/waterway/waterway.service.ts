@@ -1,6 +1,7 @@
 import {
   Injectable,
   Logger,
+  OnApplicationBootstrap,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { readFile } from 'node:fs/promises';
@@ -23,10 +24,15 @@ export interface WaterRouteRequest {
 
 // Tuyến đường thuỷ cho xuồng/ca nô (CLAUDE.md Mục 15.46). Tự tính trong tiến trình, không gọi dịch vụ ngoài.
 @Injectable()
-export class WaterwayService {
+export class WaterwayService implements OnApplicationBootstrap {
   private readonly logger = new Logger(WaterwayService.name);
-  // Chỉ dựng đồ thị khi có người hỏi đường thuỷ lần đầu — đa số lần chạy không cần tới.
   private graph: Promise<WaterGraph> | null = null;
+
+  // Dựng sẵn ở nền ngay khi khởi động: trên Render miễn phí mất ~10 giây, lâu hơn thời gian giao diện chịu chờ (8 giây).
+  // Lỗi thì loadGraph đã ghi log; không được làm sập server, lần hỏi sau sẽ đọc lại.
+  onApplicationBootstrap(): void {
+    this.loadGraph().catch(() => undefined);
+  }
 
   // null = không có đường thuỷ nối hai điểm. Ném 503 khi không đọc được dữ liệu.
   async route(request: WaterRouteRequest): Promise<NormalizedRoute | null> {
@@ -52,7 +58,7 @@ export class WaterwayService {
   }
 
   private async loadGraph(): Promise<WaterGraph> {
-    this.graph ??= this.readData().then((data) => new WaterGraph(data));
+    this.graph ??= this.readData().then((data) => WaterGraph.create(data));
     try {
       return await this.graph;
     } catch (e: unknown) {

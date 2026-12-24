@@ -1579,7 +1579,10 @@ Chốt: FE **Vercel**, BE **Render free + ping** `/api/health` 5 phút/lần, t�
   IP Render thấy có thể là IP Vercel (cùng lớp lỗi trên) và Render free 0,1 CPU dùng chung với SOS.
 
 **Kiểm chứng:** BE eslint sạch, 219/219 unit, 25/25 e2e (trừ `app.e2e-spec.ts` cần DB, đỏ sẵn), build sạch; FE build sạch.
-**Còn nợ:** [ ] deploy thật + chạy HOSTING.md Mục 3 (bước 1–9), ghi kết quả vào đây.
+**Còn nợ:** [ ] deploy thật + chạy HOSTING.md Mục 3 (bước 1–9), ghi kết quả vào đây. — **Một phần (2026-12-24, backend trên tài khoản
+Render mới):** build/start đúng lệnh ở HOSTING.md, `/api/health` `database: up`, 3 tài khoản demo đăng nhập được, tạo SOS → tự giao đội → chỉ huy
+và đội cùng thấy → huỷ không phạt, `gis/17–19` có hiệu lực. Bẫy gặp lại đúng như HOSTING.md: chuỗi `db.<ref>.supabase.co` → `ENETUNREACH`,
+đổi sang Session pooler là chạy. Chưa kiểm frontend và bước 7 (IP sau proxy).
 
 ### 15.29 Proxy tile qua backend, cờ mặc định tắt (2026-11-25)
 
@@ -2364,6 +2367,11 @@ Phương tiện thứ 4: `boat`, giao diện ghi **"Đường biển"** (ngườ
 **Kiểm chứng:** BE 758 unit + 127 e2e, FE 649 test, eslint/tsc/build sạch cả hai; bản `dist` đọc được file dữ liệu. Chromium (390×844, API giả nhưng tuyến do `WaterwayService`
 của `dist` tính trên dữ liệu thật): Phan Thiết → Phú Quý 102 km / ~7 giờ, Cát Tiên → hạ lưu Sông Đồng Nai 39,5 km, hồ Tuyền Lâm 4,2 km, hồ Xuân Hương 1,4 km.
 
+**Đo trên Render Free thật (2026-12-24, backend deploy lại trên tài khoản mới):** tuyến thuỷ ĐẦU TIÊN sau khi khởi động mất
+**10,8 giây** (0,1 CPU dựng đồ thị; máy dev chỉ ~0,1 giây) — quá 8 giây chờ của `http.ts`, và dựng một lượt làm đứng cả server. Các
+lượt sau 0,4–0,7 giây. Sửa: `WaterwayService.onApplicationBootstrap` dựng sẵn ở nền, `WaterGraph.create` chạy từng lát 8 ms rồi nhường
+event loop. ⚠️ Bản sửa này CHƯA đo lại trên Render.
+
 **Giới hạn — nói thẳng khi bảo vệ:**
 - Đây là đường trên BẢN ĐỒ, không phải luồng chạy tàu: không có độ sâu, dòng chảy, ghềnh, cầu thấp, thời tiết biển. Đập/thác **chưa có trên OSM** thì app không biết.
 - **Không mô phỏng vùng ngập lũ**: đường/ruộng bị ngập mà xuồng đi được không có trong dữ liệu — chỉ có sông, hồ, biển cố định.
@@ -2376,6 +2384,7 @@ của `dist` tính trên dữ liệu thật): Phan Thiết → Phú Quý 102 km 
 
 ---
 
+*Phiên bản: 2.37.2 — Cập nhật: 2026-12-24 (Mục 15.46 — dựng sẵn đồ thị đường thuỷ lúc khởi động, chia nhỏ để không đứng server; Mục 15.28 — kết quả deploy backend thật)*
 *Phiên bản: 2.37.1 — Cập nhật: 2026-12-24 (Mục 15.46 — giao diện đổi chữ "Xuồng" thành "Đường biển")*
 *Phiên bản: 2.37.0 — Cập nhật: 2026-12-24 (Mục 15.46 — tuyến đường thuỷ cho xuồng/ca nô: A* tự viết trên dữ liệu sông/hồ/biển OSM, cắt tại đập/thác, migration `gis/19`; Mục 15.44 — sửa giới hạn chu vi vùng né 10 km của Stadia và loại phà khỏi tuyến đường bộ)*
 *Phiên bản: 2.36.0 — Cập nhật: 2026-12-24 (Mục 15.44 — đã gọi Stadia Maps Valhalla thật: xe máy tránh cao tốc Liên Khương–Prenn, độ trễ ~120–150 ms; phát hiện giới hạn tổng chu vi `exclude_polygons` 10 km và phà bị coi là đường)*

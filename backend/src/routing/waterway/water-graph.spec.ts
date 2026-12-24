@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { distanceMeters, WaterGraph } from './water-graph';
 import type { WaterwayData, WaterwayGrid } from './water-graph';
 
@@ -258,5 +260,36 @@ describe('WaterGraph — biển, hồ (lưới)', () => {
     expect(r?.legs.map((l) => l.name)).toEqual(['Sông Cà Ty', 'Biển']);
     expect(r?.points[0]).toEqual([11.04, 108.0]);
     expect(r?.points.at(-1)).toEqual([11.0, 108.03]);
+  });
+});
+
+describe('WaterGraph.create — dựng chia nhỏ', () => {
+  const that = JSON.parse(
+    readFileSync(join(__dirname, 'data', 'lamdong-waterways.json'), 'utf8'),
+  ) as WaterwayData;
+
+  it('nhường event loop nhiều lần trong lúc dựng (server miễn phí mất ~10 giây), kết quả y như dựng một lượt', async () => {
+    let luotKhacChenVao = 0;
+    let xong = false;
+    const chen = (): void => {
+      luotKhacChenVao++;
+      if (!xong) setImmediate(chen);
+    };
+    setImmediate(chen);
+
+    const g = await WaterGraph.create(that);
+    xong = true;
+
+    expect(luotKhacChenVao).toBeGreaterThanOrEqual(3);
+    const motLuot = new WaterGraph(that);
+    expect(g.nodeCount).toBe(motLuot.nodeCount);
+    const [phanThiet, phuQuy] = [
+      { lat: 10.9235, lng: 108.1035 },
+      { lat: 10.543, lng: 108.931 },
+    ];
+    expect(g.route(phanThiet, phuQuy)).not.toBeNull();
+    expect(g.route(phanThiet, phuQuy)).toEqual(
+      motLuot.route(phanThiet, phuQuy),
+    );
   });
 });
