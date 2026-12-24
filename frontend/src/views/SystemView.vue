@@ -115,6 +115,13 @@ onMounted(() => {
               </span>
             </li>
             <li>
+              <span class="dot" :class="status.integrations.valhalla_configured ? 'ok' : 'warn'"></span>
+              <b>Tuyến xe máy (Valhalla)</b>
+              <span class="status-note">
+                {{ status.integrations.valhalla_configured ? 'Đã cấu hình' : 'Chưa cấu hình — xe máy dùng đường ô tô tránh cao tốc (ước tính)' }}
+              </span>
+            </li>
+            <li>
               <span class="dot" :class="status.integrations.esms_configured ? 'ok' : 'warn'"></span>
               <b>SMS dự phòng (eSMS)</b>
               <span class="status-note">

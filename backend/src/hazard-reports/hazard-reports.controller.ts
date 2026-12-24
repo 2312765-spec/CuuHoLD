@@ -1,8 +1,11 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
+  Headers,
   Param,
+  ParseIntPipe,
   ParseUUIDPipe,
   Patch,
   Post,
@@ -10,11 +13,11 @@ import {
   Req,
   Res,
   StreamableFile,
-  UploadedFile,
+  UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FilesInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import {
   ApiTags,
@@ -42,6 +45,7 @@ import {
 } from './dto/review-hazard-report.dto';
 import { ListHazardReportsQueryDto } from './dto/list-hazard-reports-query.dto';
 import { MAX_IMAGE_BYTES } from '../common/image-validation';
+import { MAX_PHOTOS, MIN_PHOTOS } from './verification/capture-set';
 
 interface AuthenticatedRequest extends Request {
   user: User;
@@ -70,24 +74,28 @@ export class HazardReportsController {
   @Post()
   @Throttle({ default: { limit: 10, ttl: hours(1) } })
   @ApiOperation({
-    summary:
-      'Gửi báo cáo cộng đồng về sạt lở/chặn đường (ẢNH BẮT BUỘC, chụp trực tiếp bằng camera) — vào trạng thái chờ duyệt, báo ngay cho quản trị viên; báo cáo trùng điểm tự gộp',
+    summary: `Gửi báo cáo cộng đồng về sạt lở/chặn đường: ${MIN_PHOTOS}–${MAX_PHOTOS} ảnh (trường "images") chụp trực tiếp bằng camera điện thoại từ các góc khác nhau, kèm photosMeta (hướng la bàn/GPS/giờ chụp từng ảnh). Vào trạng thái chờ duyệt, báo ngay cho quản trị viên; báo cáo trùng điểm tự gộp. Kết quả đối chiếu chỉ để quản trị viên tham khảo, không tự duyệt/từ chối.`,
   })
   @ApiConsumes('multipart/form-data')
   @UseInterceptors(
-    FileInterceptor('image', {
-      limits: { fileSize: MAX_IMAGE_BYTES, files: 1 },
+    FilesInterceptor('images', MAX_PHOTOS, {
+      limits: { fileSize: MAX_IMAGE_BYTES, files: MAX_PHOTOS },
     }),
   )
   async create(
     @Body() dto: CreateHazardReportDto,
-    @UploadedFile() file: UploadedImage | undefined,
+    @UploadedFiles() files: UploadedImage[] | undefined,
+    @Headers('user-agent') userAgent: string | undefined,
     @Req() req: AuthenticatedRequest,
   ): Promise<Wrapped<CreateReportResult>> {
     const data = await this.reportsService.create(
       {
         ...dto,
-        image: file ? { buffer: file.buffer, size: file.size } : undefined,
+        photos: (files ?? []).map((f) => ({
+          buffer: f.buffer,
+          size: f.size,
+        })),
+        userAgent,
       },
       req.user,
     );
@@ -131,20 +139,36 @@ export class HazardReportsController {
 
   @Get(':id/image')
   @ApiOperation({
-    summary: 'Ảnh minh chứng của báo cáo (chỉ commander hoặc người gửi)',
+    summary:
+      'Ảnh đầu tiên của báo cáo (đường dẫn cũ — chỉ commander hoặc người gửi)',
   })
   async image(
     @Param('id', ParseUUIDPipe) id: string,
     @Req() req: AuthenticatedRequest,
     @Res({ passthrough: true }) res: Response,
   ): Promise<StreamableFile> {
-    const img = await this.reportsService.getImage(id, req.user);
-    res.set({
-      'Content-Type': img.mime,
-      'Cache-Control': 'private, max-age=3600',
-      'X-Content-Type-Options': 'nosniff',
-    });
-    return new StreamableFile(img.data);
+    return this.stream(await this.reportsService.getImage(id, req.user), res);
+  }
+
+  @Get(':id/photos/:position')
+  @ApiOperation({
+    summary: `Ảnh số {position} (1–${MAX_PHOTOS}) của báo cáo (chỉ commander hoặc người gửi)`,
+  })
+  async photo(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('position', ParseIntPipe) position: number,
+    @Req() req: AuthenticatedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    if (position < 1 || position > MAX_PHOTOS) {
+      throw new BadRequestException(
+        `Số thứ tự ảnh phải từ 1 đến ${MAX_PHOTOS}`,
+      );
+    }
+    return this.stream(
+      await this.reportsService.getPhoto(id, position, req.user),
+      res,
+    );
   }
 
   @Patch(':id/approve')
@@ -180,5 +204,17 @@ export class HazardReportsController {
       data: await this.reportsService.reject(id, dto.note, req.user),
       message: 'Đã từ chối báo cáo',
     };
+  }
+
+  private stream(
+    img: { data: Buffer; mime: string },
+    res: Response,
+  ): StreamableFile {
+    res.set({
+      'Content-Type': img.mime,
+      'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    return new StreamableFile(img.data);
   }
 }

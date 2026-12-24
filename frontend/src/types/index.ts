@@ -152,6 +152,9 @@ export interface RescueTeam {
   status: RescueTeamStatus
   specialties: string[]
   ward_code: string
+  // Phương tiện của đội (rescue_teams.vehicle, gis/18). Vắng mặt = backend cũ chưa có cột này → coi là ô tô và
+  // KHÔNG gọi API lưu phương tiện (route đó chưa tồn tại ở backend cũ).
+  vehicle?: RouteProfile
   lat: number | null
   lng: number | null
   leader_id: string
@@ -198,6 +201,8 @@ export interface SystemStatus {
   database: { ok: boolean; latency_ms: number | null }
   integrations: {
     ors_configured: boolean
+    // Tuỳ chọn: backend cũ chưa trả trường này (xe máy vẫn chạy bằng ORS xấp xỉ).
+    valhalla_configured?: boolean
     esms_configured: boolean
     esms_brandname_configured: boolean
   }
@@ -224,6 +229,9 @@ export interface NearestTeam {
   name: string
   status: RescueTeamStatus
   specialties: string[]
+  // Phương tiện của đội (rescue_teams.vehicle, gis/18). Vắng mặt = backend cũ chưa có cột → KHÔNG ghi phương tiện
+  // (không bịa). `eta_minutes` do backend tính theo đúng phương tiện này (ô tô 40, xe máy 35, đi bộ 5 km/h).
+  vehicle?: RouteProfile
   lat: number
   lng: number
   distance_meters: number
@@ -271,6 +279,8 @@ export interface HazardReport {
   accuracy_m: number | null
   location_estimated: boolean
   has_image: boolean
+  // Số ảnh đính kèm (báo cáo cũ trước khi có bộ nhiều góc: 1 ảnh).
+  photo_count: number
   status: ReportStatus
   ward_code: string | null
   created_at: string
@@ -279,6 +289,55 @@ export interface HazardReport {
   hazard_id: string | null
   // Khác null = báo cáo này đã được GỘP vào báo cáo chính (cùng loại, cùng điểm trong 100 m).
   duplicate_of: string | null
+}
+
+// Một ảnh vừa chụp ở form báo cáo, kèm số đo lúc bấm chụp. Mọi số đo đều có thể null (máy không có
+// la bàn/GPS) — server gắn cờ cho người duyệt chứ không chặn gửi.
+export interface AnhGocChup {
+  blob: Blob
+  // ISO 8601, giờ máy người chụp.
+  capturedAt: string
+  // Hướng la bàn 0–359° (0 = Bắc) của camera sau.
+  headingDeg: number | null
+  lat: number | null
+  lng: number | null
+  accuracyM: number | null
+}
+
+// Cờ đối chiếu bộ ảnh (khớp VerificationFlag của backend). Chỉ commander thấy.
+export type VerificationFlag =
+  | 'heading_missing'
+  | 'views_not_distinct'
+  | 'gps_missing'
+  | 'gps_far_from_report'
+  | 'time_missing'
+  | 'time_stale'
+  | 'time_spread'
+  | 'duplicate_photo'
+  | 'reused_photo'
+  | 'desktop_device'
+  | 'ai_metadata'
+  | 'ai_suspected'
+
+export type VerificationLevel = 'ok' | 'warn' | 'risk'
+
+// Dấu hiệu "do AI tạo" tìm thấy trong metadata của một ảnh.
+export type AiSignal = 'iptc_ai_source' | 'ai_generator_name' | 'png_generation_params'
+
+// level = null: báo cáo cũ, chưa từng được đối chiếu.
+export interface ReportVerification {
+  level: VerificationLevel | null
+  flags: VerificationFlag[]
+}
+
+export interface ReportPhotoInfo {
+  position: number
+  heading_deg: number | null
+  captured_at: string | null
+  accuracy_m: number | null
+  // Xác suất do AI tạo 0..1; null = CHƯA chấm hoặc không chấm được — không có nghĩa là ảnh thật.
+  ai_score: number | null
+  ai_signals: AiSignal[]
 }
 
 // Cảnh báo đang hoạt động đã phủ khu vực của báo cáo.
@@ -306,7 +365,10 @@ export interface ReportFollower {
   description: string | null
   accuracy_m: number | null
   has_image: boolean
+  photo_count: number
   created_at: string
+  verification: ReportVerification
+  photos: ReportPhotoInfo[]
 }
 
 // Bản dành cho commander kiểm duyệt (hàng đợi + lịch sử): có thêm người báo, người duyệt, các
@@ -324,6 +386,8 @@ export interface HazardReportAdmin extends HazardReport {
   reporter_count: number
   nearby_hazard: NearbyHazard | null
   duplicates: ReportFollower[]
+  verification: ReportVerification
+  photos: ReportPhotoInfo[]
 }
 
 // Kết quả PATCH approve/reject — merged_count = số báo cáo trùng xử lý theo cùng.
@@ -332,10 +396,21 @@ export interface ReviewOutcome {
   merged_count: number
 }
 
+// Phương tiện di chuyển của tuyến đường (khớp backend ROUTE_PROFILES): ô tô | xe máy | đi bộ | xuồng/ca nô (đường thuỷ).
+export type RouteProfile = 'car' | 'motorcycle' | 'foot' | 'boat'
+
 // ---- Kết quả GET /api/routing/route (snake_case, giống các response REST khác) ----
 export interface RouteResult {
   distance_meters: number
   duration_seconds: number
+  // Phương tiện tuyến này được tính cho. Vắng mặt ở dữ liệu cũ/backend cũ = ô tô.
+  profile?: RouteProfile
+  // true khi không có profile đúng phương tiện (xe máy: đường ô tô tránh cao tốc) → tuyến + thời gian chỉ là ƯỚC TÍNH.
+  profile_approximate?: true
+  // Chỉ tuyến đường thuỷ (mét, đường chim bay): quãng đưa xuồng ra mặt nước và quãng từ chỗ cập bờ tới nạn nhân. Đã
+  // tính trong distance_meters/duration_seconds nhưng KHÔNG nằm trong geometry (geometry chỉ là phần trên nước).
+  access_start_meters?: number
+  access_end_meters?: number
   // [lat, lng] — backend đã đảo từ GeoJSON [lng, lat] của OpenRouteService, dùng thẳng cho Leaflet.
   geometry: [number, number][]
   // lat/lng: điểm bắt đầu của bước rẽ — dùng để phát hiện rescuer đã tới gần mà đọc to lên.
@@ -387,6 +462,13 @@ export interface UpdateTeamLocationResult {
   wardCode: string
   lat: number
   lng: number
+  updatedAt: string
+}
+
+// ---- Kết quả PATCH /api/rescue-teams/:id/vehicle (camelCase) ----
+export interface UpdateTeamVehicleResult {
+  teamId: string
+  vehicle: RouteProfile
   updatedAt: string
 }
 

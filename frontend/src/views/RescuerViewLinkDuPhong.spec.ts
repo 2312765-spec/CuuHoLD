@@ -127,6 +127,7 @@ describe('RescuerView — link Google Maps chỉ là dự phòng', () => {
   })
 
   afterEach(() => {
+    localStorage.clear() // lựa chọn phương tiện được nhớ — không để rò sang test khác
     wrapper?.unmount() // dừng watchPosition + interval 30s, tránh rò rỉ giữa các test
     wrapper = null
     vi.useRealTimers()
@@ -148,7 +149,8 @@ describe('RescuerView — link Google Maps chỉ là dự phòng', () => {
 
     expect(routingService.layTuyenDuongThat).toHaveBeenCalledWith(
       { lat: 12.0091, lng: 108.422 },
-      { lat: 11.9465, lng: 108.4419 }
+      { lat: 11.9465, lng: 108.4419 },
+      'car'
     )
     // Tuyến được đưa vào bản đồ của app (Leaflet) — không phải mở app khác.
     expect(w.findComponent(RescueMap).props('routeThat')).toEqual(TUYEN)

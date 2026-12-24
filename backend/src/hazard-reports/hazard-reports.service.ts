@@ -1,8 +1,11 @@
+import { createHash } from 'crypto';
 import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -15,6 +18,26 @@ import type { HazardSeverity, HazardType } from '../hazards/hazard.types';
 import type { HazardReportStatus } from '../common/socket-events.types';
 import { MAX_IMAGE_BYTES, detectImageMime } from '../common/image-validation';
 import type { AllowedImageMime } from '../common/image-validation';
+import {
+  MAX_PHOTOS,
+  MIN_PHOTOS,
+  evaluateCaptureSet,
+  isMobileUserAgent,
+  levelFromFlags,
+} from './verification/capture-set';
+import type {
+  CapturedPhoto,
+  VerificationFlag,
+  VerificationLevel,
+} from './verification/capture-set';
+import {
+  AI_SCORE_THRESHOLD,
+  AiImageDetector,
+  aiFlagsFromMetadata,
+  aiFlagsFromScores,
+  scanAiMetadata,
+} from './verification/ai-detection';
+import type { AiSignal } from './verification/ai-detection';
 
 export type ReportStatus = HazardReportStatus;
 
@@ -50,6 +73,8 @@ export interface HazardReportRow {
   accuracy_m: number | null;
   location_estimated: boolean;
   has_image: boolean;
+  // Số ảnh đính kèm (báo cáo cũ trước khi có bộ 4 góc: 1 ảnh trong cột image_data).
+  photo_count: number;
   status: ReportStatus;
   ward_code: string | null;
   created_at: string;
@@ -68,6 +93,24 @@ export interface CreateReportResult extends HazardReportRow {
   nearby_hazard: NearbyHazard | null;
 }
 
+// Kết quả đối chiếu bộ ảnh (xem verification/capture-set.ts). Chỉ commander thấy — người báo KHÔNG
+// được biết cờ nào đã bật, tránh bị hướng dẫn cách qua mặt. level = null: báo cáo cũ, chưa xác minh.
+export interface ReportVerification {
+  level: VerificationLevel | null;
+  flags: VerificationFlag[];
+}
+
+// Thông tin một ảnh của báo cáo (KHÔNG kèm byte ảnh — xem getPhoto()).
+export interface ReportPhotoInfo {
+  position: number;
+  heading_deg: number | null;
+  captured_at: string | null;
+  accuracy_m: number | null;
+  // Xác suất do AI tạo (0..1); null = chưa chấm/không chấm được — KHÔNG có nghĩa là ảnh thật.
+  ai_score: number | null;
+  ai_signals: AiSignal[];
+}
+
 // Một báo cáo đã được gộp vào báo cáo chính — commander cần xem ảnh/mô tả của từng người.
 export interface ReportFollower {
   id: string;
@@ -77,7 +120,10 @@ export interface ReportFollower {
   description: string | null;
   accuracy_m: number | null;
   has_image: boolean;
+  photo_count: number;
   created_at: string;
+  verification: ReportVerification;
+  photos: ReportPhotoInfo[];
 }
 
 export interface HazardReportAdminRow extends HazardReportRow {
@@ -94,6 +140,18 @@ export interface HazardReportAdminRow extends HazardReportRow {
   // Chỉ tính cho báo cáo chờ duyệt: cảnh báo đang hoạt động đã phủ khu vực này.
   nearby_hazard: NearbyHazard | null;
   duplicates: ReportFollower[];
+  verification: ReportVerification;
+  photos: ReportPhotoInfo[];
+}
+
+// Số đo client gửi kèm TỪNG ảnh (cùng thứ tự với `photos`). Mọi trường đều có thể thiếu/giả — chỉ là
+// bằng chứng phụ để gắn cờ, không phải sự thật đã được xác thực.
+export interface PhotoMetaInput {
+  capturedAt?: string | null;
+  headingDeg?: number | null;
+  lat?: number | null;
+  lng?: number | null;
+  accuracyM?: number | null;
 }
 
 export interface CreateReportInput {
@@ -103,7 +161,27 @@ export interface CreateReportInput {
   lng: number;
   accuracyMeters?: number;
   locationEstimated?: boolean;
-  image?: { buffer: Buffer; size: number };
+  photos?: { buffer: Buffer; size: number }[];
+  photosMeta?: PhotoMetaInput[];
+  userAgent?: string;
+}
+
+// Ảnh đã kiểm hợp lệ, sẵn sàng ghi DB.
+interface ValidatedPhoto {
+  position: number;
+  data: Buffer;
+  mime: AllowedImageMime;
+  size: number;
+  sha256: string;
+  meta: PhotoMetaInput;
+  signals: AiSignal[];
+}
+
+// Ảnh đưa cho bộ chấm điểm AI chạy nền.
+export interface ScorablePhoto {
+  position: number;
+  data: Buffer;
+  mime: AllowedImageMime;
 }
 
 export interface ReportImage {
@@ -122,36 +200,93 @@ export interface ReviewOutcome {
   merged_count: number;
 }
 
-// KHÔNG chọn image_data ở đây — ảnh nặng, chỉ đọc qua getImage().
+// Báo cáo MỚI lưu ảnh ở hazard_report_images; báo cáo cũ (1 ảnh) vẫn nằm ở cột image_data.
+// KHÔNG chọn byte ảnh ở danh sách — ảnh nặng, chỉ đọc qua getPhoto().
+const hasImageSql = (alias: string): string =>
+  `(${alias}.image_data IS NOT NULL OR EXISTS (SELECT 1 FROM hazard_report_images pi WHERE pi.report_id = ${alias}.id))`;
+const photoCountSql = (alias: string): string =>
+  `((SELECT COUNT(*)::int FROM hazard_report_images pc WHERE pc.report_id = ${alias}.id) + (CASE WHEN ${alias}.image_data IS NOT NULL THEN 1 ELSE 0 END))`;
+
 const REPORT_COLUMNS = `
   r.id, r.type, r.description,
   ST_Y(r.location::geometry) AS lat,
   ST_X(r.location::geometry) AS lng,
   r.accuracy_m, r.location_estimated,
-  (r.image_data IS NOT NULL) AS has_image,
+  ${hasImageSql('r')} AS has_image,
+  ${photoCountSql('r')} AS photo_count,
   r.status, r.ward_code, r.created_at, r.reviewed_at, r.review_note, r.hazard_id,
   r.duplicate_of
 `;
 
-interface RawAdminRow extends Omit<
-  HazardReportAdminRow,
-  'nearby_hazard' | 'duplicates'
-> {
+interface RawVerification {
+  verification_level: VerificationLevel | null;
+  verification_flags: VerificationFlag[] | null;
+}
+
+interface RawAdminRow
+  extends
+    Omit<
+      HazardReportAdminRow,
+      'nearby_hazard' | 'duplicates' | 'verification' | 'photos'
+    >,
+    RawVerification {
   nearby_hazard_id: string | null;
   nearby_hazard_type: HazardType | null;
   nearby_hazard_severity: HazardSeverity | null;
   nearby_hazard_distance_m: number | null;
 }
 
-type FollowerRow = ReportFollower & { duplicate_of: string };
+type FollowerRow = Omit<ReportFollower, 'verification' | 'photos'> &
+  RawVerification & { duplicate_of: string };
+
+interface RawPhotoRow {
+  report_id: string;
+  position: number;
+  heading_deg: number | null;
+  captured_at: Date | string | null;
+  accuracy_m: number | null;
+  // NUMERIC của Postgres về dạng chuỗi.
+  ai_score: string | number | null;
+  ai_signals: AiSignal[] | null;
+}
+
+const toVerification = (raw: RawVerification): ReportVerification => ({
+  level: raw.verification_level ?? null,
+  flags: raw.verification_flags ?? [],
+});
+
+const toPhotoInfo = (r: RawPhotoRow): ReportPhotoInfo => ({
+  position: Number(r.position),
+  heading_deg: r.heading_deg === null ? null : Number(r.heading_deg),
+  captured_at:
+    r.captured_at === null ? null : new Date(r.captured_at).toISOString(),
+  accuracy_m: r.accuracy_m === null ? null : Number(r.accuracy_m),
+  ai_score: r.ai_score === null ? null : Number(r.ai_score),
+  ai_signals: r.ai_signals ?? [],
+});
+
+// Báo cáo cũ có ảnh trong image_data mà không có dòng nào ở hazard_report_images: hiện như 1 ảnh
+// chưa có số đo nào.
+const LEGACY_PHOTO: ReportPhotoInfo = {
+  position: 1,
+  heading_deg: null,
+  captured_at: null,
+  accuracy_m: null,
+  ai_score: null,
+  ai_signals: [],
+};
 
 @Injectable()
 export class HazardReportsService {
+  private readonly logger = new Logger(HazardReportsService.name);
+
   constructor(
     private dataSource: DataSource,
     private gisService: GisService,
     private hazardsService: HazardsService,
     private sosGateway: SosGateway,
+    private aiDetector: AiImageDetector,
+    @Inject(AI_SCORE_THRESHOLD) private aiThreshold: number,
   ) {}
 
   async create(
@@ -159,7 +294,7 @@ export class HazardReportsService {
     reporter: User,
   ): Promise<CreateReportResult> {
     // Kiểm tra ảnh TRƯỚC mọi truy vấn DB: đầu vào sai thì từ chối ngay, không tốn lượt gọi nào.
-    const image = this.validateImage(input.image);
+    const photos = this.validatePhotos(input.photos, input.photosMeta);
 
     // Báo cáo ở ngoài tỉnh là vô nghĩa với hệ thống và là dấu hiệu nhiễu/spam.
     const inside = await this.gisService.isPointInProvince(
@@ -197,44 +332,99 @@ export class HazardReportsService {
       );
     }
 
+    const verification = await this.verify(photos, input, input.userAgent);
+
     // Tìm báo cáo chính để gộp NGAY TRONG câu INSERT (subquery) thay vì tra cứu riêng rồi mới chèn:
     // thu hẹp khe hở đua (2 người gửi cùng lúc thì người sau thấy người trước đã commit). Báo cáo
     // chính = báo cáo CHỜ DUYỆT cũ nhất, cùng loại, trong bán kính, và bản thân nó không phải báo
     // cáo đã gộp. Cast tường minh mọi tham số vì INSERT ... SELECT không tự suy ra kiểu từ cột đích.
     // ward_code KHÔNG truyền tay — trigger trg_hazard_reports_set_ward tự suy ra từ location.
-    const inserted = await this.dataSource.query<
-      { id: string; duplicate_of: string | null }[]
-    >(
-      `
-      INSERT INTO hazard_reports
-        (reporter_id, type, description, location, accuracy_m, location_estimated,
-         image_data, image_mime, duplicate_of)
-      SELECT $1::uuid, $2::varchar, $3::text,
-             ST_SetSRID(ST_MakePoint($4::float8, $5::float8), 4326),
-             $6::int, $7::boolean, $8::bytea, $9::varchar,
-             (SELECT p.id FROM hazard_reports p
-              WHERE p.status = 'pending' AND p.duplicate_of IS NULL AND p.type = $2::varchar
-                AND ST_DWithin(p.location::geography,
-                               ST_SetSRID(ST_MakePoint($4::float8, $5::float8), 4326)::geography,
-                               $10::float8)
-              ORDER BY p.created_at ASC
-              LIMIT 1)
-      RETURNING id, duplicate_of
-    `,
-      [
-        reporter.id,
-        input.type,
-        input.description?.trim() || null,
-        input.lng,
-        input.lat,
-        input.accuracyMeters != null ? Math.round(input.accuracyMeters) : null,
-        input.locationEstimated ?? false,
-        image.data,
-        image.mime,
-        DUPLICATE_RADIUS_M,
-      ],
+    // Báo cáo và toàn bộ ảnh ghi trong MỘT giao dịch: không để lại báo cáo thiếu ảnh.
+    const { id, duplicate_of: mergedInto } = await this.dataSource.transaction(
+      async (manager) => {
+        const inserted = await manager.query<
+          { id: string; duplicate_of: string | null }[]
+        >(
+          `
+          INSERT INTO hazard_reports
+            (reporter_id, type, description, location, accuracy_m, location_estimated,
+             verification_level, verification_flags, duplicate_of)
+          SELECT $1::uuid, $2::varchar, $3::text,
+                 ST_SetSRID(ST_MakePoint($4::float8, $5::float8), 4326),
+                 $6::int, $7::boolean, $8::varchar, $9::text[],
+                 (SELECT p.id FROM hazard_reports p
+                  WHERE p.status = 'pending' AND p.duplicate_of IS NULL AND p.type = $2::varchar
+                    AND ST_DWithin(p.location::geography,
+                                   ST_SetSRID(ST_MakePoint($4::float8, $5::float8), 4326)::geography,
+                                   $10::float8)
+                  ORDER BY p.created_at ASC
+                  LIMIT 1)
+          RETURNING id, duplicate_of
+        `,
+          [
+            reporter.id,
+            input.type,
+            input.description?.trim() || null,
+            input.lng,
+            input.lat,
+            input.accuracyMeters != null
+              ? Math.round(input.accuracyMeters)
+              : null,
+            input.locationEstimated ?? false,
+            verification.level,
+            verification.flags,
+            DUPLICATE_RADIUS_M,
+          ],
+        );
+        const created = inserted[0];
+
+        const rows: string[] = [];
+        const params: unknown[] = [created.id];
+        for (const photo of photos) {
+          const b = params.length; // chỉ số tham số cuối đã dùng
+          rows.push(
+            `($1::uuid, $${b + 1}::smallint, $${b + 2}::varchar, $${b + 3}::bytea, $${b + 4}::int, $${b + 5}::char(64),
+              $${b + 6}::timestamptz, $${b + 7}::smallint,
+              ST_SetSRID(ST_MakePoint($${b + 8}::float8, $${b + 9}::float8), 4326),
+              $${b + 10}::int, $${b + 11}::text[])`,
+          );
+          params.push(
+            photo.position,
+            photo.mime,
+            photo.data,
+            photo.size,
+            photo.sha256,
+            photo.meta.capturedAt ?? null,
+            photo.meta.headingDeg ?? null,
+            photo.meta.lng ?? null,
+            photo.meta.lat ?? null,
+            photo.meta.accuracyM ?? null,
+            photo.signals,
+          );
+        }
+        await manager.query(
+          `INSERT INTO hazard_report_images
+             (report_id, position, mime_type, data, size_bytes, sha256,
+              captured_at, heading_deg, location, accuracy_m, ai_signals)
+           VALUES ${rows.join(', ')}`,
+          params,
+        );
+        return created;
+      },
     );
-    const { id, duplicate_of: mergedInto } = inserted[0];
+
+    // Chấm điểm AI chạy NỀN: dịch vụ ngoài có thể chậm/treo, không được làm chậm hay làm hỏng việc
+    // gửi báo cáo. Chưa cấu hình thì không gửi ảnh đi đâu cả.
+    if (this.aiDetector.isEnabled()) {
+      void this.runAiScoring(
+        id,
+        photos.map((p) => ({
+          position: p.position,
+          data: p.data,
+          mime: p.mime,
+        })),
+      );
+    }
 
     const [row, reporterCount, nearby] = await Promise.all([
       this.findOwnById(id),
@@ -261,25 +451,124 @@ export class HazardReportsService {
     };
   }
 
-  private validateImage(image: CreateReportInput['image']): {
-    data: Buffer;
-    mime: AllowedImageMime;
-  } {
-    if (!image) {
-      throw new BadRequestException(
-        'Cần ảnh hiện trường chụp trực tiếp bằng camera để gửi báo cáo',
+  // Chấm điểm "ảnh do AI tạo" bằng bộ phát hiện cắm ngoài, sau khi báo cáo đã lưu. Không bao giờ
+  // ném lỗi: dịch vụ lỗi/không trả điểm thì thôi (điểm null = chưa kiểm tra, KHÔNG suy ra ảnh thật).
+  async runAiScoring(
+    reportId: string,
+    photos: readonly ScorablePhoto[],
+  ): Promise<void> {
+    if (!this.aiDetector.isEnabled()) return;
+    try {
+      const results = await Promise.all(
+        photos.map((p) =>
+          this.aiDetector.detect({ data: p.data, mime: p.mime }),
+        ),
+      );
+      const scores = results.map((r) => r.score);
+      if (scores.every((s) => s === null)) return;
+
+      await this.dataSource.query(
+        `UPDATE hazard_report_images i
+         SET ai_score = v.score, ai_provider = v.provider
+         FROM unnest($2::int[], $3::numeric[], $4::text[]) AS v(position, score, provider)
+         WHERE i.report_id = $1 AND i.position = v.position`,
+        [
+          reportId,
+          photos.map((p) => p.position),
+          scores,
+          results.map((r) => r.provider),
+        ],
+      );
+
+      const flags = aiFlagsFromScores(scores, this.aiThreshold);
+      if (flags.length > 0) {
+        await this.dataSource.query(
+          `UPDATE hazard_reports
+           SET verification_level = 'risk',
+               verification_flags = ARRAY(
+                 SELECT DISTINCT f FROM unnest(verification_flags || $2::text[]) AS f)
+           WHERE id = $1`,
+          [reportId, flags],
+        );
+      }
+    } catch (err) {
+      // Chỉ ghi thông điệp lỗi — không ghi ảnh/toạ độ.
+      this.logger.warn(
+        `Chấm điểm ảnh AI cho báo cáo ${reportId} thất bại: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    if (image.size > MAX_IMAGE_BYTES) {
-      throw new BadRequestException('Ảnh quá lớn (tối đa 2MB)');
-    }
-    const mime = detectImageMime(image.buffer);
-    if (!mime) {
+  }
+
+  // Đối chiếu bộ ảnh với báo cáo → cờ + mức tin cậy. Chỉ là bằng chứng phụ cho commander, không
+  // bao giờ tự từ chối/duyệt: số đo do chính client gửi nên người gọi thẳng API có thể làm giả.
+  private async verify(
+    photos: readonly ValidatedPhoto[],
+    report: { lat: number; lng: number },
+    userAgent: string | undefined,
+  ): Promise<{ level: VerificationLevel; flags: VerificationFlag[] }> {
+    const known = await this.dataSource.query<{ sha256: string }[]>(
+      `SELECT sha256 FROM hazard_report_images WHERE sha256 = ANY($1::bpchar[])`,
+      [photos.map((p) => p.sha256)],
+    );
+    const captured: CapturedPhoto[] = photos.map((p) => ({
+      sha256: p.sha256,
+      capturedAt: p.meta.capturedAt ?? null,
+      headingDeg: p.meta.headingDeg ?? null,
+      lat: p.meta.lat ?? null,
+      lng: p.meta.lng ?? null,
+      accuracyM: p.meta.accuracyM ?? null,
+    }));
+    const { flags } = evaluateCaptureSet({
+      photos: captured,
+      report,
+      now: new Date(),
+      deviceIsMobile: isMobileUserAgent(userAgent),
+      knownHashes: new Set(known.map((k) => k.sha256.trim())),
+    });
+    const all = [
+      ...flags,
+      ...aiFlagsFromMetadata(photos.flatMap((p) => p.signals)),
+    ];
+    return { level: levelFromFlags(all), flags: [...new Set(all)] };
+  }
+
+  private validatePhotos(
+    photos: CreateReportInput['photos'],
+    meta: CreateReportInput['photosMeta'],
+  ): ValidatedPhoto[] {
+    if (!photos || photos.length < MIN_PHOTOS) {
       throw new BadRequestException(
-        'File tải lên không phải ảnh hợp lệ (chỉ nhận JPEG, PNG hoặc WebP)',
+        `Cần ít nhất ${MIN_PHOTOS} ảnh chụp trực tiếp bằng camera điện thoại, từ ${MIN_PHOTOS} góc khác nhau quanh hiện trường`,
       );
     }
-    return { data: image.buffer, mime };
+    if (photos.length > MAX_PHOTOS) {
+      throw new BadRequestException(`Tối đa ${MAX_PHOTOS} ảnh mỗi báo cáo`);
+    }
+    if (!meta || meta.length !== photos.length) {
+      throw new BadRequestException(
+        'Số liệu đo kèm ảnh (hướng, vị trí, giờ chụp) không khớp số ảnh',
+      );
+    }
+    return photos.map((photo, i) => {
+      if (photo.size > MAX_IMAGE_BYTES) {
+        throw new BadRequestException(`Ảnh ${i + 1} quá lớn (tối đa 2MB)`);
+      }
+      const mime = detectImageMime(photo.buffer);
+      if (!mime) {
+        throw new BadRequestException(
+          `Ảnh ${i + 1} không phải ảnh hợp lệ (chỉ nhận JPEG, PNG hoặc WebP)`,
+        );
+      }
+      return {
+        position: i + 1,
+        data: photo.buffer,
+        mime,
+        size: photo.size,
+        sha256: createHash('sha256').update(photo.buffer).digest('hex'),
+        meta: meta[i],
+        signals: scanAiMetadata(photo.buffer),
+      };
+    });
   }
 
   private async countGroupReporters(primaryId: string): Promise<number> {
@@ -344,7 +633,7 @@ export class HazardReportsService {
     const rows = await this.dataSource.query<RawAdminRow[]>(
       `SELECT ${REPORT_COLUMNS},
               r.reporter_id, u.name AS reporter_name, u.phone AS reporter_phone,
-              rv.name AS reviewed_by_name,
+              rv.name AS reviewed_by_name, r.verification_level, r.verification_flags,
               hz.severity AS hazard_severity, hz.is_active AS hazard_is_active,
               (SELECT COUNT(*)::int FROM hazard_reports d
                WHERE d.duplicate_of = r.id AND d.status = r.status) AS duplicate_count,
@@ -377,16 +666,57 @@ export class HazardReportsService {
     const followers = await this.dataSource.query<FollowerRow[]>(
       `SELECT d.id, d.duplicate_of, d.reporter_id,
               u.name AS reporter_name, u.phone AS reporter_phone,
-              d.description, d.accuracy_m, (d.image_data IS NOT NULL) AS has_image, d.created_at
+              d.description, d.accuracy_m,
+              ${hasImageSql('d')} AS has_image, ${photoCountSql('d')} AS photo_count,
+              d.verification_level, d.verification_flags, d.created_at
        FROM hazard_reports d JOIN users u ON u.id = d.reporter_id
        WHERE d.duplicate_of = ANY($1::uuid[]) AND d.status = $2
        ORDER BY d.created_at ASC`,
       [rows.map((r) => r.id), status],
     );
+
+    // Thông tin từng ảnh của CẢ báo cáo chính lẫn báo cáo gộp, một truy vấn duy nhất. KHÔNG kéo byte ảnh.
+    const photoRows = await this.dataSource.query<RawPhotoRow[]>(
+      `SELECT report_id, position, heading_deg, captured_at, accuracy_m, ai_score, ai_signals
+       FROM hazard_report_images
+       WHERE report_id = ANY($1::uuid[])
+       ORDER BY position ASC`,
+      [[...rows.map((r) => r.id), ...followers.map((f) => f.id)]],
+    );
+    const photosByReport = new Map<string, ReportPhotoInfo[]>();
+    for (const pr of photoRows) {
+      photosByReport.set(pr.report_id, [
+        ...(photosByReport.get(pr.report_id) ?? []),
+        toPhotoInfo(pr),
+      ]);
+    }
+    const photosOf = (id: string, hasImage: boolean): ReportPhotoInfo[] => {
+      const found = [...(photosByReport.get(id) ?? [])].sort(
+        (a, b) => a.position - b.position,
+      );
+      if (found.length > 0) return found;
+      return hasImage ? [LEGACY_PHOTO] : [];
+    };
+
     const byPrimary = new Map<string, ReportFollower[]>();
     for (const f of followers) {
-      const { duplicate_of: primaryId, ...follower } = f;
-      byPrimary.set(primaryId, [...(byPrimary.get(primaryId) ?? []), follower]);
+      const {
+        duplicate_of: primaryId,
+        verification_level,
+        verification_flags,
+        ...follower
+      } = f;
+      byPrimary.set(primaryId, [
+        ...(byPrimary.get(primaryId) ?? []),
+        {
+          ...follower,
+          verification: toVerification({
+            verification_level,
+            verification_flags,
+          }),
+          photos: photosOf(f.id, f.has_image),
+        },
+      ]);
     }
 
     return rows.map((raw) => {
@@ -395,6 +725,8 @@ export class HazardReportsService {
         nearby_hazard_type,
         nearby_hazard_severity,
         nearby_hazard_distance_m,
+        verification_level,
+        verification_flags,
         ...rest
       } = raw;
       return {
@@ -412,30 +744,54 @@ export class HazardReportsService {
               }
             : null,
         duplicates: byPrimary.get(raw.id) ?? [],
+        verification: toVerification({
+          verification_level,
+          verification_flags,
+        }),
+        photos: photosOf(raw.id, raw.has_image),
       };
     });
   }
 
-  async getImage(id: string, user: User): Promise<ReportImage> {
+  // Ảnh số `position` (1..8) của báo cáo. Báo cáo cũ (1 ảnh trong image_data) chỉ có ảnh số 1.
+  async getPhoto(
+    id: string,
+    position: number,
+    user: User,
+  ): Promise<ReportImage> {
     const rows = await this.dataSource.query<
       {
-        image_data: Buffer | null;
-        image_mime: AllowedImageMime | null;
         reporter_id: string;
+        legacy_data: Buffer | null;
+        legacy_mime: AllowedImageMime | null;
+        data: Buffer | null;
+        mime: AllowedImageMime | null;
       }[]
     >(
-      `SELECT image_data, image_mime, reporter_id FROM hazard_reports WHERE id = $1`,
-      [id],
+      `SELECT r.reporter_id, r.image_data AS legacy_data, r.image_mime AS legacy_mime,
+              i.data, i.mime_type AS mime
+       FROM hazard_reports r
+       LEFT JOIN hazard_report_images i ON i.report_id = r.id AND i.position = $2
+       WHERE r.id = $1`,
+      [id, position],
     );
     const row = rows[0];
-    if (!row || !row.image_data || !row.image_mime) {
-      throw new NotFoundException('Báo cáo không có ảnh');
-    }
+    if (!row) throw new NotFoundException('Không tìm thấy báo cáo');
     // Ảnh hiện trường có thể lộ vị trí/danh tính người báo — chỉ commander và chính người báo xem.
+    // Kiểm quyền TRƯỚC khi báo "không có ảnh" để người ngoài không dò được ảnh nào tồn tại.
     if (user.role !== 'commander' && row.reporter_id !== user.id) {
       throw new ForbiddenException('Không có quyền xem ảnh này');
     }
-    return { data: row.image_data, mime: row.image_mime };
+    if (row.data && row.mime) return { data: row.data, mime: row.mime };
+    if (position === 1 && row.legacy_data && row.legacy_mime) {
+      return { data: row.legacy_data, mime: row.legacy_mime };
+    }
+    throw new NotFoundException('Báo cáo không có ảnh này');
+  }
+
+  // Đường dẫn cũ /:id/image: ảnh đầu tiên.
+  async getImage(id: string, user: User): Promise<ReportImage> {
+    return this.getPhoto(id, 1, user);
   }
 
   // Duyệt: "chiếm" báo cáo bằng UPDATE có điều kiện status='pending' (2 commander bấm cùng lúc

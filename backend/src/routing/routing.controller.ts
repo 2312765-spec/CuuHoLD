@@ -24,7 +24,7 @@ export class RoutingController {
   @Roles('rescuer')
   @ApiOperation({
     summary:
-      'Tuyến đường bộ thật từ vị trí rescuer tới nạn nhân (OpenRouteService)',
+      'Tuyến đường thật từ vị trí rescuer tới nạn nhân (OpenRouteService) — chọn phương tiện: ô tô, xe máy (xấp xỉ), đi bộ',
   })
   async route(@Query() query: RouteQueryDto): Promise<RouteResponse> {
     const data = await this.routingService.findRoute(
@@ -32,6 +32,7 @@ export class RoutingController {
       query.fromLng,
       query.toLat,
       query.toLng,
+      { profile: query.profile },
     );
     return { success: true, data, message: 'OK' };
   }

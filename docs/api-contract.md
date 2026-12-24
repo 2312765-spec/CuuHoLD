@@ -423,8 +423,8 @@ nhân không cần chỉ dẫn rẽ) và không có tuyến thay thế:
 đội đã tới nơi (`arrived`) hoặc SOS đã kết thúc, hoặc OpenRouteService lỗi/hết quota/mất mạng — backend nuốt lỗi vì đây
 chỉ là thông tin phụ, không được làm hỏng màn theo dõi SOS (vẫn còn trạng thái + chấm vị trí đội).
 
-Backend cache kết quả thành công trong RAM 25 giây theo SOS (nên số liệu có thể trễ ~25 giây + chu kỳ gửi GPS 30 giây
-của đội; lần lỗi không được cache). Mỗi lượt không cache tốn 1 lượt OpenRouteService (2 lượt khi bị cảnh báo chặn).
+Backend cache kết quả thành công trong RAM 25 giây theo SOS + phương tiện của đội (đội đổi phương tiện thì tính lại ngay, không trả
+tuyến cũ; nên số liệu có thể trễ ~25 giây + chu kỳ gửi GPS 30 giây của đội; lần lỗi không được cache). Mỗi lượt không cache tốn 1 lượt OpenRouteService (2 lượt khi bị cảnh báo chặn).
 
 ### PATCH /api/sos/:id/cancel
 Role: `victim`, phải là chủ SOS (`403` nếu không phải).
@@ -571,12 +571,17 @@ Tìm đội cứu hộ `available` gần một toạ độ (PostGIS `ST_DWithin`
       "specialties": ["flood", "medical"],
       "lat": 11.9465, "lng": 108.4419,
       "distance_meters": 1234, "eta_minutes": 2,
+      "vehicle": "car",
       "leader_name": "Trần Văn B", "leader_phone": "0901234567"
     }
   ]
 }
 ```
-`eta_minutes` là ước tính thô (khoảng cách / 40km/h), không phải routing thật.
+`eta_minutes` là ước tính thô theo đường CHIM BAY, không phải routing thật; tính theo `vehicle` của từng đội (ô tô 40, xe máy 35,
+đi bộ 5, xuồng 15 km/h — `ROUTE_PROFILE_SPEED_KMH`; đội chưa có phương tiện tính như ô tô). `distance_meters`/`eta_minutes` là SỐ (không còn là
+chuỗi của driver pg). Sự kiện socket `team:location-updated` có `estimatedArrival` tính cùng công thức, theo phương tiện của đội.
+`vehicle` (`car` | `motorcycle` | `foot` | `boat`, CLAUDE.md Mục 15.44, 15.46) là phương tiện đội đã đăng ký — để biết đội
+đi bằng gì; chọn đội tự động dùng đúng giá trị này khi tính thời gian đi thật.
 
 ### GET /api/gis/sos-heatmap
 Tổng hợp số lượng SOS theo vị trí + xã/phường trong khoảng thời gian.
@@ -630,6 +635,7 @@ Role: `rescuer`. Tuyến đường bộ THẬT từ vị trí rescuer tới nạ
 | `fromLng` | ✅ | -180..180 |
 | `toLat` | ✅ | -90..90 — vị trí nạn nhân |
 | `toLng` | ✅ | -180..180 |
+| `profile` | ❌ | Phương tiện: `car` (ô tô, mặc định) \| `motorcycle` (xe máy — **xấp xỉ**) \| `foot` (đi bộ) \| `boat` (xuồng/ca nô — đường thuỷ). Giá trị khác → `400`. Xem "Phương tiện" bên dưới |
 
 **200 OK**
 ```json
@@ -638,6 +644,10 @@ Role: `rescuer`. Tuyến đường bộ THẬT từ vị trí rescuer tới nạ
   "data": {
     "distance_meters": 1626,
     "duration_seconds": 145,
+    "profile": "car",            // phương tiện tuyến được tính cho
+    "profile_approximate": true, // optional — xe máy chưa có Valhalla, và MỌI tuyến "boat": chỉ là ước tính
+    "access_start_meters": 520,  // optional — CHỈ "boat": quãng đưa xuồng ra mặt nước (không nằm trong geometry)
+    "access_end_meters": 780,    // optional — CHỈ "boat": quãng từ chỗ cập bờ tới nạn nhân
     "geometry": [[11.94, 108.44], [11.941, 108.441]],
     "instructions": [{ "text": "Rẽ phải vào Trần Phú", "distance_meters": 500 }],
     "crosses_hazard": true,   // optional — CHỈ có khi không có đường nào tránh được vùng cảnh báo chặn đường (xem dưới)
@@ -672,6 +682,31 @@ là ràng buộc CỨNG: nếu các vùng chặn cắt hết lối ra/vào của
 `ST_DWithin` theo bán kính từng cảnh báo; có thể rỗng nếu tra DB lỗi). Frontend vẽ cam nét đứt thay vì
 xanh liền, không vẽ tuyến thay thế (cũng không né vùng đó) và ghi rõ "xuyên vùng cảnh báo" ở chú thích bản
 đồ + thẻ nhiệm vụ. `503` giờ chỉ còn khi chính lần thử không né cũng không có tuyến.
+
+**Phương tiện (`profile`, từ 2026-12-20, CLAUDE.md Mục 15.43).** Tên `car`/`motorcycle`/`foot`/`boat` là tên phía app, backend
+tự đổi sang profile OpenRouteService từ một bảng cố định (client không chọn được tên profile ORS):
+`car` → `driving-car`; `foot` → `foot-walking`; `motorcycle` → `driving-car` kèm `options.avoid_features: ["highways"]`
+(ORS không có profile xe máy; xấp xỉ = đường ô tô tránh cao tốc, nên có thể bỏ sót lối nhỏ xe máy đi được và thời gian tính theo
+tốc độ ô tô — vì vậy response có `profile_approximate: true`). Vùng cảnh báo đỏ áp dụng cho cả 3 phương tiện đường bộ. Chọn đội tự động và
+`GET /api/sos/:id/team-route` giờ tính theo phương tiện ĐỘI đã đăng ký (`PATCH /api/rescue-teams/:id/vehicle`, Mục 4).
+
+**Xe máy đúng nghĩa qua Valhalla (từ 2026-12-20, CLAUDE.md Mục 15.44).** Khi `VALHALLA_ROUTE_URL` được cấu hình, tuyến
+`motorcycle` tính bằng Valhalla (`costing: motorcycle`, theo thẻ truy cập OSM — VD cao tốc gắn `motorcycle=no` bị tránh) và
+response KHÔNG có `profile_approximate`; vùng cảnh báo đỏ truyền qua `exclude_polygons`. Chưa cấu hình, hoặc Valhalla lỗi/hết hạn
+mức → tự lùi về ORS như mô tả trên (kèm `profile_approximate: true`). Valhalla không có tiếng Việt, nên `instructions[].text`
+của tuyến xe máy do backend tự sinh theo loại bước rẽ (VD "Rẽ phải vào Đường Vòng").
+Máy chủ Stadia giới hạn TỔNG CHU VI các vùng né ≤ 10 km: backend chỉ gửi các vùng gần tuyến nhất trong hạn mức, rồi tự kiểm
+tuyến trả về có cắt vùng nào đã bỏ ra không (có thì gọi lại kèm vùng đó; vẫn không được thì lùi về ORS).
+
+**Phà không phải đường bộ (từ 2026-12-24).** Tuyến `car`/`motorcycle`/`foot` không đi phà: ORS nhận thêm
+`options.avoid_features: ["ferries"]`, tuyến Valhalla có `has_ferry` bị coi là không có đường (VD Phan Thiết → đảo Phú Quý → `503`).
+
+**Đường thuỷ `boat` (từ 2026-12-24, CLAUDE.md Mục 15.46).** Backend tự tìm đường (A*) trên dữ liệu sông, hồ, biển đóng gói sẵn —
+không gọi dịch vụ ngoài, không cần `ORS_API_KEY`. Khác đường bộ:
+- `geometry` chỉ là phần trên mặt nước; `distance_meters`/`duration_seconds` ĐÃ gồm hai quãng `access_*_meters` (đường chim bay).
+- Không kiểm ranh giới tỉnh (nạn nhân có thể ở ngoài khơi) và không né cảnh báo chặn đường bộ → không bao giờ có `crosses_hazard`.
+- Không có tuyến thay thế; luôn có `profile_approximate: true` (bản đồ không biết mực nước, dòng chảy, ghềnh đá, cầu thấp).
+- `503` khi một đầu cách mặt nước > 2 km, hoặc hai mặt nước không thông nhau (đập, thác). KHÔNG lùi sang đường bộ.
 
 ### GET /api/hazards
 Cảnh báo/chặn đường đang hoạt động (sạt lở, cây đổ, ngập lụt, nguy hiểm khác). Mọi role đã
@@ -715,32 +750,54 @@ ra qua trigger PostGIS (`ST_Contains`), không nhận từ client — null nếu
 xã/phường (vẫn tạo được, chỉ không có ward_code). Phát socket `notification:system` (level
 `warning`) tới `province:lamdong` + `ward:{code}` nếu có.
 
-### Báo cáo cộng đồng (crowdsourcing) — `/api/hazard-reports` 🔒 (CLAUDE.md Mục 15.16, 15.17)
+### Báo cáo cộng đồng (crowdsourcing) — `/api/hazard-reports` 🔒 (CLAUDE.md Mục 15.16, 15.17, 15.42)
 Người dân/tình nguyện viên báo sạt lở, cây đổ... từ hiện trường; báo cáo ở trạng thái `pending` và
 **KHÔNG hiện lên bản đồ chung, KHÔNG ảnh hưởng tuyến đường** cho tới khi commander duyệt. Commander
 đang online được báo ngay qua socket (xem "Sự kiện socket" ngay dưới bảng).
 
 | Route | Role | Ghi chú |
 |---|---|---|
-| `POST /hazard-reports` | mọi role đã đăng nhập | `multipart/form-data`: `type`, `lat`, `lng`, `image` (file) **bắt buộc**; `description`, `accuracyMeters`, `locationEstimated` tuỳ chọn. Rate limit 10/giờ/user. → 201 |
+| `POST /hazard-reports` | mọi role đã đăng nhập | `multipart/form-data`: `type`, `lat`, `lng`, **`images` (4–8 file, mỗi file ≤ 2MB)** và **`photosMeta`** (chuỗi JSON, mảng đúng bằng số ảnh theo thứ tự, mỗi phần tử `{ capturedAt, headingDeg, lat, lng, accuracyM }`, các trường có thể `null`) **bắt buộc**; `description`, `accuracyMeters`, `locationEstimated` tuỳ chọn. Field `image` (1 ảnh) của phiên bản cũ **không còn được nhận** → 400. Rate limit 10/giờ/user. → 201 |
 | `GET /hazard-reports/mine` | mọi role | 50 báo cáo mới nhất của chính mình, kèm trạng thái duyệt + ghi chú của quản trị viên |
 | `GET /hazard-reports?status=&limit=&offset=` | commander | hàng đợi (`status=pending`, mặc định) hoặc lịch sử (`approved` \| `rejected`), mới nhất trước. `limit` 1..100 (mặc định 50), `offset` ≥ 0. Không bao giờ chứa dữ liệu ảnh, chỉ cờ `has_image` |
-| `GET /hazard-reports/:id/image` | commander hoặc chính người gửi | stream ảnh (`image/jpeg` \| `png` \| `webp`, `Cache-Control: private`); người khác 403, không có ảnh 404. Thẻ `<img>` không gửi được JWT → FE tải bằng axios (blob) rồi `URL.createObjectURL` |
+| `GET /hazard-reports/:id/photos/:position` | commander hoặc chính người gửi | stream ảnh thứ `position` (1..8; ngoài khoảng → 400) — `image/jpeg` \| `png` \| `webp`, `Cache-Control: private`, `X-Content-Type-Options: nosniff`; người khác 403, báo cáo/ảnh không tồn tại 404. Báo cáo cũ (trước migration 14) chỉ có ảnh 1 |
+| `GET /hazard-reports/:id/image` | commander hoặc chính người gửi | giữ cho tương thích: = `photos/1` |
 | `PATCH /hazard-reports/:id/approve` | commander | body `{ severity: "blocked" \| "caution", radiusMeters?, note? }` → tạo cảnh báo thật (`road_hazards`), gắn `hazard_id`, áp dụng luôn cho các báo cáo đã gộp. Data: `{ report, hazard, merged_count }` |
 | `PATCH /hazard-reports/:id/reject` | commander | body `{ note? }`, áp dụng luôn cho các báo cáo đã gộp. Data: `{ report, merged_count }` |
 
 **Lỗi của `POST /hazard-reports`**
-- `400` — toạ độ nằm ngoài tỉnh Lâm Đồng; thiếu ảnh; ảnh > 2MB; file không phải JPEG/PNG/WebP (kiểm
+- `400` — toạ độ nằm ngoài tỉnh Lâm Đồng; dưới 4 hoặc trên 8 ảnh; `photosMeta` không phải JSON mảng,
+  số phần tử khác số ảnh, hoặc có trường lạ / `headingDeg` ngoài 0..359; file không phải JPEG/PNG/WebP (kiểm
   bằng magic bytes nên SVG/HTML giả danh ảnh bị chặn).
+- `413` — một ảnh > 2MB.
 - `409` — bạn đã có báo cáo **chờ duyệt** cùng loại trong bán kính 100 m (không cần báo lại); hoặc đã
   có 5 báo cáo chờ duyệt.
 - `429` — quá 10 báo cáo/giờ.
 
-**Ảnh "chụp trực tiếp" là ràng buộc của UI, không phải của server.** Form `/report`
-(`CameraCapture.vue`) chỉ dùng `getUserMedia`, không có ô chọn file; ảnh được nén JPEG và bỏ EXIF ngay
-trên trình duyệt, vị trí GPS lấy lại ngay lúc bấm chụp. Server chỉ kiểm định dạng — nó **không thể**
-biết ảnh có thật sự đến từ camera hay không, và ai gọi thẳng API vẫn gửi được ảnh bất kỳ. Vì vậy ràng
-buộc này làm tăng độ tin cậy cho người dùng bình thường, KHÔNG thay được bước commander xác minh.
+**Ảnh "chụp trực tiếp, trên điện thoại, nhiều góc" là ràng buộc của UI, không phải của server.** Form
+`/report` (`ChupNhieuGoc.vue`) chỉ dùng `getUserMedia` (không có ô chọn file), chỉ mở trên điện thoại/máy
+tính bảng, bắt chụp ≥ 4 ảnh ở các hướng khác nhau (la bàn `DeviceOrientation` + GPS; ảnh trùng góc và trùng
+chỗ bị chặn nút chụp). Ảnh được nén JPEG và bỏ EXIF trên trình duyệt. Server chỉ kiểm định dạng và **đối chiếu**
+các `photosMeta` do client khai — mọi thông tin đó giả được nếu gọi thẳng API, nên kết quả chỉ là **cờ
+tham khảo** cho commander, KHÔNG BAO GIỜ tự duyệt hay tự từ chối báo cáo.
+
+**Xác minh (`verification`).** Mỗi báo cáo mới có `verification: { level: "ok" | "warn" | "risk" | null, flags[] }`
+(`null` = báo cáo cũ chưa từng đối chiếu). Cờ: `heading_missing`, `views_not_distinct` (< 4 hướng/vị trí khác
+nhau — hướng lệch ≥ 30° hoặc di chuyển ≥ 10 m), `gps_missing`, `gps_far_from_report` (ảnh chụp cách điểm báo
+> 300 m), `time_missing`, `time_stale` (giờ chụp lệch giờ server > 30 phút), `time_spread` (các ảnh chụp cách nhau
+> 10 phút), `desktop_device` (User-Agent không phải thiết bị di động; có thể giả), và 4 cờ **`risk`**:
+`duplicate_photo` (2 ảnh trùng byte trong cùng báo cáo), `reused_photo` (ảnh từng được gửi ở báo cáo khác),
+`ai_metadata` (metadata của file khai là ảnh AI hoặc ghi tên công cụ sinh ảnh), `ai_suspected` (bộ chấm điểm AI
+cho xác suất ≥ ngưỡng `AI_IMAGE_DETECTOR_THRESHOLD`, mặc định 0.7). Có cờ `risk` → level `risk`; có cờ khác →
+`warn`; không cờ → `ok`.
+
+**Phát hiện ảnh do AI tạo** gồm 2 lớp: (1) quét metadata (IPTC `trainedAlgorithmicMedia`, tên công cụ AI,
+tham số Stable Diffusion/ComfyUI trong JPEG/PNG/WebP) chạy ngay khi nhận; (2) cổng `AiImageDetector` gọi một dịch
+vụ HTTP bên ngoài nếu cấu hình `AI_IMAGE_DETECTOR_URL` (xem `backend/.env.example`; dịch vụ nhận ảnh, trả
+`{ "ai_probability": 0..1 }`), chạy **nền** sau khi trả 201 nên lỗi/chậm không làm mất báo cáo; điểm số ghi vào
+`photos[].ai_score`. Chưa cấu hình → `ai_score = null`, nghĩa là **"chưa kiểm tra"**, không phải "ảnh thật". Lưu ý:
+ứng dụng nén lại ảnh qua canvas nên EXIF/C2PA của ảnh gốc bị bỏ; lớp quét metadata chủ yếu có tác dụng với file
+gửi thẳng vào API.
 
 **Gộp báo cáo trùng.** Báo cáo mới **cùng `type`**, cách ≤ 100 m so với báo cáo **chờ duyệt cũ nhất**
 (chưa bị gộp) sẽ tự gộp vào báo cáo đó: `duplicate_of` = id báo cáo chính, response có `merged: true`.
@@ -752,14 +809,18 @@ vừa được duyệt) vẫn hiện thành mục riêng để không bị bỏ 
 
 **Response**
 - Báo cáo (snake_case): `id, type, description, lat, lng, accuracy_m, location_estimated, has_image,
-  status, ward_code, created_at, reviewed_at, review_note, hazard_id, duplicate_of`.
+  photo_count, status, ward_code, created_at, reviewed_at, review_note, hazard_id, duplicate_of`.
 - `POST` (201) thêm: `merged` (boolean), `group_reporter_count` (số người khác nhau đã báo điểm này,
   tính cả mình), `nearby_hazard` (`{ id, type, severity, distance_m }` hoặc `null` — cảnh báo đang hoạt
   động đã phủ khu vực này, để báo cho người gửi biết).
 - `GET /hazard-reports` (commander) thêm: `reporter_id, reporter_name, reporter_phone,
   reviewed_by_name, hazard_severity, hazard_is_active` (khi đã duyệt), `duplicate_count,
-  reporter_count`, `nearby_hazard` (chỉ báo cáo chờ duyệt), `duplicates[]` (mỗi phần tử: `id,
-  reporter_id, reporter_name, reporter_phone, description, accuracy_m, has_image, created_at`).
+  reporter_count`, `nearby_hazard` (chỉ báo cáo chờ duyệt), **`verification`** (`{ level, flags[] }`), **`photos[]`**
+  (mỗi phần tử: `position, heading_deg, captured_at, accuracy_m, ai_score, ai_signals[]` — KHÔNG có byte ảnh; tải
+  từng ảnh bằng `GET /hazard-reports/:id/photos/:position`), `duplicates[]` (mỗi phần tử: `id,
+  reporter_id, reporter_name, reporter_phone, description, accuracy_m, has_image, photo_count, verification,
+  photos[], created_at`). Báo cáo cũ có `has_image` nhưng không có hàng ảnh nào thì `photos` gồm 1 phần tử tổng hợp
+  (chỉ `position: 1`).
 
 **Sự kiện socket** (kiểu dùng chung ở `shared/socket-events.types.ts`; chỉ phát vào room
 `province:lamdong` = commander, người dân/rescuer KHÔNG nhận)
@@ -804,6 +865,7 @@ Role: `rescuer`, `commander`.
       "id": "uuid", "name": "Đội cứu hộ Đà Lạt 1", "status": "available",
       "specialties": ["flood", "medical"], "ward_code": "24823",
       "lat": 11.9465, "lng": 108.4419,
+      "vehicle": "car",
       "leader_id": "uuid", "leader_name": "Trần Văn B", "leader_phone": "0901234567",
       "updated_at": "2026-12-16T05:00:00.000Z",
       "active_sos_id": "uuid", "active_sos_type": "drowning", "active_sos_status": "in_progress"
@@ -813,7 +875,10 @@ Role: `rescuer`, `commander`.
 ```
 `lat`/`lng` có thể là `null` nếu đội chưa từng gửi vị trí (`current_location IS NULL`).
 `active_sos_*` (CLAUDE.md 15.41): SOS chưa kết thúc mới nhất giao cho đội — cả 3 là `null` khi đội rảnh.
-`updated_at` đổi cả khi đội gửi GPS lẫn khi đổi trạng thái.
+`updated_at` đổi cả khi đội gửi GPS lẫn khi đổi trạng thái. `vehicle`
+(`car` | `motorcycle` | `foot` | `boat`, mặc định `car`) cần migration `gis/18-add-team-vehicle.sql` và
+`gis/19-allow-boat-vehicle.sql` (giá trị `boat`) — **chạy migration TRƯỚC khi
+triển khai backend mới**, nếu không các truy vấn đọc cột này lỗi 500.
 
 ### PATCH /api/rescue-teams/:id/location
 Role: `rescuer`, phải là **leader** của đội đó (`403` nếu không phải, `404` nếu `id` không tồn tại).
@@ -829,6 +894,20 @@ Emit Socket.io `team:location-updated` vào `ward:{wardCode}` + `province:lamdon
 > Cùng logic này còn dùng được qua Socket.io event `team:update-location` (xem Mục 5) —
 > rescuer có thể chọn gọi REST hoặc emit socket, kết quả tương đương. CLAUDE.md gợi ý dùng
 > socket để gửi GPS mỗi 30s (đỡ overhead HTTP), dùng REST cho các thao tác rời rạc.
+
+### PATCH /api/rescue-teams/:id/vehicle
+Role: `rescuer`, phải là **leader** của đội đó (`403` nếu không phải, `404` nếu `id` không tồn tại, `400` nếu `id` không phải
+UUID). Lưu phương tiện của đội lên server để chọn đội tự động (`POST /api/sos`) và đường nạn nhân xem đội tới
+(`GET /api/sos/:id/team-route`) tính đúng phương tiện thay vì mặc định ô tô — CLAUDE.md Mục 15.44.
+
+**Body**: `{ "vehicle": "motorcycle" }` — enum `car | motorcycle | foot | boat` (`boat` cần `gis/19`); giá trị khác (hoặc có field lạ) → `400`.
+
+**200 OK**
+```json
+{ "success": true, "message": "Đã cập nhật phương tiện", "data": { "teamId": "uuid", "vehicle": "motorcycle", "updatedAt": "..." } }
+```
+Frontend (`RescuerView.vue`) gọi khi rescuer đổi bộ chọn phương tiện; nhớ lựa chọn ở máy làm giá trị tạm, **giá trị trên server
+thắng** khi tải lại trang.
 
 ### PATCH /api/rescue-teams/:id/status
 Role: `rescuer`, phải là leader của đội đó.

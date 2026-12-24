@@ -4,11 +4,14 @@ import {
   forwardRef,
   NotFoundException,
   ForbiddenException,
+  BadRequestException,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { SosGateway } from '../sos/sos.gateway';
 import type { TeamLocationPayload } from '../common/socket-events.types';
 import type { RescueTeamStatus } from './rescue-team.entity';
+import { estimateEtaMinutes, isRouteProfile } from '../routing/route-profile';
+import type { RouteProfile } from '../routing/route-profile';
 import type { SosStatus, SosType } from '../sos/sos.entity';
 
 export interface RescueTeamListRow {
@@ -17,6 +20,8 @@ export interface RescueTeamListRow {
   status: RescueTeamStatus;
   specialties: string[];
   ward_code: string;
+  // Phương tiện của đội (gis/18) — dùng chọn đội tự động và đường nạn nhân xem.
+  vehicle: RouteProfile;
   lat: number | null;
   lng: number | null;
   leader_id: string;
@@ -34,6 +39,12 @@ export interface UpdateTeamLocationResult {
   wardCode: string;
   lat: number;
   lng: number;
+  updatedAt: string;
+}
+
+export interface UpdateTeamVehicleResult {
+  teamId: string;
+  vehicle: RouteProfile;
   updatedAt: string;
 }
 
@@ -68,7 +79,7 @@ export class RescueTeamsService {
 
   async findAll(): Promise<RescueTeamListRow[]> {
     return this.dataSource.query<RescueTeamListRow[]>(`
-      SELECT rt.id, rt.name, rt.status, rt.specialties, rt.ward_code,
+      SELECT rt.id, rt.name, rt.status, rt.specialties, rt.ward_code, rt.vehicle,
         ST_Y(rt.current_location::geometry) AS lat,
         ST_X(rt.current_location::geometry) AS lng,
         rt.leader_id AS leader_id,
@@ -128,24 +139,22 @@ export class RescueTeamsService {
     );
 
     // Khoảng cách + ETA từ vị trí MỚI tới SOS đang active của đội (SRS Phụ lục A, F-RT-01).
-    // Cùng công thức ETA 40 km/h với GisService.findNearestTeams().
+    // ETA theo phương tiện của đội (estimateEtaMinutes — cùng công thức với GisService.findNearestTeams()).
     const activeSos = await this.dataSource.query<
-      { distance_meters: string | number; eta_minutes: string | number }[]
+      { distance_meters: string | number; vehicle: string | null }[]
     >(
       `
       SELECT
         ROUND(ST_Distance(
-          location::geography,
+          s.location::geography,
           ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
         )::numeric) AS distance_meters,
-        ROUND(ST_Distance(
-          location::geography,
-          ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
-        ) / 1000 / 40 * 60) AS eta_minutes
-      FROM sos_requests
-      WHERE assigned_team_id = $3
-        AND status IN ('assigned', 'in_progress', 'arrived')
-      ORDER BY created_at DESC
+        rt.vehicle
+      FROM sos_requests s
+      JOIN rescue_teams rt ON rt.id = s.assigned_team_id
+      WHERE s.assigned_team_id = $3
+        AND s.status IN ('assigned', 'in_progress', 'arrived')
+      ORDER BY s.created_at DESC
       LIMIT 1
     `,
       [lng, lat, teamId],
@@ -160,8 +169,12 @@ export class RescueTeamsService {
     };
     if (activeSos[0]) {
       // ROUND(numeric) về từ driver pg dưới dạng chuỗi — ép về number.
-      payload.distanceToVictim = Number(activeSos[0].distance_meters);
-      payload.estimatedArrival = Number(activeSos[0].eta_minutes);
+      const distanceMeters = Number(activeSos[0].distance_meters);
+      payload.distanceToVictim = distanceMeters;
+      payload.estimatedArrival = estimateEtaMinutes(
+        distanceMeters,
+        activeSos[0].vehicle,
+      );
     }
     this.sosGateway.emitTeamLocationUpdated(team.ward_code, payload);
 
@@ -172,6 +185,31 @@ export class RescueTeamsService {
       lng,
       updatedAt: payload.updatedAt,
     };
+  }
+
+  // Trưởng đội đặt phương tiện của đội (ô tô / xe máy / đi bộ). Lưu trên server để chọn đội tự động và đường nạn
+  // nhìn thấy tính đúng phương tiện (CLAUDE.md Mục 15.44). Ownership giống updateLocation/updateStatus.
+  async updateVehicle(
+    teamId: string,
+    vehicle: RouteProfile,
+    actingUserId: string,
+  ): Promise<UpdateTeamVehicleResult> {
+    // DTO đã chặn, đây là lớp phòng thủ thứ hai cho nơi gọi khác — và là điều kiện để giá trị an toàn khi sau này
+    // được dùng trong URL gọi dịch vụ tìm đường.
+    if (!isRouteProfile(vehicle)) {
+      throw new BadRequestException('Phương tiện không hợp lệ');
+    }
+    await this.assertOwnership(teamId, actingUserId);
+
+    // Xem chú thích ở updateLocation() — UPDATE...RETURNING trả tuple [rows, affectedCount].
+    const [rows] = await this.dataSource.query<
+      [{ updated_at: Date }[], number]
+    >(
+      `UPDATE rescue_teams SET vehicle = $1, updated_at = NOW() WHERE id = $2 RETURNING updated_at`,
+      [vehicle, teamId],
+    );
+
+    return { teamId, vehicle, updatedAt: rows[0].updated_at.toISOString() };
   }
 
   async updateStatus(

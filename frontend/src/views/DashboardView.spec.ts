@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import type { SosListItem, SosRequest } from '@/types'
+import type { NearestTeam, SosListItem, SosRequest } from '@/types'
 
 vi.mock('@/services/sosService', () => ({
   layDanhSachSos: vi.fn(),
@@ -56,6 +56,52 @@ describe('DashboardView — modal khi bấm SOS', () => {
     expect(w.find('.modal-card h3').text()).toBe('Phân công đội cứu hộ')
     expect(timDoiGanNhat).toHaveBeenCalled()
     expect(w.find('.modal-card').text()).toContain('đội đang làm nhiệm vụ không được tính')
+  })
+
+  it('modal phân công ghi PHƯƠNG TIỆN của từng đội cạnh khoảng cách + ETA (ETA do backend tính theo phương tiện)', async () => {
+    const doi = (id: string, ten: string, vehicle: NearestTeam['vehicle'], eta: number): NearestTeam => ({
+      id, name: ten, status: 'available', specialties: [], vehicle,
+      lat: 11.9, lng: 108.4, distance_meters: 1600, eta_minutes: eta,
+      leader_name: 'Trưởng đội', leader_phone: '0900000222'
+    })
+    vi.mocked(timDoiGanNhat).mockResolvedValue([
+      doi('t1', 'Đội ô tô', 'car', 2),
+      doi('t2', 'Đội xe máy', 'motorcycle', 3),
+      doi('t3', 'Đội đi bộ', 'foot', 19)
+    ])
+    vi.mocked(xemChiTietSos).mockResolvedValue({ id: 'a' } as SosRequest)
+    const w = await gan([sos('a', 'pending')])
+
+    await w.find('.sos-item').trigger('click')
+    await flushPromises()
+
+    const dong = w.findAll('.team-item').map((li) => li.find('.team-meta').text())
+    expect(dong).toHaveLength(3)
+    expect(dong[0]).toContain('Ô tô')
+    expect(dong[0]).toContain('~2 phút')
+    expect(dong[1]).toContain('Xe máy')
+    expect(dong[2]).toContain('Đi bộ')
+    expect(dong[2]).toContain('~19 phút')
+  })
+
+  it('backend cũ chưa trả vehicle → không ghi phương tiện (không bịa), vẫn hiện khoảng cách + ETA', async () => {
+    vi.mocked(timDoiGanNhat).mockResolvedValue([
+      {
+        id: 't1', name: 'Đội cũ', status: 'available', specialties: [],
+        lat: 11.9, lng: 108.4, distance_meters: 1600, eta_minutes: 2,
+        leader_name: 'Trưởng đội', leader_phone: '0900000222'
+      }
+    ])
+    vi.mocked(xemChiTietSos).mockResolvedValue({ id: 'a' } as SosRequest)
+    const w = await gan([sos('a', 'pending')])
+
+    await w.find('.sos-item').trigger('click')
+    await flushPromises()
+
+    const meta = w.find('.team-item .team-meta').text()
+    expect(meta).toContain('1.6 km')
+    expect(meta).toContain('~2 phút')
+    expect(meta).not.toMatch(/Ô tô|Xe máy|Đi bộ/)
   })
 
   it('SOS đã phân công → modal chi tiết, hiện đội phụ trách, KHÔNG tìm đội', async () => {

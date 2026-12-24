@@ -307,6 +307,41 @@ describe('SosService', () => {
       expect(gateway.emitSosUpdated).not.toHaveBeenCalled();
     });
 
+    // App cứu hộ: tín hiệu SOS KHÔNG được mất vì bước chọn đội tự động hỏng (DB lỗi, thiếu cột vehicle chưa chạy
+    // migration gis/18, dịch vụ tìm đường sập...). SOS đã INSERT thì phải phát socket/push cho commander phân công tay.
+    it('chọn đội tự động ném lỗi → SOS vẫn được tạo (pending), vẫn phát socket + báo commander, không ném 500', async () => {
+      dataSource.query.mockResolvedValueOnce([
+        {
+          id: 'sos-loi',
+          type: 'flood',
+          status: 'pending',
+          ward_code: '24781',
+          created_at: new Date('2026-01-01T00:00:00Z'),
+          cancel_deadline: new Date('2026-01-01T00:03:00Z'),
+          location_estimated: false,
+        },
+      ]);
+      gisService.findNearestTeams.mockRejectedValueOnce(
+        new Error('column rt.vehicle does not exist'),
+      );
+
+      const result = await service.create(
+        { lat: 11.94, lng: 108.44, type: 'flood' },
+        victim,
+      );
+
+      expect(result.status).toBe('pending');
+      expect(gateway.emitNewSos).toHaveBeenCalledTimes(1);
+      expect(gateway.emitSosUpdated).not.toHaveBeenCalled();
+      // Tham số 3 là mức độ khẩn cấp (cấp 3 mặc định cho lũ lụt khi nạn nhân chưa trả lời câu hỏi).
+      expect(push.baoSosMoiChuaCoDoi).toHaveBeenCalledWith(
+        'sos-loi',
+        'flood',
+        3,
+      );
+      expect(notifications.sendSosSms).toHaveBeenCalledTimes(1);
+    });
+
     // ---- Chọn đội theo đường bộ thật, né cảnh báo chặn đường ----
     const sosRow = (id: string) => ({
       id,
@@ -513,6 +548,96 @@ describe('SosService', () => {
         unknown[],
       ];
       expect(timelineParams[2] as string).not.toContain('xuyên vùng cảnh báo');
+    });
+
+    describe('đội xuồng/ca nô (Mục 15.46)', () => {
+      const ghiChu = () =>
+        (dataSource.query.mock.calls[4] as [string, unknown[]])[1][2] as string;
+      const giaoCho = () =>
+        (dataSource.query.mock.calls[2] as [string, unknown[]])[1][1];
+      const khongCoDuongThuy = (t: ReturnType<typeof team>) => ({
+        mode: 'no_waterway',
+        team: t,
+        travel: null,
+        closerSkipped: 0,
+      });
+      beforeEach(() => {
+        dataSource.query
+          .mockResolvedValueOnce([sosRow('sos-x')])
+          .mockResolvedValueOnce(ghi())
+          .mockResolvedValueOnce(ghi())
+          .mockResolvedValueOnce(ghi());
+      });
+      const gui = () =>
+        service.create({ lat: 11.5, lng: 107.4, type: 'flood' }, victim);
+
+      it('tầng 10km chỉ có đội xuồng không có đường thuỷ → tìm tiếp tầng 20km', async () => {
+        const x = team('x');
+        const c = team('c');
+        gisService.findNearestTeams
+          .mockResolvedValueOnce([x])
+          .mockResolvedValueOnce([x, c]);
+        routingService.pickBestTeamByRoad
+          .mockResolvedValueOnce(khongCoDuongThuy(x))
+          .mockResolvedValueOnce({
+            mode: 'straight_line',
+            team: c,
+            travel: null,
+            closerSkipped: 0,
+          });
+
+        expect((await gui()).status).toBe('assigned');
+        expect(giaoCho()).toBe('c');
+      });
+
+      it('không còn đội nào khác → vẫn giao đội xuồng, timeline ghi rõ phải đổi phương tiện (không để SOS pending)', async () => {
+        const x = team('x');
+        gisService.findNearestTeams
+          .mockResolvedValueOnce([x])
+          .mockResolvedValueOnce([x]);
+        routingService.pickBestTeamByRoad.mockResolvedValueOnce(
+          khongCoDuongThuy(x),
+        );
+
+        expect((await gui()).status).toBe('assigned');
+        expect(giaoCho()).toBe('x');
+        expect(ghiChu()).toContain('không có đường biển');
+        expect(ghiChu()).toContain('đổi phương tiện');
+      });
+
+      it('đội ô tô đi xuyên vùng cảnh báo được ưu tiên hơn đội xuồng không có đường thuỷ', async () => {
+        const x = team('x');
+        const a = team('a');
+        gisService.findNearestTeams
+          .mockResolvedValueOnce([x])
+          .mockResolvedValueOnce([x, a]);
+        routingService.pickBestTeamByRoad
+          .mockResolvedValueOnce(khongCoDuongThuy(x))
+          .mockResolvedValueOnce({
+            mode: 'through_hazard',
+            team: a,
+            travel: { distance_meters: 3000, duration_seconds: 300 },
+            closerSkipped: 0,
+          });
+
+        await gui();
+        expect(giaoCho()).toBe('a');
+      });
+
+      it('giao đội xuồng có đường thuỷ → timeline ghi "đường biển", không ghi "đường bộ"', async () => {
+        const x = { ...team('x'), vehicle: 'boat' };
+        gisService.findNearestTeams.mockResolvedValueOnce([x]);
+        routingService.pickBestTeamByRoad.mockResolvedValueOnce({
+          mode: 'road',
+          team: x,
+          travel: { distance_meters: 5000, duration_seconds: 1200 },
+          closerSkipped: 0,
+        });
+
+        await gui();
+        expect(ghiChu()).toContain('đường biển ~20 phút');
+        expect(ghiChu()).not.toContain('đường bộ');
+      });
     });
 
     it('cả 2 tầng đều chỉ có đường xuyên vùng cảnh báo → chọn đội xuyên NHANH hơn giữa các tầng', async () => {
@@ -1182,10 +1307,71 @@ describe('SosService', () => {
         108.4466, // kinh độ đội
         11.9669, // vĩ độ nạn nhân
         108.4531, // kinh độ nạn nhân
-        { detailed: false },
+        { detailed: false, profile: 'car' }, // không tra được vehicle → mặc định ô tô
       );
       const [, params] = dataSource.query.mock.calls[0] as [string, unknown[]];
       expect(params).toEqual(['sos-1']);
+    });
+
+    it.each(['motorcycle', 'foot', 'car'] as const)(
+      'đội đi %s → tuyến đội → nạn nhân tính theo ĐÚNG phương tiện đó',
+      async (vehicle) => {
+        dataSource.query
+          .mockResolvedValueOnce([row()])
+          .mockResolvedValueOnce([{ vehicle }]); // tra phương tiện của đội được giao
+        routingService.findRoute.mockResolvedValueOnce(ROUTE);
+
+        await service.findTeamRoute('sos-1', victim);
+
+        expect(routingService.findRoute).toHaveBeenCalledWith(
+          11.9559,
+          108.4466,
+          11.9669,
+          108.4531,
+          { detailed: false, profile: vehicle },
+        );
+        const [sql, params] = dataSource.query.mock.calls[1] as [
+          string,
+          unknown[],
+        ];
+        expect(sql).toContain('vehicle');
+        expect(params).toEqual(['team-1']);
+      },
+    );
+
+    it('tra phương tiện của đội lỗi (VD chưa chạy migration gis/18) → vẫn có tuyến, tính theo ô tô', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([row()])
+        .mockRejectedValueOnce(new Error('column "vehicle" does not exist'));
+      routingService.findRoute.mockResolvedValueOnce(ROUTE);
+
+      await expect(service.findTeamRoute('sos-1', victim)).resolves.toEqual(
+        ROUTE,
+      );
+      expect(routingService.findRoute).toHaveBeenCalledWith(
+        11.9559,
+        108.4466,
+        11.9669,
+        108.4531,
+        { detailed: false, profile: 'car' },
+      );
+    });
+
+    it('giá trị vehicle lạ trong DB → ô tô', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'tank' }]);
+      routingService.findRoute.mockResolvedValueOnce(ROUTE);
+
+      await service.findTeamRoute('sos-1', victim);
+
+      expect(routingService.findRoute).toHaveBeenCalledWith(
+        11.9559,
+        108.4466,
+        11.9669,
+        108.4531,
+        { detailed: false, profile: 'car' },
+      );
     });
 
     it('đội đang đi (in_progress) cũng có tuyến', async () => {
@@ -1218,18 +1404,65 @@ describe('SosService', () => {
       expect(routingService.findRoute).toHaveBeenCalledTimes(2);
     });
 
+    it('đội đổi phương tiện khi cache còn hạn → tính lại theo phương tiện MỚI (không trả tuyến ô tô cho đội đã đi bộ)', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'car' }]) // lần 1: đội đi ô tô
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'foot' }]); // lần 2 (sau 5 giây): đội đổi sang đi bộ
+      const ROUTE_FOOT = { ...ROUTE, duration_seconds: 2400 };
+      routingService.findRoute
+        .mockResolvedValueOnce(ROUTE)
+        .mockResolvedValueOnce(ROUTE_FOOT);
+
+      await service.findTeamRoute('sos-1', victim);
+      nowSpy.mockReturnValue(1_000_000 + 5_000);
+      const second = await service.findTeamRoute('sos-1', victim);
+
+      expect(routingService.findRoute).toHaveBeenCalledTimes(2);
+      expect(routingService.findRoute).toHaveBeenLastCalledWith(
+        11.9559,
+        108.4466,
+        11.9669,
+        108.4531,
+        { detailed: false, profile: 'foot' },
+      );
+      expect(second).toEqual(ROUTE_FOOT);
+    });
+
+    it('cùng phương tiện → vẫn dùng cache 25 giây (chỉ tốn thêm 1 truy vấn nhẹ tra phương tiện, không tốn lượt ORS)', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'motorcycle' }])
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'motorcycle' }]);
+      routingService.findRoute.mockResolvedValue(ROUTE);
+
+      await service.findTeamRoute('sos-1', victim);
+      nowSpy.mockReturnValue(1_000_000 + 5_000);
+      await service.findTeamRoute('sos-1', victim);
+
+      expect(routingService.findRoute).toHaveBeenCalledTimes(1);
+    });
+
     // Tuyến nhớ tạm phải khớp ĐÚNG đội + vị trí đội lúc tính: đổi đội ở instance backend khác
     // (không xoá được cache ở đây) hoặc đội vừa gửi GPS mới thì nạn nhân không được thấy tuyến cũ.
     it('đổi đội hoặc đội đổi vị trí trong 25 giây → tính lại, không trả tuyến đội cũ', async () => {
+      // Mỗi lượt findTeamRoute: 1 truy vấn SOS rồi 1 truy vấn tra phương tiện của đội (lần nào cũng ô tô).
+      const oTo = [{ vehicle: 'car' }];
       dataSource.query
         .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce(oTo)
         .mockResolvedValueOnce([row({ assigned_team_id: 'team-2' })])
+        .mockResolvedValueOnce(oTo)
         .mockResolvedValueOnce([
           row({ assigned_team_id: 'team-2', team_lat: 11.96 }),
         ])
+        .mockResolvedValueOnce(oTo)
         .mockResolvedValueOnce([
           row({ assigned_team_id: 'team-2', team_lat: 11.96 }),
-        ]);
+        ])
+        .mockResolvedValueOnce(oTo);
       routingService.findRoute.mockResolvedValue(ROUTE);
 
       await service.findTeamRoute('sos-1', victim);
@@ -1242,8 +1475,10 @@ describe('SosService', () => {
     it('SOS đã kết thúc → bỏ tuyến đã nhớ (không trả lại tuyến cũ khi SOS khác dùng lại)', async () => {
       dataSource.query
         .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'car' }]) // tra phương tiện của đội lúc tính tuyến lần 1
         .mockResolvedValueOnce([row({ status: 'resolved' })])
-        .mockResolvedValueOnce([row()]);
+        .mockResolvedValueOnce([row()])
+        .mockResolvedValueOnce([{ vehicle: 'car' }]); // tính lại tuyến lần 2
       routingService.findRoute.mockResolvedValue(ROUTE);
 
       await service.findTeamRoute('sos-1', victim); // tính + nhớ

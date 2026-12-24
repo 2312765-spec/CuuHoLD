@@ -1,11 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { estimateEtaMinutes } from '../routing/route-profile';
+import type { RouteProfile } from '../routing/route-profile';
 
 export interface NearestTeamResult {
   id: string;
   name: string;
   status: string;
   specialties: string[];
+  // Phương tiện của đội (gis/18) — để chọn đội tự động tính thời gian đi theo đúng phương tiện.
+  vehicle: RouteProfile;
   lat: number;
   lng: number;
   distance_meters: number;
@@ -49,19 +53,19 @@ export class GisService {
     radiusM = 10000,
     limit = 5,
   ): Promise<NearestTeamResult[]> {
-    return this.dataSource.query<NearestTeamResult[]>(
+    const rows = await this.dataSource.query<
+      (Omit<NearestTeamResult, 'distance_meters' | 'eta_minutes'> & {
+        distance_meters: string | number;
+      })[]
+    >(
       `
-      SELECT rt.id, rt.name, rt.status, rt.specialties,
+      SELECT rt.id, rt.name, rt.status, rt.specialties, rt.vehicle,
         ST_Y(rt.current_location::geometry) AS lat,
         ST_X(rt.current_location::geometry) AS lng,
         ROUND(ST_Distance(
           rt.current_location::geography,
           ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
         )::numeric) AS distance_meters,
-        ROUND(ST_Distance(
-          rt.current_location::geography,
-          ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
-        ) / 1000 / 40 * 60) AS eta_minutes,
         u.name AS leader_name, u.phone AS leader_phone
       FROM rescue_teams rt JOIN users u ON u.id = rt.leader_id
       WHERE rt.status = 'available'
@@ -74,6 +78,17 @@ export class GisService {
       [lng, lat, radiusM, limit],
     );
     // QUAN TRỌNG: $1=lng, $2=lat — longitude TRƯỚC, latitude SAU
+
+    // ETA tính ở đây (không trong SQL) vì tốc độ phụ thuộc phương tiện của TỪNG đội (ô tô 40, xe máy 35, đi bộ 5 km/h)
+    // — trước đây SQL cố định 40 km/h nên đội đi bộ cũng hiện "~2 phút" cho 1,6 km. ROUND(numeric) về từ pg dạng chuỗi.
+    return rows.map((row) => {
+      const distanceMeters = Number(row.distance_meters);
+      return {
+        ...row,
+        distance_meters: distanceMeters,
+        eta_minutes: estimateEtaMinutes(distanceMeters, row.vehicle),
+      };
+    });
   }
 
   // Dùng chung ranh giới 123 xã/phường đã có (wards.boundary) — hợp của toàn bộ ward chính là

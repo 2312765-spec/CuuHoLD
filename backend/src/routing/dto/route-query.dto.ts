@@ -1,6 +1,8 @@
 import { Type } from 'class-transformer';
-import { IsNumber, Min, Max } from 'class-validator';
-import { ApiProperty } from '@nestjs/swagger';
+import { IsIn, IsNumber, IsOptional, Min, Max } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ROUTE_PROFILES } from '../route-profile';
+import type { RouteProfile } from '../route-profile';
 
 export class RouteQueryDto {
   @ApiProperty({
@@ -36,4 +38,14 @@ export class RouteQueryDto {
   @Min(-180)
   @Max(180)
   toLng: number;
+
+  @ApiPropertyOptional({
+    enum: ROUTE_PROFILES,
+    default: 'car',
+    description:
+      'Phương tiện: car (ô tô), motorcycle (xe máy — xấp xỉ: đường ô tô tránh cao tốc), foot (đi bộ), boat (xuồng/ca nô — đường thuỷ trên sông, hồ, biển). Bỏ trống = car.',
+  })
+  @IsOptional()
+  @IsIn(ROUTE_PROFILES)
+  profile?: RouteProfile;
 }

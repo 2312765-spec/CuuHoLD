@@ -60,3 +60,78 @@ describe('envValidationSchema — TRUST_PROXY_HOPS', () => {
     },
   );
 });
+
+describe('envValidationSchema — bộ phát hiện ảnh AI', () => {
+  it('không cấu hình gì vẫn hợp lệ (chỉ quét metadata)', () => {
+    expect(envValidationSchema.validate(CO_BAN).error).toBeUndefined();
+  });
+
+  it('chấp nhận URL http(s), khoá và ngưỡng hợp lệ; cho phép để trống', () => {
+    const { error } = envValidationSchema.validate({
+      ...CO_BAN,
+      AI_IMAGE_DETECTOR_URL: 'https://detector.example/score',
+      AI_IMAGE_DETECTOR_KEY: 'khoa',
+      AI_IMAGE_DETECTOR_THRESHOLD: '0.8',
+    });
+    expect(error).toBeUndefined();
+    expect(
+      envValidationSchema.validate({
+        ...CO_BAN,
+        AI_IMAGE_DETECTOR_URL: '',
+        AI_IMAGE_DETECTOR_KEY: '',
+        AI_IMAGE_DETECTOR_THRESHOLD: '',
+      }).error,
+    ).toBeUndefined();
+  });
+
+  it.each(['không-phải-url', 'ftp://detector.example/score'])(
+    'từ chối AI_IMAGE_DETECTOR_URL=%p ngay lúc khởi động',
+    (v) => {
+      const { error } = envValidationSchema.validate({
+        ...CO_BAN,
+        AI_IMAGE_DETECTOR_URL: v,
+      });
+      expect(error).toBeDefined();
+    },
+  );
+
+  it.each(['1.5', '-0.1', 'cao'])(
+    'từ chối ngưỡng AI_IMAGE_DETECTOR_THRESHOLD=%p (phải là số trong 0..1)',
+    (v) => {
+      const { error } = envValidationSchema.validate({
+        ...CO_BAN,
+        AI_IMAGE_DETECTOR_THRESHOLD: v,
+      });
+      expect(error).toBeDefined();
+    },
+  );
+});
+
+describe('envValidationSchema — VALHALLA_ROUTE_URL', () => {
+  it.each(['', 'https://valhalla.example.org/route'])(
+    'chấp nhận VALHALLA_ROUTE_URL=%p',
+    (v) => {
+      const { error } = envValidationSchema.validate({
+        ...CO_BAN,
+        VALHALLA_ROUTE_URL: v,
+        VALHALLA_API_KEY: 'k',
+      });
+      expect(error).toBeUndefined();
+    },
+  );
+
+  it('không đặt vẫn hợp lệ (xe máy lùi về ORS xấp xỉ)', () => {
+    expect(envValidationSchema.validate(CO_BAN).error).toBeUndefined();
+  });
+
+  it.each(['http://valhalla.example.org/route', 'không-phải-url'])(
+    'từ chối VALHALLA_ROUTE_URL=%p (chỉ nhận https vì key đi theo request)',
+    (v) => {
+      const { error } = envValidationSchema.validate({
+        ...CO_BAN,
+        VALHALLA_ROUTE_URL: v,
+      });
+      expect(error?.message).toContain('VALHALLA_ROUTE_URL');
+    },
+  );
+});

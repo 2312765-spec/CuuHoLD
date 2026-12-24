@@ -9,6 +9,8 @@
 // khi thiếu ORS_API_KEY/ORS lỗi mạng. Link Google Maps CHỈ là phương án dự phòng: ẩn khi đường
 // bộ thật đã vẽ được trên bản đồ của app, chỉ hiện khi app không có đường bộ (xem
 // hienLinkDuPhong, CLAUDE.md Mục 15.18).
+// Phương tiện (CLAUDE.md Mục 15.43): rescuer chọn ô tô / xe máy / đi bộ — tuyến được tính lại theo lựa chọn,
+// lựa chọn được nhớ trên máy. Xe máy chỉ là XẤP XỈ (ORS không có profile xe máy), giao diện luôn nói rõ.
 
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth.store'
@@ -17,17 +19,25 @@ import { useSocket } from '@/composables/useSocket'
 import { CONFIG } from '@/config'
 import { layDanhSachSos, xemChiTietSos, capNhatTienDo } from '@/services/sosService'
 import SosTimeline from '@/components/sos/SosTimeline.vue'
-import { fetchRescueTeams, capNhatViTriDoi } from '@/services/rescueTeamsService'
+import { fetchRescueTeams, capNhatViTriDoi, capNhatPhuongTienDoi } from '@/services/rescueTeamsService'
 import { layTuyenDuongThat } from '@/services/routingService'
 import { layCanhBaoDangHoatDong } from '@/services/hazardsService'
-import { khoangCachMet, etaPhut } from '@/utils/geo'
+import { khoangCachMet, etaPhut, dinhDangKhoangCach, dinhDangPhut } from '@/utils/geo'
+import { docLocal, ghiLocal } from '@/utils/khoLuuTru'
+import {
+  DANH_SACH_PHUONG_TIEN,
+  KHOA_LUU_PHUONG_TIEN,
+  PHUONG_TIEN_MAC_DINH,
+  laPhuongTien,
+  thongTinPhuongTien
+} from '@/constants/phuongTien'
 import { HAZARD_TYPE_LABEL } from '@/constants/hazardLabels'
 import { MUC_DO_THEO_CAP, NHAN_MUC_DO, capSos } from '@/constants/sosMucDo'
 import RescueMap from '@/components/map/RescueMap.vue'
 import ViTriCuaToi from '@/components/map/ViTriCuaToi.vue'
 import { diemTuViTriTrinhDuyet, type DiemGps } from '@/utils/locViTri'
 import AnhHienTruong from '@/components/sos/AnhHienTruong.vue'
-import type { SosRequest, SosType, SosStatus, RescueTeam, RouteResult, Hazard } from '@/types'
+import type { SosRequest, SosType, SosStatus, RescueTeam, RouteResult, RouteProfile, Hazard } from '@/types'
 import type { SosSeverityUpdatedPayload, SosUpdatedPayload } from '@/shared/socket-events.types'
 
 const authStore = useAuthStore()
@@ -79,11 +89,45 @@ function formatTime(iso: string): string {
   })
 }
 
+// Phương tiện đang chọn. Đọc giá trị đã lưu lần trước — kiểm tra lại vì localStorage có thể bị sửa tay/phiên
+// bản cũ; giá trị lạ → ô tô (không bao giờ gửi giá trị lạ cho backend).
+const phuongTien = ref<RouteProfile>(
+  (() => {
+    const daLuu = docLocal(KHOA_LUU_PHUONG_TIEN)
+    return laPhuongTien(daLuu) ? daLuu : PHUONG_TIEN_MAC_DINH
+  })()
+)
+
 // Link dẫn đường của Google Maps — CHỈ dùng làm dự phòng (xem hienLinkDuPhong). Bỏ trống
 // origin để Google tự lấy vị trí hiện tại của máy (chính xác hơn toạ độ app đang giữ, vốn có
-// thể đã cũ vài giây, và dùng được cả khi app không lấy được GPS).
+// thể đã cũ vài giây, và dùng được cả khi app không lấy được GPS). `travelmode` theo phương tiện
+// đang chọn; ô tô để mặc định (Google mặc định là lái xe) nên link không đổi so với trước.
 function chiDuongLink(lat: number, lng: number): string {
-  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`
+  const che = thongTinPhuongTien(phuongTien.value).googleTravelMode
+  const goc = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`
+  return che ? `${goc}&travelmode=${che}` : goc
+}
+
+// Phương tiện ĐÃ LƯU trên server cho đội của mình (null = chưa biết / backend cũ chưa hỗ trợ).
+const phuongTienTrenServer = ref<RouteProfile | null>(null)
+// Số thứ tự lần lưu: chỉ lần MỚI NHẤT được quyết định kết quả (đổi nhanh A → B → C, lần lưu B về muộn/lỗi không
+// được kéo bộ chọn lùi khỏi C).
+let lanLuuPhuongTienMoiNhat = 0
+
+async function luuPhuongTienDoi(moi: RouteProfile): Promise<void> {
+  const teamId = myTeamId.value
+  if (!teamId) return
+  const lan = ++lanLuuPhuongTienMoiNhat
+  try {
+    await capNhatPhuongTienDoi(teamId, moi)
+    if (lan === lanLuuPhuongTienMoiNhat) phuongTienTrenServer.value = moi
+  } catch {
+    // http interceptor đã hiện toast. Lưu không được thì trả bộ chọn về giá trị đang lưu trên server — giao diện
+    // không được nói "đội đi bộ" trong khi hệ thống vẫn chọn đội/vẽ đường theo ô tô.
+    if (lan === lanLuuPhuongTienMoiNhat && phuongTienTrenServer.value) {
+      phuongTien.value = phuongTienTrenServer.value
+    }
+  }
 }
 
 // ---------- Xác định đội mình phụ trách ----------
@@ -96,6 +140,13 @@ async function taiDoiCuaMinh(): Promise<void> {
     const teams = await fetchRescueTeams()
     const myTeam = teams.find((t) => t.leader_id === authStore.user?.id)
     myTeamId.value = myTeam?.id ?? null
+    // Phương tiện đã lưu trên server là nguồn đúng (chọn đội tự động + đường nạn nhân xem dựa vào nó) — thắng giá
+    // trị nhớ trên máy. Gán ref "trên server" TRƯỚC khi đổi phuongTien để watcher thấy hai giá trị đã bằng nhau và
+    // không lưu ngược lên server. Backend cũ không trả field này → bỏ qua, giữ hành vi chỉ-cục-bộ như trước.
+    if (myTeam && laPhuongTien(myTeam.vehicle)) {
+      phuongTienTrenServer.value = myTeam.vehicle
+      phuongTien.value = myTeam.vehicle
+    }
     if (!myTeamId.value) {
       toastStore.showToast('Tài khoản này chưa được gán làm trưởng đội cứu hộ nào.')
     }
@@ -261,24 +312,47 @@ const tuyenThatLoi = ref(false)
 // Link Google Maps chỉ hiện khi đường bộ trong app KHÔNG dùng được: khi tuyến thật đã vẽ lên bản đồ
 // thì rescuer không cần (và không bị đẩy sang) app khác. Chưa có GPS lần đầu/đang tải lần đầu thì
 // CHƯA hiện — tránh hiện rồi biến mất sau 1-2 giây khi đường bộ về tới.
-const hienLinkDuPhong = computed(() => !routeThat.value && (gpsLoi.value || tuyenThatLoi.value))
+// Đang đi xuồng mà không có đường thuỷ thì cũng không hiện: Google Maps chỉ dẫn đường bộ, việc cần làm là đổi phương tiện.
+const hienLinkDuPhong = computed(
+  () => !routeThat.value && (gpsLoi.value || (tuyenThatLoi.value && phuongTien.value !== 'boat'))
+)
+
+// Số thứ tự của lần tải mới nhất: phản hồi về MUỘN của lần tải cũ (VD vừa đổi ô tô → đi bộ, hoặc đổi nhiệm vụ)
+// bị bỏ, không được đè lên tuyến của lựa chọn hiện tại.
+let lanTaiTuyenMoiNhat = 0
 
 async function taiTuyenDuongThat(): Promise<void> {
   if (!lastPosition.value || !selectedSos.value) {
     routeThat.value = null
     return
   }
+  const lan = ++lanTaiTuyenMoiNhat
   dangTaiRouteThat.value = true
   try {
-    routeThat.value = await layTuyenDuongThat(lastPosition.value, {
-      lat: selectedSos.value.lat,
-      lng: selectedSos.value.lng
-    })
-    tuyenThatLoi.value = routeThat.value === null
+    const ketQua = await layTuyenDuongThat(
+      lastPosition.value,
+      { lat: selectedSos.value.lat, lng: selectedSos.value.lng },
+      phuongTien.value
+    )
+    if (lan !== lanTaiTuyenMoiNhat) return
+    routeThat.value = ketQua
+    tuyenThatLoi.value = ketQua === null
   } finally {
-    dangTaiRouteThat.value = false
+    if (lan === lanTaiTuyenMoiNhat) dangTaiRouteThat.value = false
   }
 }
+
+// Đổi phương tiện → nhớ lựa chọn, xoá tuyến CŨ ngay (không để đường ô tô nằm lại trong lúc chờ đường đi bộ)
+// rồi tải lại ngay, không đợi nhịp 30 giây.
+watch(phuongTien, (moi) => {
+  ghiLocal(KHOA_LUU_PHUONG_TIEN, moi)
+  routeThat.value = null
+  void taiTuyenDuongThat()
+  // Khác giá trị đang lưu trên server → lưu lên (chỉ khi server đã báo phương tiện của đội, tức backend có hỗ trợ).
+  if (phuongTienTrenServer.value !== null && moi !== phuongTienTrenServer.value) {
+    void luuPhuongTienDoi(moi)
+  }
+})
 
 // Đổi nhiệm vụ đang chọn → xoá route thật CŨ ngay (không đợi fetch xong mới xoá) để không hiện
 // nhầm đường tới nạn nhân cũ trong lúc chờ, rồi tải lại ngay (không đợi tick 30s tiếp theo).
@@ -292,6 +366,8 @@ watch(selectedSos, () => {
 // nhưng không quá chặt tới mức 1 lần đọc GPS hơi lệch (WiFi-based trên laptop, xem Mục 15.12)
 // làm bỏ lỡ luôn bước đó.
 const NGUONG_DOC_M = 60
+// Đường thuỷ: tuyến vẽ theo tim sông/lưới mặt hồ, xuồng thường chạy lệch cả trăm mét — ngưỡng 60 m sẽ bỏ lỡ câu đọc.
+const NGUONG_DOC_THUY_M = 150
 const chiSoBuocTiep = ref(0)
 
 // Route thật LUÔN được tính lại từ đúng vị trí HIỆN TẠI của rescuer mỗi lần refresh (xem
@@ -340,7 +416,8 @@ function kiemTraDocHuongDanRe(): void {
   if (!lastPosition.value || !routeThat.value) return
   const buoc = routeThat.value.instructions[chiSoBuocTiep.value]
   if (!buoc) return
-  if (khoangCachMet(lastPosition.value, buoc) <= NGUONG_DOC_M) {
+  const nguong = routeThat.value.profile === 'boat' ? NGUONG_DOC_THUY_M : NGUONG_DOC_M
+  if (khoangCachMet(lastPosition.value, buoc) <= nguong) {
     docToHuongDan(buoc.text)
     chiSoBuocTiep.value += 1
   }
@@ -383,6 +460,7 @@ function batDauTheoDoiGps(): void {
 }
 
 function dungTheoDoiGps(): void {
+  lanTaiTuyenMoiNhat++ // phản hồi đang bay (nếu có) không được gán lại tuyến sau khi đã dừng theo dõi
   if (watchId !== null) {
     navigator.geolocation.clearWatch(watchId)
     watchId = null
@@ -414,11 +492,24 @@ function quangDuong(sos: SosRequest): string | null {
     const km = (routeThat.value.distance_meters / 1000).toFixed(1)
     const phut = Math.max(1, Math.round(routeThat.value.duration_seconds / 60))
     const xuyen = routeThat.value.crosses_hazard === true ? ' · ⚠ xuyên vùng cảnh báo chặn đường' : ''
-    return `≈ ${km} km theo đường bộ · ~${phut} phút${xuyen}`
+    // Nhãn theo phương tiện CỦA TUYẾN (backend cũ không trả profile = ô tô), không theo lựa chọn hiện tại.
+    const nhan = thongTinPhuongTien(routeThat.value.profile ?? 'car').nhanTuyen
+    return `≈ ${km} km ${nhan} · ~${dinhDangPhut(phut)}${xuyen}`
   }
   if (!lastPosition.value) return null
   const met = khoangCachMet(lastPosition.value, sos)
-  return `≈ ${(met / 1000).toFixed(1)} km đường chim bay · ~${etaPhut(met)} phút (ước tính 40 km/h)`
+  const tocDo = thongTinPhuongTien(phuongTien.value).tocDoUocTinhKmh
+  return `≈ ${(met / 1000).toFixed(1)} km đường chim bay · ~${dinhDangPhut(etaPhut(met, tocDo))} (ước tính ${tocDo} km/h)`
+}
+
+// Xe máy là tuyến XẤP XỈ — luôn nói rõ, kể cả khi đang đi xuyên vùng cảnh báo.
+const GHI_CHU_XE_MAY =
+  ' Xe máy: app tính theo đường ô tô và tránh cao tốc nên chỉ là ước tính — có thể còn lối nhỏ xe máy đi được mà app chưa biết, thời gian chỉ để tham khảo.'
+
+function ghiChuDuongThuy(tuyen: RouteResult): string {
+  const xuong = dinhDangKhoangCach(tuyen.access_start_meters ?? 0)
+  const len = dinhDangKhoangCach(tuyen.access_end_meters ?? 0)
+  return `Đường liền là đường biển (gồm cả sông, hồ) trên bản đồ; nét đứt là quãng ra tới mặt nước (~${xuong}) và từ chỗ cập bờ tới nạn nhân (~${len}). Chỉ là ước tính: app không biết mực nước, dòng chảy, ghềnh đá hay cầu thấp — người lái phải tự quan sát.`
 }
 
 function hintBanDo(): string {
@@ -433,10 +524,18 @@ function hintBanDo(): string {
     const loai = [
       ...new Set((routeThat.value.hazards_crossed ?? []).map((h) => HAZARD_TYPE_LABEL[h.type]))
     ]
-    return `Đường cam đi xuyên vùng cảnh báo chặn đường${loai.length ? ' (' + loai.join(', ') + ')' : ''} vì không có đường tránh — hãy thận trọng và báo chỉ huy nếu không đi qua được. Hướng dẫn rẽ vẫn tự đọc to khi bạn tới gần.`
+    return `Đường cam đi xuyên vùng cảnh báo chặn đường${loai.length ? ' (' + loai.join(', ') + ')' : ''} vì không có đường tránh — hãy thận trọng và báo chỉ huy nếu không đi qua được. Hướng dẫn rẽ vẫn tự đọc to khi bạn tới gần.${routeThat.value.profile_approximate ? GHI_CHU_XE_MAY : ''}`
   }
-  if (routeThat.value)
-    return 'Đường liền là tuyến đường bộ thật — hướng dẫn rẽ sẽ tự đọc to khi bạn tới gần.'
+  if (routeThat.value?.profile === 'boat') return ghiChuDuongThuy(routeThat.value)
+  if (routeThat.value) {
+    const loaiTuyen = routeThat.value.profile === 'foot' ? 'tuyến đi bộ thật' : 'tuyến đường bộ thật'
+    return `Đường liền là ${loaiTuyen} — hướng dẫn rẽ sẽ tự đọc to khi bạn tới gần.${routeThat.value.profile_approximate ? GHI_CHU_XE_MAY : ''}`
+  }
+  if (phuongTien.value === 'boat') {
+    return dangTaiRouteThat.value && !tuyenThatLoi.value
+      ? 'Đang tìm đường biển...'
+      : 'Không tìm được đường biển tới nạn nhân — có thể nơi này xa sông, hồ, biển, hoặc bị đập, thác chặn. Nét đứt là đường chim bay. Hãy chọn phương tiện khác.'
+  }
   if (dangTaiRouteThat.value && !tuyenThatLoi.value) return 'Đang tải tuyến đường bộ thật...'
   return 'Chưa tải được đường bộ trong app — nét đứt là đường chim bay, không phải tuyến đường bộ. Tạm thời có thể mở Google Maps (dự phòng) ở thẻ nhiệm vụ bên dưới.'
 }
@@ -493,78 +592,95 @@ onUnmounted(() => {
       <div v-else-if="!myTeamId" class="panel-empty">
         Tài khoản này chưa được gán làm trưởng đội cứu hộ nào.
       </div>
-      <div v-else-if="sosList.length === 0" class="panel-empty">Chưa có nhiệm vụ nào được phân công.</div>
-
       <template v-else>
-        <div class="rescuer-map">
-          <RescueMap
-            ref="banDoRef"
-            :sos-list="sosList"
-            :teams="KHONG_VE_DOI"
-            :selected-sos-id="selectedSos?.id ?? null"
-            :route="route"
-            :route-that="routeThat"
-            :hazards="hazards"
-            @select-sos="chonNhiemVu"
-            @tile-error="onTileError"
-          />
-          <ViTriCuaToi :map="banDo" :nguon-ngoai="diemGpsMoiNhat" />
-        </div>
-        <p class="map-hint">{{ hintBanDo() }}</p>
-
-        <ul class="sos-list">
-          <li
-            v-for="sos in sosList"
-            :key="sos.id"
-            class="sos-card"
-            :class="[`status-${sos.status}`, { active: sos.id === selectedSos?.id }]"
-            @click="chonNhiemVu(sos.id)"
+        <!-- Phương tiện của ĐỘI (lưu trên server): phải đặt được cả khi chưa có nhiệm vụ, vì lúc nhận SOS đội đang rảnh. -->
+        <div class="phuong-tien" role="radiogroup" aria-label="Phương tiện di chuyển">
+          <label
+            v-for="p in DANH_SACH_PHUONG_TIEN"
+            :key="p.id"
+            class="phuong-tien-nut"
+            :class="{ chon: phuongTien === p.id }"
           >
-            <div class="sos-card-top">
-              <span class="sos-badge">{{ SOS_TYPE_LABEL[sos.type] }}</span>
-              <span class="muc-tag" :class="`muc-tag--${MUC_DO_THEO_CAP[capSos(sos)]}`">
-                {{ NHAN_MUC_DO[MUC_DO_THEO_CAP[capSos(sos)]] }}<template v-if="sos.people_count"> · {{ sos.people_count }} người</template>
-              </span>
-              <span class="sos-status-badge">{{ SOS_STATUS_LABEL[sos.status] }}</span>
-            </div>
+            <input v-model="phuongTien" type="radio" name="phuong-tien" :value="p.id" />
+            <span>{{ p.nhan }}</span>
+          </label>
+        </div>
+        <p v-if="phuongTienTrenServer !== null" class="phuong-tien-ghichu">
+          Hệ thống dùng phương tiện này để chọn đội đến nhanh nhất và báo thời gian đến cho nạn nhân.
+        </p>
+        <div v-if="sosList.length === 0" class="panel-empty">Chưa có nhiệm vụ nào được phân công.</div>
 
-            <div class="sos-victim">
-              {{ sos.victim_name }} · {{ sos.victim_phone }}
-              <span v-if="sos.victim_phone_verified === false" class="nhan-chua-xac-minh">SĐT chưa xác minh</span>
-            </div>
+        <template v-else>
+          <div class="rescuer-map">
+            <RescueMap
+              ref="banDoRef"
+              :sos-list="sosList"
+              :teams="KHONG_VE_DOI"
+              :selected-sos-id="selectedSos?.id ?? null"
+              :route="route"
+              :route-that="routeThat"
+              :hazards="hazards"
+              @select-sos="chonNhiemVu"
+              @tile-error="onTileError"
+            />
+            <ViTriCuaToi :map="banDo" :nguon-ngoai="diemGpsMoiNhat" />
+          </div>
+          <p class="map-hint">{{ hintBanDo() }}</p>
 
-            <p v-if="sos.location_estimated" class="sos-location-warn">
-              ⚠️ Vị trí ước tính — nạn nhân không lấy được GPS chính xác, gọi điện xác nhận vị trí thật nếu có thể
-            </p>
-            <div class="sos-meta">
-              {{ sos.lat.toFixed(5) }}, {{ sos.lng.toFixed(5) }}
-              <template v-if="hienLinkDuPhong">
-                —
-                <a :href="chiDuongLink(sos.lat, sos.lng)" target="_blank" rel="noopener noreferrer">
-                  Mở Google Maps (dự phòng)
-                </a>
-              </template>
-            </div>
-            <div v-if="quangDuong(sos)" class="sos-meta">{{ quangDuong(sos) }}</div>
-            <div class="sos-meta">Gửi lúc {{ formatTime(sos.created_at) }}</div>
-            <p v-if="sos.description" class="sos-desc">{{ sos.description }}</p>
-            <AnhHienTruong v-if="sos.image_url" :sos-id="sos.id" />
-
-            <button
-              v-if="NEXT_ACTION[sos.status]"
-              class="btn btn-primary"
-              :disabled="updatingId === sos.id"
-              @click="capNhat(sos)"
+          <ul class="sos-list">
+            <li
+              v-for="sos in sosList"
+              :key="sos.id"
+              class="sos-card"
+              :class="[`status-${sos.status}`, { active: sos.id === selectedSos?.id }]"
+              @click="chonNhiemVu(sos.id)"
             >
-              {{ updatingId === sos.id ? 'Đang cập nhật...' : NEXT_ACTION[sos.status]!.label }}
-            </button>
+              <div class="sos-card-top">
+                <span class="sos-badge">{{ SOS_TYPE_LABEL[sos.type] }}</span>
+                <span class="muc-tag" :class="`muc-tag--${MUC_DO_THEO_CAP[capSos(sos)]}`">
+                  {{ NHAN_MUC_DO[MUC_DO_THEO_CAP[capSos(sos)]] }}<template v-if="sos.people_count"> · {{ sos.people_count }} người</template>
+                </span>
+                <span class="sos-status-badge">{{ SOS_STATUS_LABEL[sos.status] }}</span>
+              </div>
 
-            <!-- Lịch sử xử lý — chỉ hiện cho nhiệm vụ đang chọn, tránh rối danh sách -->
-            <div v-if="sos.id === selectedSos?.id && sos.timeline" class="sos-card-timeline">
-              <SosTimeline :timeline="sos.timeline" />
-            </div>
-          </li>
-        </ul>
+              <div class="sos-victim">
+                {{ sos.victim_name }} · {{ sos.victim_phone }}
+                <span v-if="sos.victim_phone_verified === false" class="nhan-chua-xac-minh">SĐT chưa xác minh</span>
+              </div>
+
+              <p v-if="sos.location_estimated" class="sos-location-warn">
+                ⚠️ Vị trí ước tính — nạn nhân không lấy được GPS chính xác, gọi điện xác nhận vị trí thật nếu có thể
+              </p>
+              <div class="sos-meta">
+                {{ sos.lat.toFixed(5) }}, {{ sos.lng.toFixed(5) }}
+                <template v-if="hienLinkDuPhong">
+                  —
+                  <a :href="chiDuongLink(sos.lat, sos.lng)" target="_blank" rel="noopener noreferrer">
+                    Mở Google Maps (dự phòng)
+                  </a>
+                </template>
+              </div>
+              <div v-if="quangDuong(sos)" class="sos-meta">{{ quangDuong(sos) }}</div>
+              <div class="sos-meta">Gửi lúc {{ formatTime(sos.created_at) }}</div>
+              <p v-if="sos.description" class="sos-desc">{{ sos.description }}</p>
+              <AnhHienTruong v-if="sos.image_url" :sos-id="sos.id" />
+
+              <button
+                v-if="NEXT_ACTION[sos.status]"
+                class="btn btn-primary"
+                :disabled="updatingId === sos.id"
+                @click="capNhat(sos)"
+              >
+                {{ updatingId === sos.id ? 'Đang cập nhật...' : NEXT_ACTION[sos.status]!.label }}
+              </button>
+
+              <!-- Lịch sử xử lý — chỉ hiện cho nhiệm vụ đang chọn, tránh rối danh sách -->
+              <div v-if="sos.id === selectedSos?.id && sos.timeline" class="sos-card-timeline">
+                <SosTimeline :timeline="sos.timeline" />
+              </div>
+            </li>
+          </ul>
+        </template>
       </template>
     </main>
 
@@ -681,6 +797,56 @@ onUnmounted(() => {
   .rescuer-map {
     height: 55vh;
   }
+}
+/* Thanh chọn phương tiện: radio thật (bàn phím + đọc màn hình dùng được), nhìn như nút phân đoạn.
+   Mục chạm ≥ 44px, chữ ≥ 13px. Nút radio gốc ẩn bằng cách "thu nhỏ" chứ không display:none để vẫn focus được. */
+.phuong-tien-ghichu {
+  margin: 0 0 12px;
+  /* ≥ 13px: coChuToiThieu.spec.ts khoá cỡ chữ tối thiểu toàn app */
+  font-size: 13px;
+  color: rgba(42, 42, 36, 0.75);
+}
+
+.phuong-tien {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.phuong-tien-nut {
+  position: relative;
+  /* Rộng theo chữ: "Đường biển" dài hơn hẳn 3 nút kia, chia đều thì nó xuống 2 dòng trên điện thoại. */
+  flex: 1 1 auto;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--pine-deep);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.phuong-tien-nut.chon {
+  background: var(--pine-deep);
+  border-color: var(--pine-deep);
+  color: #fff;
+}
+.phuong-tien-nut input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.phuong-tien-nut:focus-within {
+  outline: 3px solid var(--pine-deep);
+  outline-offset: 2px;
 }
 .map-hint {
   margin: 8px 2px 14px;

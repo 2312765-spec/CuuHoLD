@@ -235,7 +235,10 @@ rescue-gis-lamdong/
 │   ├── 08-fix-stuck-team-data.sql      09-add-dam-rong-2.sql  09-create-road-hazards.sql
 │   ├── 10-hazard-reports-and-severity.sql   11-hazard-reports-dedupe.sql
 │   ├── 12-create-sos-images.sql        13-create-push-subscriptions.sql
-│   └── 14-add-phone-verified.sql       15-add-sos-severity.sql   16-fix-severity-source-check.sql
+│   ├── 14-add-phone-verified.sql       15-add-sos-severity.sql   16-fix-severity-source-check.sql
+│   ├── 17-hazard-report-photos.sql     18-add-team-vehicle.sql
+│   └── 19-allow-boat-vehicle.sql       (thêm phương tiện 'boat' — Mục 15.46)
+│       (17: nhiều ảnh/báo cáo + cờ xác minh — Mục 15.42; 18: phương tiện của đội — Mục 15.44)
 │      (KHÔNG có gis/queries.sql — SQL PostGIS viết thẳng trong các *.service.ts, có tham số)
 │
 ├── backend/src/                       ← NestJS, mỗi thư mục 1 module
@@ -256,7 +259,7 @@ rescue-gis-lamdong/
     ├── components/  AuthModal (đăng nhập/đăng ký dạng modal — KHÔNG có AuthView)
     │                map/ (RescueMap, MapTopBar, MapLegend, ViTriCuaToi…)
     │                sos/ (SosButton, SosConfirmDialog, SosTrackerPanel, AnhHienTruong…)
-    │                report/ (CameraCapture, ReportModerationPanel)
+    │                report/ (ChupNhieuGoc, ReportModerationPanel)
     ├── composables/ useLeafletMap · useSocket · useSos · useTheme · useThongBaoDay …
     ├── services/    http.ts (axios + interceptor) · *Service.ts mỗi nhóm API
     ├── stores/      auth.store · mapData · notifications · offlineQueue · toast · vetGps.store
@@ -366,6 +369,9 @@ reviewed_by, reviewed_at, review_note, hazard_id → road_hazards, duplicate_of,
 -- sos_images (gis/12): ảnh hiện trường SOS, 1 ảnh/SOS, ≤ 2MB, jpeg/png/webp
 sos_id PK → sos_requests ON DELETE CASCADE, mime_type, data BYTEA, size_bytes, created_at
 
+-- hazard_report_images (gis/17): 4–8 ảnh/báo cáo (position, data BYTEA ≤2MB, sha256, hướng la bàn, GPS, ai_signals/ai_score);
+--   hazard_reports thêm verification_level ('ok'|'warn'|'risk', NULL = báo cáo cũ) + verification_flags TEXT[]
+
 -- push_subscriptions (gis/13): thiết bị đã bật thông báo đẩy
 id, user_id → users ON DELETE CASCADE, endpoint TEXT UNIQUE, p256dh, auth, created_at, updated_at
 ```
@@ -419,8 +425,9 @@ GET    /api/geocode/search               — Tìm địa điểm theo tên, ORS 
 GET    /api/rescue-teams                 — Danh sách đội (rescuer/commander)
 PATCH  /api/rescue-teams/:id/location    — Cập nhật GPS đội, mỗi 30 giây (rescuer)
 PATCH  /api/rescue-teams/:id/status      — Cập nhật trạng thái đội (rescuer)
+PATCH  /api/rescue-teams/:id/vehicle     — Lưu phương tiện của đội car|motorcycle|foot|boat — chọn đội tự động + đường nạn nhân xem tính theo đó (rescuer, leader — Mục 15.38)
 
-GET    /api/routing/route                — Tuyến đường bộ OpenRouteService, né cảnh báo đỏ; không né được thì đi xuyên + cờ crosses_hazard (rescuer — Mục 15.35)
+GET    /api/routing/route                — Tuyến đường OpenRouteService theo phương tiện `profile` = car|motorcycle|foot|boat (mặc định car; xe máy: Valhalla nếu có cấu hình, không thì xấp xỉ bằng ORS — Mục 15.43, 15.44; boat: đường thuỷ, A* tự viết — Mục 15.46), né cảnh báo đỏ; không né được thì đi xuyên + cờ crosses_hazard (rescuer — Mục 15.35)
 
 GET    /api/hazards                      — Cảnh báo đang hoạt động (JWT)
 GET    /api/hazards/all                  — Mọi cảnh báo, gồm đã gỡ (commander)
@@ -522,6 +529,11 @@ SMS_DRY_RUN=true
 # OpenRouteService (openrouteservice.org/dev/#/signup, free tier — Mục 15.13) — để trống thì
 # /api/routing/route trả 503, frontend tự lùi về đường chim bay, không ảnh hưởng phần khác.
 ORS_API_KEY=
+
+# Valhalla — CHỈ để tính tuyến xe máy đúng nghĩa (Mục 15.38). Tuỳ chọn: trống thì xe máy lùi về ORS xấp xỉ.
+# URL đầy đủ của action route (https). KEY chỉ cần khi máy chủ đòi (gửi qua tham số api_key). KHÔNG commit key.
+VALHALLA_ROUTE_URL=
+VALHALLA_API_KEY=
 
 # Proxy tile (Mục 15.29) — User-Agent gửi openstreetmap.fr, tuỳ chọn
 TILE_PROXY_USER_AGENT=
@@ -2017,12 +2029,371 @@ trình duyệt** (bảng đội, nạn nhân nhận socket thật) và chưa th�
 
 ---
 
+### 15.42 Báo cáo cộng đồng: chỉ chụp trên điện thoại, ≥ 4 ảnh nhiều góc, đối chiếu xác minh + cảnh báo ảnh do AI tạo (2026-12-13)
+
+Yêu cầu của người dùng: ảnh báo cáo chặn đường do 1 tấm chụp thì quá chủ quan → chỉ cho chụp trên điện thoại, **≥ 4
+ảnh ở 4 góc khác nhau** (hoặc quay 360°) để commander xác minh nhanh hơn; thêm bộ kiểm tra "ảnh có do AI tạo không" để
+**cảnh báo** commander. Nhánh `claude/festive-keller-m66jv4`.
+
+**Đã làm**
+- **Migration `gis/17-hazard-report-photos.sql` — ⚠️ cần tự chạy trên Supabase, SAU `11`** (agent không chạy migration):
+  bảng `hazard_report_images` (1 hàng/ảnh: `position` 1..8, `data` BYTEA ≤ 2MB, `sha256`, giờ chụp, hướng la bàn,
+  toạ độ + sai số, `ai_signals`, `ai_score`, `ai_provider`; xoá theo báo cáo — `ON DELETE CASCADE`; RLS bật không
+  policy) + 2 cột `hazard_reports.verification_level` (`ok|warn|risk`, `NULL` = báo cáo cũ) và `verification_flags`.
+  Báo cáo mới KHÔNG còn ghi `hazard_reports.image_data`; báo cáo cũ vẫn xem được (`photos/1` lùi về cột cũ).
+  **Chưa chạy migration thì `POST /api/hazard-reports` lỗi 500** (bảng chưa có) — chạy trước khi triển khai bản này.
+- **Backend** (`backend/src/hazard-reports/`): `POST` nhận `images` (4–8 file) + `photosMeta` (JSON); không nhận `image` cũ.
+  `verification/capture-set.ts` — hàm thuần `evaluateCaptureSet` ra cờ + mức (`ok|warn|risk`): cần ≥ 4 góc khác nhau
+  (hướng lệch ≥ 30° **hoặc** di chuyển ≥ 10 m), ảnh cách điểm báo > 300 m, giờ chụp lệch giờ server > 30 phút / các ảnh
+  cách nhau > 10 phút, ảnh trùng byte trong báo cáo (`duplicate_photo`), ảnh từng gửi ở báo cáo khác (`reused_photo`,
+  so `sha256`), User-Agent không phải di động (`desktop_device`). `verification/ai-detection.ts` — lớp 1 quét metadata
+  (IPTC `trainedAlgorithmicMedia`, tên công cụ AI, tham số Stable Diffusion/ComfyUI trong JPEG/PNG/WebP); lớp 2 cổng
+  `AiImageDetector` (`NullAiImageDetector` khi chưa cấu hình, `HttpAiImageDetector` gọi dịch vụ ngoài), chấm **nền**
+  sau khi đã trả 201 (lỗi/chậm không làm mất báo cáo; điểm ≥ ngưỡng thì thêm cờ `ai_suspected` + nâng mức lên `risk`).
+  Biến môi trường tuỳ chọn: `AI_IMAGE_DETECTOR_URL`, `AI_IMAGE_DETECTOR_KEY` (bí mật — chỉ đặt trên Render, KHÔNG
+  commit), `AI_IMAGE_DETECTOR_THRESHOLD` (0..1, mặc định 0.7). Route mới `GET /api/hazard-reports/:id/photos/:position`.
+  Chi tiết API: `docs/api-contract.md` Mục 3.
+- **Frontend**: `components/report/ChupNhieuGoc.vue` (thay `CameraCapture.vue`) — camera mở liên tục, HUD hướng la bàn +
+  `N/4`, gợi ý "xoay sang hướng Đông", **khoá nút chụp khi trùng góc và trùng chỗ với một ảnh đã chụp**, tối đa 8 ảnh,
+  xoá/chụp lại từng ảnh; `useLaBan` (`DeviceOrientation`, xin quyền iOS trong cử chỉ bấm), `useGpsLienTuc`, `utils/huongLaBan.ts`,
+  `utils/thietBi.ts`. `/report` trên máy tính chỉ hiện thẻ "hãy dùng điện thoại tại hiện trường". `ReportModerationPanel.vue`:
+  mỗi người báo có huy hiệu xác minh + danh sách cờ + lưới ảnh kèm hướng/giờ; **ảnh nghi AI viền đỏ + cảnh báo đỏ**, ảnh
+  chưa chấm ghi rõ "chưa kiểm tra AI — KHÔNG có nghĩa là ảnh thật". `SO_ANH_TOI_THIEU/TOI_DA` (frontend) có test khoá trùng
+  `MIN_PHOTOS/MAX_PHOTOS` của backend.
+
+**Giới hạn — nói thẳng, đừng để hội đồng/người dùng hiểu sai**
+- **"Chỉ trên điện thoại" KHÔNG ép được ở server** (User-Agent giả được). Chỉ là cổng giao diện + cờ tham khảo `desktop_device`.
+  Máy tính bảng iPad ở chế độ "xem như máy tính" khai UA máy tính nên bị gắn cờ `warn` ở backend (frontend cho qua nhờ
+  kiểm cảm ứng).
+- **Mọi siêu dữ liệu ảnh (hướng, giờ, GPS) do trình duyệt khai** → ai gọi thẳng API đều giả được. Kết quả xác minh chỉ là
+  **cờ tham khảo cho commander**, KHÔNG BAO GIỜ tự duyệt hay tự từ chối. Chụp 4 góc giúp commander đối chiếu nhanh hơn chứ không
+  chứng minh được cảnh có thật.
+- **Chưa có mô hình học máy nào được huấn luyện hay đóng gói kèm.** Môi trường làm việc không có GPU/bộ dữ liệu ảnh thật–giả,
+  và `huggingface.co` nằm ngoài danh sách host cho phép; tự nghĩ ra "mô hình" cho số liệu trông như thật còn tệ hơn không có. Cái
+  có thật: quét metadata + cổng cắm dịch vụ chấm điểm ngoài. **Chưa cấu hình `AI_IMAGE_DETECTOR_URL` thì điểm AI luôn `null`
+  ("chưa kiểm tra")**, ngoài lớp quét metadata.
+- Ứng dụng nén lại ảnh qua canvas nên **EXIF/C2PA của ảnh gốc bị bỏ** — lớp quét metadata chủ yếu có tác dụng với file gửi thẳng vào API;
+  ảnh AI đã được nén lại qua trình duyệt thì chỉ còn trông vào cổng chấm điểm ngoài. Các bộ phát hiện ảnh AI nói chung cũng có tỷ lệ
+  nhầm cả hai chiều — vì vậy chỉ cảnh báo.
+- **Camera 360° (tải file ảnh cầu từ thiết bị ngoài) không hỗ trợ** — mâu thuẫn quy tắc "chỉ chụp trực tiếp". Phương án thay: chụp có
+  hướng dẫn quanh người bằng la bàn (≥ 4 hướng khác nhau).
+- Nếu chọn dịch vụ bên thứ ba cho cổng chấm điểm, **ảnh hiện trường của người dân rời khỏi máy chủ của mình** và có thể tốn phí
+  theo ảnh — cần quyết định riêng (hoặc tự dựng dịch vụ HTTP nội bộ nói `{ "ai_probability": 0..1 }`).
+
+**Kiểm chứng (2026-12-13):** viết test trước, thấy đỏ rồi mới viết mã; thử đột biến (bỏ `plainToInstance`, đổi phép modulo
+hướng, bỏ validator DTO, bỏ `|| trungGoc` ở nút chụp) → test đỏ đúng chỗ. Backend: eslint + `tsc --noEmit` + `nest build` sạch,
+**413** unit (29 suite), **71** e2e HTTP thật qua supertest (15 suite; thêm 11 cho multi-file + `photosMeta` qua ValidationPipe thật).
+Frontend: eslint + `vue-tsc`/build sạch, **500** test (76 file). Trình duyệt thật (Chromium qua Playwright, giả lập Pixel 7,
+camera giả, backend giả `/api/**`): máy tính 1280×800 bị chặn bằng thẻ hướng dẫn; trên điện thoại nút chụp bị khoá khi trùng góc,
+mở khoá sau khi xoay sang 90/180/270°, 4 ảnh → "Đã đủ 4 ảnh", POST multipart có đúng `images` ×4 + `photosMeta` (hướng `[0,90,180,270]`);
+nút "Gọi khẩn cấp" nổi không che nút chụp ở khung 412×839. (Quyền cảm biến phải được cấp thì mới có hướng — bị từ chối thì ghi
+`headingDeg: null` và hiện thông báo.)
+
+**Còn nợ**
+- [ ] **Chưa thử trên điện thoại thật** (iPhone Safari, Chrome Android qua HTTPS): la bàn từng máy lệch nhiều, iOS cần cử chỉ
+  để xin quyền cảm biến, trình duyệt trong Zalo/Facebook hay chặn camera. Mới giả lập cảm biến bằng Playwright.
+- [ ] **Chọn nhà cung cấp chấm điểm AI** (dịch vụ bên thứ ba hay tự dựng HTTP service) rồi điền `AI_IMAGE_DETECTOR_*` trên Render.
+- [ ] Mở nhóm báo cáo gộp N người × tối đa 8 ảnh có thể kéo tới ~24 request ảnh cùng lúc (mỗi ảnh tải riêng bằng axios có JWT).
+- [ ] Không giới hạn tổng dung lượng ảnh lưu trong DB (mỗi ảnh ≤ 2MB × 8 ảnh/báo cáo, tối đa 5 báo cáo chờ/người) — theo dõi dung lượng Supabase.
+- [ ] Ngưỡng 30°/10 m/300 m/30 phút/10 phút là hằng số theo cảm tính hợp lý, chưa hiệu chỉnh bằng dữ liệu hiện trường.
+
+### 15.43 Chọn phương tiện cho tuyến đường: ô tô, xe máy, đi bộ (2026-12-20)
+
+Yêu cầu: "làm phần đường cho xe ô tô, xe máy và đi bộ". Trước đây `RoutingService` cố định `driving-car`. Nay rescuer chọn
+phương tiện ở màn hình nhiệm vụ, tuyến + thời gian tính lại theo lựa chọn. Nhánh `claude/festive-keller-m66jv4`.
+
+**Thiết kế**
+- `backend/src/routing/route-profile.ts` — danh sách TRẮNG `ROUTE_PROFILES = car | motorcycle | foot` và bảng
+  `ROUTE_PROFILE_SPECS` đổi tên phía app sang profile ORS: `car` → `driving-car`; `foot` → `foot-walking`;
+  `motorcycle` → `driving-car` + `options.avoid_features: ['highways']` + `approximate: true`. Tên profile ORS đi vào
+  **đường dẫn URL** gọi ORS nên KHÔNG BAO GIỜ lấy từ chuỗi client gửi: DTO `@IsIn(ROUTE_PROFILES)` (400 nếu lạ) và
+  `findRoute` kiểm lại bằng `isRouteProfile` (lớp thứ hai cho nơi gọi nội bộ). Đi bộ KHÔNG gửi `avoid_features` vì ORS từ
+  chối `highways` cho profile đi bộ.
+- `GET /api/routing/route?...&profile=car|motorcycle|foot` (tuỳ chọn, bỏ trống = `car` nên client cũ không đổi hành vi).
+  Response thêm `profile` và (chỉ xe máy) `profile_approximate: true`. Vùng cảnh báo đỏ (`avoid_polygons`) áp dụng cho CẢ 3
+  phương tiện; nhánh "không có đường tránh → thử lại không né, cờ `crosses_hazard`" (Mục 15.35) giữ nguyên `avoid_features`
+  của xe máy khi thử lại (chỉ bỏ `avoid_polygons`).
+- **Chọn đội tự động** (`estimateTravel`, `pickBestTeamByRoad`) và **đường nạn nhân xem đội tới** (`/api/sos/:id/team-route`)
+  ban đầu tính theo Ô TÔ vì chưa lưu phương tiện của đội lên server. ⚠️ **Đã sửa cùng ngày — xem Mục 15.44** (cột
+  `rescue_teams.vehicle`); dòng này giữ làm lịch sử.
+- Frontend: `RescuerView.vue` có thanh radio "Ô tô | Xe máy | Đi bộ" (`role="radiogroup"`, nút cao 44px, chữ 14px), đổi
+  phương tiện → xoá tuyến cũ ngay + tải lại; lựa chọn nhớ ở localStorage `rescue.phuongTien` qua `utils/khoLuuTru.ts` (tuỳ
+  chọn giao diện — được phép theo Mục 4; giá trị lạ → ô tô). `constants/phuongTien.ts` giữ nhãn, tốc độ ước tính dự phòng
+  (ô tô 40 — khớp backend, xe máy 35, đi bộ 5 km/h; đường chim bay ghi rõ "ước tính N km/h") và chế độ link Google Maps dự
+  phòng (`travelmode=two-wheeler` / `walking`; ô tô giữ nguyên link cũ).
+- **Sửa kèm (lỗi tiềm ẩn lộ ra khi đổi nhanh):** `taiTuyenDuongThat` có số thứ tự lần tải — phản hồi MUỘN của lần tải cũ
+  (đổi ô tô → đi bộ, đổi nhiệm vụ, hoặc đã dừng theo dõi GPS) không còn đè lên tuyến hiện tại.
+- Thẻ nhiệm vụ đổi "theo đường bộ" → "theo đường ô tô" (tránh lẫn "đường bộ" với "đi bộ"); nhãn lấy theo phương tiện CỦA TUYẾN
+  (`route.profile`), không theo lựa chọn hiện tại.
+
+**Giới hạn — nói thẳng, đừng để hội đồng/người dùng hiểu sai**
+- ⚠️ **Đã giải quyết một phần ở Mục 15.44 (Valhalla): đoạn này mô tả trạng thái KHI CHƯA cấu hình Valhalla — đó vẫn là
+  hành vi dự phòng.** **Xe máy KHÔNG phải tuyến xe máy thật.** Không tìm thấy profile xe máy trong ORS (các profile: `driving-car`,
+  `driving-hgv`, `cycling-*`, `foot-*`, `wheelchair`). Xấp xỉ = đường ô tô tránh cao tốc. Hệ quả: (1) bỏ sót lối nhỏ/hẻm mà
+  xe máy đi được còn ô tô thì không → tuyến có thể dài hơn thực tế; (2) thời gian theo tốc độ ô tô → chỉ để tham khảo.
+  Giao diện luôn ghi "xe máy (ước tính)" + giải thích dưới bản đồ. Muốn đúng phải đổi nhà cung cấp (Valhalla có
+  `motorcycle`/`motor_scooter`; Stadia Maps có API Valhalla nhưng chưa kiểm hạn mức gói miễn phí của key hiện có) — cần lớp
+  trừu tượng nhà cung cấp + làm lại phần né vùng cảnh báo; chưa làm.
+- **`options.avoid_features: ["highways"]` + `foot-walking` — ĐÃ xác nhận với ORS THẬT (2026-12-20, `api.heigit.org`, ORS 10.2.0):**
+  header `Authorization` nhận KEY TRẦN (không `Bearer`), đúng như `RoutingService` đang gửi. Gọi thẳng bằng curl **và** qua
+  `RoutingService` thật (không mock), tuyến Đà Lạt (Xuân Hương → Lâm Viên): ô tô 18,2 km / 32 phút; xe máy xấp xỉ
+  (`driving-car` + `avoid_features:["highways"]`) HTTP 200 và ra y hệt ô tô (khu này không có cao tốc nên đúng kỳ vọng);
+  đi bộ 20,5 km / 246 phút, 74 bước rẽ; chỉ dẫn tiếng Việt (`language:"vi"`) hoạt động ("Đi về hướng Hướng tây nam" — câu
+  "hướng Hướng" lặp là chữ của chính ORS, không phải lỗi của app). Tham số tránh cao tốc **có tác dụng thật** ở tuyến có cao
+  tốc: Phan Thiết → La Gi 71,7 km → 68,1 km (cùng ~54 phút); Bảo Lộc → Tân Phú và Phan Thiết → Long Thành không đổi (tuyến
+  vốn không đi cao tốc). ORS **từ chối** `avoid_features:["highways"]` với `foot-walking` (HTTP 400, mã 2003) — xác nhận lý do
+  `ROUTE_PROFILE_SPECS` không gửi tham số này cho đi bộ. Né vùng cảnh báo qua `RoutingService` với cả 3 phương tiện:
+  vùng 150 m và 600 m đặt giữa tuyến → ô tô/xe máy đi vòng 18,2 → 20,4 km, đi bộ 20,5 → 18,7 km (đi bộ có đường tắt
+  không đi qua vùng đó); `estimateTravel` xe máy 18.155 m / 1.911 s. **Giới hạn của phép thử:** xe máy qua ORS vẫn chỉ là
+  xấp xỉ (đường ô tô tránh cao tốc, thời gian theo tốc độ ô tô) — muốn đúng nghĩa dùng Valhalla (Mục 15.44).
+  ⚠️ Key đã được dán vào khung chat nên coi như đã lộ ra ngoài repo: **nên tạo key mới trên openrouteservice.org rồi huỷ
+  key cũ** trước khi demo. Key không được ghi vào file nào và không commit (đã `grep` toàn repo).
+- Đi bộ trên ORS miễn phí có giới hạn khoảng cách mỗi lượt (mặc định ~100 km); tuyến dài hơn sẽ báo lỗi và rơi vào `503`.
+- Tuyến đi bộ vẫn đọc to hướng dẫn rẽ khi cách điểm rẽ ≤ 60 m (ngưỡng chung cho mọi phương tiện, chưa tinh chỉnh cho đi bộ).
+
+**Kiểm chứng (2026-12-20):** test viết trước, thấy đỏ rồi mới viết mã; đột biến (bỏ `@IsIn`) → 4 test e2e đỏ, khôi phục → xanh.
+Backend: eslint + `tsc --noEmit` sạch, **437** unit (30 suite) + **80** e2e (16 suite; thêm `route-profile.spec.ts`, 8 test
+`RoutingService — phương tiện`, `test/routing-profile.e2e-spec.ts` 9 test qua ValidationPipe + RolesGuard thật). Frontend: eslint +
+`vue-tsc`/build sạch, **520** test (79 file; thêm `phuongTien.spec.ts`, `routingService.spec.ts`, `RescuerViewPhuongTien.spec.ts`).
+Chromium thật (Playwright, khung 412×900, API giả theo `profile`): chọn Ô tô → Xe máy → Đi bộ gửi đúng `car → motorcycle → foot`, thẻ
+ghi "theo đường ô tô / đi xe máy (ước tính) / đi bộ", ghi chú xe máy hiện đúng, F5 vẫn giữ lựa chọn "Đi bộ".
+
+**Còn nợ**
+- [x] Thử `avoid_features: ["highways"]` và `foot-walking` với `ORS_API_KEY` thật — **xong 2026-12-20, xem bullet trên.** Chưa thử trên điện thoại thật.
+- [x] Lưu phương tiện của đội lên server — **xong, Mục 15.44.**
+- [x] Xe máy đúng nghĩa (Valhalla `motorcycle`) — **xong phần mã, Mục 15.44** (cần chọn nhà cung cấp + cấu hình thì mới có hiệu lực).
+- [ ] Ngưỡng đọc hướng dẫn rẽ cho đi bộ.
+
+### 15.44 Phương tiện của đội lưu trên server + xe máy đúng nghĩa qua Valhalla (2026-12-20)
+
+Hoàn thành 3 việc còn nợ của Mục 15.43: (1) chọn đội tự động và đường nạn nhân xem đội tới phải tính theo phương tiện đội đi,
+không mặc định ô tô; (2) xe máy đúng nghĩa; (3) thử với key thật. Nhánh `claude/festive-keller-m66jv4`.
+
+**1. Phương tiện của đội — cột `rescue_teams.vehicle` (`gis/18-add-team-vehicle.sql`)**
+- ⚠️ **Migration cần tự chạy trên Supabase, SAU `14`, và PHẢI chạy TRƯỚC khi triển khai backend mới**: `GisService.findNearestTeams`
+  và `GET /api/rescue-teams` đọc `rt.vehicle`, thiếu cột thì lỗi 500. Phần tạo SOS được bọc để lỗi chọn đội không làm mất SOS
+  (SOS giữ `pending` + ghi log) và `findTeamRoute` tự lùi về ô tô nếu không đọc được phương tiện — nhưng đừng dựa vào đó.
+- `PATCH /api/rescue-teams/:id/vehicle` (rescuer, đúng leader của đội; DTO `@IsIn(ROUTE_PROFILES)`). `RescuerView` lưu lên server khi
+  đổi bộ chọn; **giá trị trên server thắng** khi tải lại (localStorage chỉ còn là giá trị tạm). Backend cũ chưa có cột → FE không gửi PATCH.
+- `pickBestTeamByRoad` tính thời gian đi thật theo phương tiện TỪNG đội; khi không có cảnh báo và có ≥ 2 đội có xe khác ô tô cũng tính
+  thật (trước đó bỏ qua để tiết kiệm lượt ORS). `GET /api/sos/:id/team-route` dùng phương tiện của đội được giao; thẻ theo dõi của
+  nạn nhân ghi "Đội đi xe máy (ước tính)" / "Đội đi bộ".
+
+**2. Xe máy đúng nghĩa — Valhalla (`backend/src/routing/valhalla/`)**
+- ORS bản miễn phí không có profile xe máy; Valhalla có `costing: motorcycle` (BETA, theo thẻ truy cập OSM nên cao tốc gắn
+  `motorcycle=no` — kiểu cao tốc Việt Nam — tự bị tránh, không cần danh sách tay).
+- Bật bằng biến môi trường `VALHALLA_ROUTE_URL` (URL đầy đủ của action `route`, chỉ `https`) và `VALHALLA_API_KEY` (tuỳ chọn, gửi qua
+  `api_key`). Chưa đặt URL → `profile=motorcycle` chạy như Mục 15.43 (ORS xấp xỉ, `profile_approximate: true`). Trang Hệ thống có dòng
+  "Tuyến xe máy (Valhalla)".
+- Chỉ xe máy dùng Valhalla; ô tô/đi bộ luôn ORS. `RoutingService` chuẩn hoá cả hai nhà cung cấp về `NormalizedRoute`
+  (`route.types.ts`); logic chung "không có đường tránh cảnh báo → thử lại không né + `crosses_hazard`" dùng cho cả hai.
+  Vùng cảnh báo đỏ truyền qua `exclude_polygons` (chỉ vành ngoài của từng polygon). Valhalla lỗi/hết hạn mức → lùi về ORS xấp xỉ trong
+  cùng lượt (và không gọi lại Valhalla ở các lần thử sau của lượt đó để khỏi chờ timeout 2 lần). Thiếu `ORS_API_KEY` không còn là lỗi
+  với xe máy khi Valhalla đã cấu hình.
+- **Chỉ dẫn rẽ tiếng Việt do backend tự sinh** (`vietnamese-instructions.ts`) từ loại bước rẽ: Valhalla KHÔNG hỗ trợ `vi-VN` (thẻ lạ
+  → tiếng Anh). Đã tra bảng loại bước rẽ 1–38 theo tài liệu API; loại lạ → "Tiếp tục đi". Không gửi `language`.
+- Hình học Valhalla là polyline độ chính xác 6 (không phải 5) — `valhalla/polyline.ts` giải mã, chịu được chuỗi bị cắt cụt.
+
+**Hạn mức / điều khoản — chỉ là thông tin tham khảo, CHƯA xác nhận trên trang chính thức** (máy làm việc không vào được
+`stadiamaps.com`/`docs.stadiamaps.com`; số liệu lấy từ kết quả tìm kiếm): Stadia Maps gói Free có 200.000 credit/tháng, **chỉ phi thương mại**;
+một lượt định tuyến thường tính 20 credit (≈ 10.000 lượt/tháng) — nhiều lượt hơn tuyến ORS vì mỗi SOS có thể gọi nhiều lần (chọn đội
++ rescuer làm mới 30 giây + nạn nhân 25 giây). Giới hạn số điểm/vùng `exclude_polygons` KHÔNG nằm trong tài liệu API reference.
+Máy chủ Valhalla công cộng (nếu dùng) không có SLA, điều khoản chưa đọc. **Đừng nói với hội đồng rằng đã "có hạn mức đủ dùng" khi chưa
+đo trên máy chủ thật.**
+
+**Kiểm chứng**
+- Test viết trước, thấy đỏ rồi mới viết mã. Backend: eslint (không `--fix`) + `tsc --noEmit` sạch, jest toàn bộ + e2e xanh (thêm: `valhalla/*.spec.ts`,
+  `RoutingService — xe máy qua Valhalla`, `estimateTravel — phương tiện`, `rescue-teams` vehicle, `test/rescue-team-vehicle.e2e-spec.ts` (14 test: ValidationPipe,
+  ParseUUIDPipe, RolesGuard, 403 từ service), `env.validation` + `system.service` cho biến Valhalla). Đột biến: bỏ `@IsIn(ROUTE_PROFILES)` → 4 test e2e đỏ.
+- **Chạy với ĐỘNG CƠ VALHALLA THẬT** (PyPI `pyvalhalla` 3.9.3, dựng tile từ một mạng đường GIẢ quanh Đà Lạt: A→B qua cao tốc `maxspeed=80,
+  motorcycle=no` hoặc qua đường vòng `residential 30 km/h`; vỏ HTTP mỏng bọc `valhalla.Actor`, chỉ phần phong bì lỗi do vỏ dựng lại). Kết quả: ô tô đi cao
+  tốc (2,18 km / 98 s), **xe máy bị buộc đi đường vòng (4,04 km / 484 s)**; `ValhallaClient` giải mã polyline6 đúng toạ độ đầu/cuối, `distance_meters`/`duration_seconds`
+  khớp động cơ, chỉ dẫn "Bắt đầu đi trên Đường Vòng" / "Đã đến nơi"; `exclude_polygons` chặn đường vòng duy nhất → động cơ trả `error_code 442`
+  ("No path could be found for input", HTTP 400) → client trả `null`; `RoutingService.findRoute` thử lại không né và trả `crosses_hazard` + vùng bị cắt, không có
+  `profile_approximate`; `estimateTravel` trả `null` khi bị chặn. **Bẫy phát hiện nhờ chạy thật:** tin vào test mô phỏng thì dễ nghĩ mã lỗi nằm trong chuỗi
+  thông báo — thực tế `ValhallaError.code = 442`, `http_code = 400` là các thuộc tính riêng (máy chủ HTTP thật đưa chúng vào JSON `error_code`).
+- **Đã kiểm chứng với Stadia Maps THẬT (2026-12-24)** — `https://api.stadiamaps.com/route/v1`, gọi qua chính `ValhallaClient` của backend (~70 lượt),
+  trên mạng đường Lâm Đồng thật. Khoá do proxy của môi trường chèn vào header `Stadia-Auth` (agent không thấy giá trị khoá); đường `?api_key=` mà client dùng khi
+  có `VALHALLA_API_KEY` **chưa tự thử** (cùng cơ chế key với tile ở Mục 15.31, và là cách Stadia ghi trong tài liệu).
+  - **Xe máy thật khác ô tô ở đoạn cao tốc:** Đức Trọng → Đà Lạt, ô tô đi cao tốc Liên Khương–Prenn (17,5 km; tổng 30,7 km / 37 phút), xe máy bị buộc đi
+    QL.20 (31,3 km / 49 phút). Phan Thiết → La Gi và nội thành Đà Lạt: xe máy = ô tô (66,2 km / 78 phút; 3,3 km / 6 phút). Bảo Lộc → Đà Lạt 112,4 km / 160 phút
+    (ô tô 111,8 km / 148 phút).
+  - **Độ trễ:** tuần tự p50 124 ms (lượt đầu ~470 ms), tuyến dài 110 km kèm chỉ dẫn ~147 ms; song song 6 lượt tối đa 640 ms, 12 lượt tối đa 891 ms, 0 lỗi.
+  - **Chỉ dẫn tiếng Việt trên dữ liệu thật** (17 chỉ dẫn Bảo Lộc → Đà Lạt): 0 câu rơi vào mặc định "Tiếp tục đi", 0 chỉ dẫn thiếu toạ độ. Điểm giữa biển → `null`
+    (không có đường) đúng thiết kế.
+  - ⚠️ **Giới hạn `exclude_polygons`: tổng CHU VI các vùng ≤ 10.000 m** (`error_code 167`, HTTP 400, "Exceeded maximum circumference for exclude_polygons").
+    Đo: 1 vùng r = 200 m / 1000 m ổn, r = 5000 m lỗi; 5 vùng r = 300 m ổn, 20 vùng r = 300 m lỗi. App cho bán kính cảnh báo tới 5000 m (chu vi ~31 km) và cộng dồn
+    nhiều cảnh báo đỏ → khi tổng chu vi vượt 10 km, MỌI tuyến xe máy qua Valhalla bị từ chối. Client coi là lỗi dịch vụ (503) nên `RoutingService` lùi về ORS xấp xỉ
+    (có `profile_approximate`) — không mất tuyến nhưng mất tính "đúng nghĩa". **Đã sửa (2026-12-24)** — xem "Sửa 2 vấn đề
+    trên" ngay dưới.
+  - ⚠️ **Phà được coi là đường:** Phú Quý → Phan Thiết trả 110,4 km / 229 phút, trong đó "Phan Thiết - Phú Quý" 105 km là phà (maneuver type 28). Với cứu hộ đường bộ thì
+    thời gian này không đáng tin (phụ thuộc lịch phà). **Đã sửa (2026-12-24)**, xem dưới.
+  - **Sửa 2 vấn đề trên (2026-12-24, TDD, đo lại bằng Stadia thật):**
+    (1) `valhalla/exclude-polygons.ts` giữ tổng chu vi ≤ 9.500 m: gửi hết nếu đủ chỗ, không thì ưu tiên vùng gần đường thẳng đầu–cuối. **Vùng bị bỏ ra không được im
+    lặng:** tuyến trả về bị kiểm có cắt vùng nào đã bỏ không; có → gọi lại một lần với các vùng đó ưu tiên trước; vẫn không gửi hết được → `ValhallaAvoidLimitError`, lượt đó
+    dùng ORS (né được tất cả) mà KHÔNG coi Valhalla là hỏng. Đo thật: 50 vùng r = 300 m (trước đây lỗi 167) → 3,3 km / 6 phút, 5 vùng được gửi, tuyến cắt 0 vùng; 2 vùng ngay trên
+    đường + 12 vùng xa → đi vòng 45,4 km, cắt 0/14.
+    (2) Phà: Valhalla gửi `use_ferry: 0` và tuyến có `trip.summary.has_ferry` bị coi là "không có đường bộ" (Phú Quý → Phan Thiết giờ trả `null`); ORS nhận thêm
+    `avoid_features: ["ferries"]` cho cả 3 phương tiện. ⚠️ Tham số ORS này **chưa thử với key ORS thật** (máy làm việc không có key) → có đường lùi: ORS từ chối (400 mã 2003) thì gọi
+    lại không kèm và nhớ cho các lượt sau.
+  - **Hạn mức:** phản hồi không có header hạn mức (chỉ `stadia-property`, `stadia-router`) → xem mục "Sử dụng tín dụng" ở trang property Stadia; chưa đọc số credit mỗi
+    lượt tốn. Gói Free của Stadia chỉ cho dùng phi thương mại.
+- ⚠️ **Chưa kiểm chứng:** (a) gọi từ máy chủ Render thật (độ trễ từ Render, IP bị chặn không); (b) phản hồi khi hết hạn mức; (c) điện thoại thật.
+
+**Còn nợ**
+- [ ] Đã chọn Stadia Maps và đo (xem trên). **Người dùng tự điền trên Render** (agent không có quyền vào Render): `VALHALLA_ROUTE_URL=https://api.stadiamaps.com/route/v1`
+  và `VALHALLA_API_KEY=<khoá Stadia>`; sau đó thử xe máy trên bản deploy rồi ghi kết quả ở đây.
+- [x] Giới hạn chu vi `exclude_polygons` 10 km và phà — **xong (2026-12-24)**, xem trên.
+- [ ] Thử `avoid_features: ["ferries"]` với key ORS thật (log `ORS từ chối tham số tránh phà` là dấu hiệu bị từ chối).
+- [x] ETA của commander theo phương tiện — **xong (2026-12-20)**: `estimateEtaMinutes` + `ROUTE_PROFILE_SPEED_KMH` (ô tô 40, xe máy 35, đi bộ 5 km/h) ở
+  `route-profile.ts`; `GisService.findNearestTeams` không còn tự tính ETA trong SQL mà tính ở TypeScript theo `vehicle` từng đội, và **ép
+  `distance_meters`/`eta_minutes` về số** (trước đó là chuỗi của driver pg — khớp đúng `docs/api-contract.md`); `RescueTeamsService.updateLocation`
+  (`estimatedArrival` trong socket `team:location-updated`, cũng từng cố định 40 km/h) dùng cùng hàm, lấy `vehicle` qua JOIN. Modal phân công
+  `DashboardView` ghi phương tiện từng đội ("Ô tô" / "Xe máy" / "Đi bộ"; backend cũ chưa có `vehicle` thì không ghi gì), `NearestTeam.vehicle?` có
+  ở type frontend; `phuongTien.spec.ts` khoá tốc độ FE trùng backend. ⚠️ ETA vẫn là **đường chim bay** chia tốc độ, không phải tuyến thật — chỉ để
+  chỉ huy so sánh nhanh; danh sách vẫn **xếp theo khoảng cách** (không xếp theo ETA), nên đội đi bộ ở gần có thể đứng trước đội ô tô ở xa hơn — chỉ huy
+  nhìn ETA để chọn. Query `updateLocation` giờ đọc `rescue_teams.vehicle` nên **phụ thuộc migration `gis/18`** như `findNearestTeams` (chạy `gis/18` trước khi deploy).
+- [x] Cache RAM 25 giây của `team-route` tách theo phương tiện — **xong (2026-12-20)**: `findTeamRoute` tra `vehicle` của đội TRƯỚC khi xét cache
+  (1 truy vấn khoá chính, nhẹ), entry cache nhớ `profile`; đổi phương tiện trong 25 giây thì tính lại ngay, cùng phương tiện vẫn dùng cache (không tốn
+  thêm lượt ORS).
+
+### 15.45 Bộ phát hiện ảnh AI chạy cục bộ — `ml/ai-detector` (2026-12-20)
+
+Yêu cầu: tự huấn luyện một mô hình local để cảnh báo ảnh báo cáo cộng đồng do AI tạo (Mục 15.42 chỉ có cổng cắm +
+quét metadata). Nhánh `claude/festive-keller-m66jv4`. Toàn bộ nằm ở `ml/ai-detector/` (Python, **không** thuộc backend
+NestJS, không nằm trong build/CI của dự án); chi tiết + số liệu đầy đủ: `ml/ai-detector/README.md`,
+`ml/ai-detector/artifacts/model/report.json`. TDD: test viết trước, thấy đỏ rồi mới cài (78 test, ruff sạch).
+- **Dây chuyền:** ảnh → chuẩn hoá giống app (`preprocess.py`: cạnh dài ≤ 1280, JPEG q75, bỏ EXIF — khớp
+  `frontend/src/utils/image.ts`) → CLIP ViT-B/32 đóng băng → vector 512 chiều → hồi quy logistic → `ai_probability`.
+  Đầu phân loại lưu `head.npz` + `head.json` (không pickle, nạp bằng `allow_pickle=False`). Dịch vụ `service/app.py`
+  (FastAPI): `POST /detect` nhận byte ảnh thô + `Authorization: Bearer`, trả `{ "ai_probability": 0..1 }` — đúng hợp
+  đồng của `HttpAiImageDetector`; `GET /health`. Mỗi lần suy luận xếp hàng 1 luồng, ảnh ≤ 5 MB.
+- **Nối vào backend:** `AI_IMAGE_DETECTOR_URL=http://127.0.0.1:8088/detect`, `AI_IMAGE_DETECTOR_KEY` (cùng giá trị
+  `DETECTOR_API_KEY` của dịch vụ), `AI_IMAGE_DETECTOR_THRESHOLD=0.634`. **Đã chạy thử đầu-cuối:** dịch vụ thật + mô hình
+  thật + chính lớp `HttpAiImageDetector` của backend (ts-node) cho điểm đúng; khoá sai → `score: null` (không bao giờ
+  thành "sạch"); 401/415/422/413 đúng như thiết kế. **Chưa** thử trên Render/Vercel và chưa thử với ảnh chụp bằng app.
+- **Dữ liệu (tải qua Hugging Face, lưu NGOÀI repo; `data/`, `cache/` bị `.gitignore`):** thật = ImageNet 3500
+  (Tiny-GenImage), Places365 2000, COCO 1500, FloodNet UAV 605; AI = 7 bộ GenImage 2022–23 × 500 + 7 bộ đời mới
+  (SDXL-Turbo, SDXL, SD 1.5, FLUX.1/2/3, Z-Image-Turbo; 64–120 ảnh, 768 px, Apache-2.0). **Không cào mạng xã hội**
+  (điều khoản, bản quyền, ảnh người thật). Đã loại UTSA-flood (ảnh vệ tinh), AI4G (SAR), kinit (LiDAR), Genova
+  (khung hình YouTube, giấy phép "other"). Giấy phép phần lớn phi thương mại → mô hình chỉ dùng cho đồ án/nghiên cứu.
+- **Mạng:** môi trường làm việc phải mở `huggingface.co`, `cdn-lfs.huggingface.co`, `cdn-lfs.hf.co`,
+  `cas-bridge.xethub.hf.co`, `us.aws.cdn.hf.co` (đã duyệt cho môi trường cá nhân `CuuHoLD`) và đặt
+  `HF_HUB_DISABLE_XET=1` (host `cas-server.xethub.hf.co` bị chặn; thiếu biến này tải treo ~7 phút rồi lỗi).
+- **Kết quả trung thực (mô hình đóng gói: đặc trưng `final`, ngưỡng 0.634):**
+  (A) bỏ từng bộ sinh ảnh: AUC 0.966, bắt 82% ở FPR 5% — **lạc quan giả** với bộ đời mới (bộ cùng họ còn trong huấn
+  luyện); **(C) học từ bộ sinh cũ, thử trên bộ đời mới: AUC 0.81, chỉ bắt 19%** (FLUX/Z-Image 10–15%, SD/SDXL 27–33%);
+  (B) báo động nhầm ở nguồn thật lạ: COCO 0.6%, FloodNet UAV 8.9%, Places365 28.9%, ImageNet 40.4% (ảnh nhỏ bị gắn cờ
+  oan); lối tắt kích thước AUC 0.94. **Kết luận: bản nền để chứng minh dây chuyền chạy, CHƯA đủ tin cậy làm bộ lọc;**
+  vì backend chỉ dùng điểm làm cờ cảnh báo cho commander (không tự duyệt/từ chối) nên dùng thử là an toàn, nhưng "không
+  có cờ" ≠ "ảnh thật". Đã thử và không cứu được: đặc trưng nhiều tầng (A tốt hơn, B tệ hơn, C ngang), nén JPEG ngẫu nhiên
+  ảnh AI, cắt gốc 224. Gốc rễ là dữ liệu (ảnh AI công khai ít cảnh, kích thước cố định), không phải thuật toán.
+- **Bài học đánh giá:** gộp "bộ sinh ảnh lạ" với "nguồn ảnh thật lạ" vào cùng một phép đo từng làm SD 1.5 trông như
+  không phát hiện được (AUC 0.476) chỉ vì nguồn thật đi kèm là ảnh UAV chưa từng thấy → tách thành (A)/(B)/(C), mỗi cái
+  bỏ hẳn một nhóm khỏi huấn luyện. Muốn đo "công cụ mới ra" phải bỏ **cả họ** cùng lúc (phép C), không bỏ từng bộ.
+- **Hạn chế quan trọng:** app chỉ nhận ảnh chụp trực tiếp bằng camera, nên cách vượt qua dễ nhất là *chụp lại ảnh AI
+  đang hiện trên màn hình khác* — không có dữ liệu nào về trường hợp này, bộ phát hiện gần như vô hiệu; lớp đối chiếu
+  nhiều góc/la bàn/GPS ở backend (Mục 15.42) mới là phòng tuyến chính. Máy chủ Render free 512 MB **không chạy nổi**
+  PyTorch + CLIP (~1 GB RAM): chạy trên máy riêng của nhóm hoặc máy ≥ 2 GB; backend chịu được dịch vụ tắt (null).
+
+**Bổ sung 2026-12-21 — gom ảnh thiên tai thật từ nguồn mở: kết quả NGƯỢC kỳ vọng, KHÔNG thay mô hình đóng gói.**
+- **Không lấy ảnh từ bài báo/mạng xã hội** (bản quyền, ảnh người thật trong cảnh nạn, điều khoản cấm thu thập tự động;
+  host báo chí cũng nằm ngoài danh sách cho phép). Dùng bộ ảnh công khai có giấy phép: QCRI/DisasterVQA (1.392 ảnh
+  MEDIC/CrisisMMD/Incidents1M, CC BY-SA 4.0, thu thập 2017–2022), flood-depth-benchmark (300, 224 px), fire-smoke-seg
+  (201, 256 px), Pyronear (300 ảnh camera rừng) và **300 ảnh cháy do FLUX.2 tạo** (athkot, nhãn GIẢ). Đã loại bộ có thể
+  lẫn ảnh AI: Pyronear `synthetic_*`/`random_*`, `Vertex-Test/FireSmokeDataset` (tên tệp kiểu seed Stable Diffusion).
+  Chi tiết nguồn/giấy phép ở đầu `ml/ai-detector/scripts/fetch_public_data.py`.
+- **Ảnh thiên tai thật không phải điểm yếu:** mô hình cũ chưa từng thấy ảnh thiên tai vẫn chỉ gắn cờ nhầm 2–4% (ảnh
+  256 px thì 79–94% — lối tắt kích thước, không phải nội dung).
+- **Thêm ảnh thiên tai thật mà thiếu ảnh AI cùng chủ đề làm TỆ đi** (`scripts/ablate.py`, 6 seed, ngưỡng cố định ở FPR 5%):
+  bắt ảnh cháy AI **53–61% → 13–16%**. Mô hình học lối tắt ngữ nghĩa "cảnh cháy/lũ ⇒ ảnh thật" — đúng loại ảnh kẻ gian
+  sẽ tạo bằng AI. Một bộ sinh ảnh cùng chủ đề (FLUX) cũng chưa đủ: bỏ riêng nó thì chỉ bắt 23%.
+- **Quyết định:** giữ `artifacts/model/` (bản 2026-12-20). Bản huấn luyện đủ dữ liệu mới lưu ở
+  `ml/ai-detector/artifacts/experiments/v5_disaster/` chỉ để đối chiếu — **đừng triển khai**.
+- Mã mới (test viết trước, đỏ → xanh, thử đột biến): `merge_features` (gộp tệp đặc trưng, từ chối khi lệch cấu hình),
+  `real_group_ablation` + `scripts/ablate.py`, nguồn ảnh thiên tai ở `fetch_public_data.py --only-disaster`. 96 test, ruff sạch.
+
+**Bổ sung 2026-12-24 — tự tạo ảnh AI "cùng nội dung" với ảnh thiên tai thật: giúp một phần, KHÔNG đủ, vẫn giữ mô hình đóng gói.**
+- Yêu cầu: lấy ảnh từ trang báo rồi chỉnh để làm ảnh AI. **Không lấy ảnh báo** (như trên) và **không** chỉ chỉnh sáng/cắt/lọc
+  rồi gắn nhãn AI (dạy mô hình "ảnh đã chỉnh ⇒ AI"). Thay vào đó `ml/ai-detector/scripts/make_aligned_fakes.py`
+  (`ai_detector/aligned.py`, 27 test) cho 240 ảnh DisasterVQA đi qua mô hình sinh ảnh thật: VAE của SD-Turbo, VAE của
+  SDXL, SD-Turbo img2img (strength 0,2/0,3/0,4, 10 bước — 0,5–0,75 xoá mất nội dung thiên tai, đã xem bằng mắt), kèm bản
+  ảnh thật thu nhỏ cùng kích thước làm đối chứng → 963 ảnh, ~85 phút CPU. Dữ liệu để ở `data/` (không commit, CC BY-SA).
+- **Kết quả** (bắt ảnh cháy FLUX.2 chưa vào huấn luyện, FPR 5%, 6 seed; không có ảnh thiên tai thật → có → có + cặp ảnh):
+  resize đầy đủ 54,8% → 15,4% → 23,7%; resize 300 ảnh/nhóm 51,4% → 3,4% → 2,6%; cắt gốc 52,6% → 7,8% → 15,1%; đa tầng
+  69,0% → 17,0% → 25,4%. Cặp ảnh chỉ kéo lại +7…8 điểm. Huấn luyện đầy đủ (`artifacts/experiments/v6_aligned/`, đừng
+  triển khai): (A) AUC 0,911 (đóng gói 0,966), (C) AUC 0,686 bắt 11% (đóng gói 0,81 / 19%), cờ oan trên ảnh thiên tai thật
+  11–14% (v5 ≤ 1,7%) vì tỉ lệ AI : thật trong miền này là 3 : 1. Bản AI do VAE tạo gần như không phát hiện được (AUC ~0,74)
+  vì vector CLIP ở 224 px mất dấu vết bộ giải mã.
+- **Quyết định:** giữ `artifacts/model/` (2026-12-20). Vẫn cần ảnh AI thiên tai từ nhiều công cụ thật sự được dùng.
+  Mã mới: `group_ablation` (tổng quát hoá `real_group_ablation`, nhóm thêm có thể là ảnh AI), `ablate.py --config`.
+  127 test, ruff sạch. `requirements.txt` thêm `diffusers`/`transformers`/`accelerate` (chỉ cho script sinh ảnh).
+
+**Còn nợ:**
+- [ ] **Việc đầu tiên: ảnh AI về thiên tai (lũ, cháy, sạt lở) từ NHIỀU công cụ** (ChatGPT, Gemini, Midjourney, Grok…,
+  `data/fake/<tên>/`) — phải có TRƯỚC khi dùng thêm ảnh thiên tai thật, nếu không mô hình tệ hơn (xem bổ sung 2026-12-21).
+- [ ] Thêm ảnh thật chụp bằng chính app (`data/real/anh_hien_truong/`), huấn luyện lại, chỉ tin khi (B) trên ảnh app
+  ≤ ~10% và (C) bắt được phần lớn. Hiện chưa có dữ liệu thật của app.
+- [ ] Chọn nơi chạy dịch vụ (máy nhóm / VPS ≥ 2 GB) rồi điền `AI_IMAGE_DETECTOR_*`; hoặc dùng dịch vụ thương mại cắm vào
+  cùng giao diện `/detect`.
+- [ ] Chưa đo độ trễ suy luận trên máy chủ thật (CPU 4 nhân ~25 ảnh/giây khi trích đặc trưng hàng loạt; 8 giây là hạn của backend).
+
+### 15.46 Tuyến đường thuỷ cho xuồng/ca nô — A* tự viết trên dữ liệu sông, hồ, biển (2026-12-24)
+
+Yêu cầu: "làm thêm tuyến đường thuỷ". Không dịch vụ nào nhóm đang dùng (ORS, Valhalla) có phương tiện xuồng, nên backend **tự tìm đường**.
+Phương tiện thứ 4: `boat`, giao diện ghi **"Đường biển"** (người dùng chọn chữ này thay cho "Xuồng"; tuyến chạy cả trên sông và hồ nên chú thích dưới bản đồ ghi "gồm cả sông, hồ"). Nhánh `claude/festive-keller-m66jv4`, TDD.
+- **Dữ liệu** `backend/src/routing/waterway/data/lamdong-waterways.json` (539 KB, gzip ~92 KB; `nest-cli.json` `assets` chép sang `dist`), sinh bằng
+  `cd backend && npm run build:waterways` (`scripts/build-waterways.mjs`, ~35 giây). Nguồn: Overture Maps bản 2026-12-16.0, lấy từ OpenStreetMap (ODbL —
+  ghi công OSM đã có ở góc bản đồ). Không sửa tay. Gồm ~2.000 km sông (124 xã + 3 km quanh ranh), 164 hồ ≥ 0,15 km² (lưới 55 m, hồ lớn 110 m), biển
+  (lưới 1,1 km, cách bờ/đảo ≥ ~440 m), 354 chỗ nối sông–hồ–biển. **Bỏ kênh** (mương thuỷ lợi, kênh dẫn vào tua-bin), đoạn ngầm, `boat=no`, sông cạn theo mùa.
+- ⛔ **An toàn: xuồng không bao giờ được chỉ qua đập hay thác.** Sông bị cắt tại 287 đập/tràn/thác. Test vài cặp hồ đều xanh nhưng phép kiểm độc lập **mọi cạnh** vẫn lộ
+  13 cạnh lưới hồ vắt qua thân đập (Đồng Nai 3, Đa M'Bri...) và 19 cạnh sát một thác → ô hồ gần đập giờ bị loại (≥ 3/4 bước lưới), và script **tự kiểm lại
+  toàn bộ cạnh, > 0 cạnh cắt đập thì không ghi file**. Kiểm lại bằng chương trình khác: 294.426 cạnh, 0 cắt đập, 0 sát thác.
+- **Tìm đường** `waterway/water-graph.ts` (thuần, không phụ thuộc Nest): A* với hàng đợi ưu tiên; điểm xuất phát/đích nối vào mặt nước gần nhất ≤ 2 km **của vùng nước thông
+  tới đích** (không mắc vào ao cụt); trên lưới thì kéo thẳng các đoạn nhìn thấy nhau, không lách khe chéo giữa hai mỏm đất. 103 nghìn nút, dựng ~90 ms ở lần hỏi
+  đầu tiên, ~30 MB RAM, mỗi tuyến ≤ 15 ms.
+- **`RoutingService`**: `boat` không cần `ORS_API_KEY`, không kiểm ranh giới tỉnh (nạn nhân ngoài khơi), không né cảnh báo chặn **đường bộ**. Tốc độ giả định 15 km/h trên
+  nước, 5 km/h cho quãng khiêng xuồng/lên bờ. Luôn `profile_approximate: true`. Không có đường thuỷ → `503`, KHÔNG lùi sang đường bộ. Kiểu `LandProfile` chặn gửi nhầm `boat` cho ORS.
+- **Chọn đội tự động**: đội xuồng tính thời gian bằng đường thuỷ, nên khi đường bộ bị chặn hết mà xuồng tới được thì xuồng thắng. Đội xuồng KHÔNG có đường thuỷ → chế độ
+  `no_waterway`, xếp sau cả đội phải xuyên vùng cảnh báo, vẫn giao khi không còn ai (timeline ghi "đội cần đổi phương tiện"). ORS lỗi thì một chuyến xuồng dài không được
+  thắng đội ô tô ở gần chỉ vì là đội duy nhất tính được thời gian.
+- **Frontend**: nút thứ 4 "Đường biển" ở màn hình đội cứu hộ; đường liền là phần trên nước, nét đứt là quãng đưa xuồng ra nước và từ chỗ cập bờ tới nạn nhân; chú thích nói thẳng app
+  không biết mực nước, dòng chảy, ghềnh đá, cầu thấp. Đọc chỉ dẫn từ 150 m (đường bộ 60 m). Nạn nhân thấy "Đội đi đường biển (ước tính)". Thời gian ≥ 90 phút hiện dạng giờ + phút.
+- ⚠️ **Migration `gis/19-allow-boat-vehicle.sql` — cần tự chạy trên Supabase, SAU 18, TRƯỚC khi deploy.** Chưa chạy thì chọn "Đường biển" sẽ báo lỗi khi lưu (3 phương tiện kia không sao).
+
+**Kiểm chứng:** BE 758 unit + 127 e2e, FE 649 test, eslint/tsc/build sạch cả hai; bản `dist` đọc được file dữ liệu. Chromium (390×844, API giả nhưng tuyến do `WaterwayService`
+của `dist` tính trên dữ liệu thật): Phan Thiết → Phú Quý 102 km / ~7 giờ, Cát Tiên → hạ lưu Sông Đồng Nai 39,5 km, hồ Tuyền Lâm 4,2 km, hồ Xuân Hương 1,4 km.
+
+**Giới hạn — nói thẳng khi bảo vệ:**
+- Đây là đường trên BẢN ĐỒ, không phải luồng chạy tàu: không có độ sâu, dòng chảy, ghềnh, cầu thấp, thời tiết biển. Đập/thác **chưa có trên OSM** thì app không biết.
+- **Không mô phỏng vùng ngập lũ**: đường/ruộng bị ngập mà xuồng đi được không có trong dữ liệu — chỉ có sông, hồ, biển cố định.
+- Sông hẹp chỉ có trục giữa; nạn nhân ở xa mặt nước > 2 km thì không có tuyến.
+
+**Còn nợ:**
+- [ ] Chưa thử trên điện thoại/xuồng thật; tốc độ 15 km/h là giả định, nên hỏi lực lượng cứu hộ địa phương.
+- [ ] Bản đồ nạn nhân chưa vẽ nét đứt từ chỗ cập bờ tới nạn nhân (màn hình đội cứu hộ có).
+- [ ] Cảnh báo loại "nguy hiểm khác" đặt trên mặt nước chưa được tuyến thuỷ né.
+
+---
+
+*Phiên bản: 2.37.1 — Cập nhật: 2026-12-24 (Mục 15.46 — giao diện đổi chữ "Xuồng" thành "Đường biển")*
+*Phiên bản: 2.37.0 — Cập nhật: 2026-12-24 (Mục 15.46 — tuyến đường thuỷ cho xuồng/ca nô: A* tự viết trên dữ liệu sông/hồ/biển OSM, cắt tại đập/thác, migration `gis/19`; Mục 15.44 — sửa giới hạn chu vi vùng né 10 km của Stadia và loại phà khỏi tuyến đường bộ)*
+*Phiên bản: 2.36.0 — Cập nhật: 2026-12-24 (Mục 15.44 — đã gọi Stadia Maps Valhalla thật: xe máy tránh cao tốc Liên Khương–Prenn, độ trễ ~120–150 ms; phát hiện giới hạn tổng chu vi `exclude_polygons` 10 km và phà bị coi là đường)*
+*Phiên bản: 2.35.0 — Cập nhật: 2026-12-24 (Mục 15.45 bổ sung — tự sinh ảnh AI cùng nội dung ảnh thiên tai thật bằng VAE SD/SDXL + SD-Turbo img2img; kéo lại +7…8 điểm bắt ảnh cháy AI nhưng vẫn thấp hơn nhiều so với khi chưa thêm ảnh thiên tai thật → giữ nguyên mô hình đóng gói)*
+*Phiên bản: 2.34.0 — Cập nhật: 2026-12-21 (Mục 15.45 bổ sung — gom ảnh thiên tai thật từ nguồn mở có giấy phép; phép đối chứng cho thấy thêm ảnh thật mà thiếu ảnh AI cùng chủ đề làm bắt ảnh cháy AI tụt 57% → 15% nên giữ nguyên mô hình đóng gói)*
+*Phiên bản: 2.33.0 — Cập nhật: 2026-12-20 (Mục 15.45 — bộ phát hiện ảnh AI chạy cục bộ `ml/ai-detector`: CLIP + hồi quy logistic, dịch vụ FastAPI khớp hợp đồng `HttpAiImageDetector`, đo trung thực (A)/(B)/(C): bắt chỉ 19% ảnh của bộ sinh đời mới → bản nền, chưa đủ tin cậy)*
+*Phiên bản: 2.32.0 — Cập nhật: 2026-12-20 (merge `main` vào nhánh `claude/festive-keller-m66jv4`: mục của nhánh đổi số 15.36–15.38 → 15.42–15.44, migration của nhánh đổi `gis/14`/`gis/15` → `gis/17`/`gis/18` vì main đã dùng 14–16; tự phân công theo phương tiện giữ nguyên cùng chuyên môn cấp 4 và ghi đội trong transaction; khoá cache tuyến đội→nạn nhân gồm đội + phương tiện + vị trí đội)*
 *Phiên bản: 2.31.0 — Cập nhật: 2026-12-16 (Mục 15.41 — nạn nhân nhận `sos:updated` qua phòng `sos:{id}`; cấp 4 ưu tiên đội đúng chuyên môn + push NGUY KỊCH cho chỉ huy; bảng Đội cứu hộ trên /map)*
 *Phiên bản: 2.30.0 — Cập nhật: 2026-12-16 (Mục 15.40 — `PATCH /api/sos/:id/reassign` commander đổi đội cho SOS đã giao; dọn cảnh báo thử + đặt lại mật khẩu demo trên DB thật)*
 *Phiên bản: 2.29.0 — Cập nhật: 2026-12-16 (Mục 15.39 — tab Địa điểm tìm theo từng chữ gõ từ file OSM + dự phòng `GET /api/geocode/search` (ORS Pelias), tab Cảnh báo đường, tab Đội cứu hộ chỉ rescuer/commander)*
 *Phiên bản: 2.28.0 — Cập nhật: 2026-12-15 (Mục 15.38, merge PR #24 — đổi số từ 15.35 — giao diện điện thoại; bỏ marker minh hoạ, MapStats, MapLegend)*
 *Phiên bản: 2.27.0 — Cập nhật: 2026-12-13 (Mục 15.37 — mức độ khẩn cấp SOS cấp 1–4: câu hỏi nhanh sau khi gửi, điều phối chỉnh cấp, `PATCH /api/sos/:id/triage|severity`, socket `sos:severity-updated`, migration `gis/15`)*
 *Phiên bản: 2.26.0 — Cập nhật: 2026-12-10 (Mục 15.36 — đăng ký chỉ nhận số di động VN, CAPTCHA Turnstile, cờ `phone_verified` + nhãn "SĐT chưa xác minh" trên thẻ SOS)*
+*(Nhánh claude/festive-keller, số mục cũ)* *Phiên bản: 2.28.2 — Cập nhật: 2026-12-20 (Mục 15.38 — ETA của chỉ huy (danh sách đội gợi ý + `estimatedArrival` qua socket) tính theo phương tiện của đội, modal phân công hiện phương tiện, cache tuyến đội → nạn nhân tách theo phương tiện)*
+*(Nhánh claude/festive-keller, số mục cũ)* *Phiên bản: 2.28.1 — Cập nhật: 2026-12-20 (Mục 15.37 — đã kiểm chứng `avoid_features:["highways"]` (xe máy xấp xỉ) và `foot-walking` với ORS thật; ghi kết quả đo + nhắc đổi key đã lộ trong chat)*
+*(Nhánh claude/festive-keller, số mục cũ)* *Phiên bản: 2.28.0 — Cập nhật: 2026-12-20 (Mục 15.38 — phương tiện của đội lưu trên server (migration `gis/15-add-team-vehicle.sql`, `PATCH /api/rescue-teams/:id/vehicle`) để chọn đội + đường nạn nhân xem tính đúng; xe máy đúng nghĩa qua Valhalla (`VALHALLA_ROUTE_URL`), chỉ dẫn rẽ tiếng Việt tự sinh, kiểm chứng với động cơ Valhalla thật trên mạng đường giả)*
+*(Nhánh claude/festive-keller, số mục cũ)* *Phiên bản: 2.27.0 — Cập nhật: 2026-12-20 (Mục 15.37 — chọn phương tiện cho tuyến đường: ô tô / xe máy (xấp xỉ: đường ô tô tránh cao tốc) / đi bộ, `GET /api/routing/route?profile=`, thanh chọn ở màn hình rescuer, danh sách trắng chống ghép tên profile vào URL ORS)*
+*(Nhánh claude/festive-keller, số mục cũ)* *Phiên bản: 2.26.0 — Cập nhật: 2026-12-13 (Mục 15.36 — báo cáo cộng đồng: chỉ chụp trên điện thoại, bắt buộc ≥ 4 ảnh nhiều góc có la bàn + GPS, đối chiếu xác minh `ok|warn|risk` cho commander, quét metadata ảnh AI + cổng cắm bộ chấm điểm ngoài; migration `gis/14-hazard-report-photos.sql`)*
 *Phiên bản: 2.25.0 — Cập nhật: 2026-12-10 (Mục 15.35 — khi cảnh báo chặn mất lối ra: rescuer vẫn có đường bộ (cam, xuyên vùng cảnh báo) thay vì đường chim bay, auto-assign không bỏ SOS `pending`, nạn nhân thấy đường + thời gian đội tới qua `GET /api/sos/:id/team-route`)*
 
 *Phiên bản: 2.24.0 — Cập nhật: 2026-11-26 (merge PR #15 với main: mục của PR đổi số 15.28–15.30 → 15.32–15.34; tra tên đường chuyển qua backend `GET /api/geocode/reverse`)*

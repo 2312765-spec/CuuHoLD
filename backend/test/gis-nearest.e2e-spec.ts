@@ -57,14 +57,15 @@ describe('HTTP tìm đội gần nhất — TC-09', () => {
   });
 
   it('lat/lng Đà Lạt, radius=10000 → 200, trả đội kèm khoảng cách; SQL nhận (lng, lat, radius, limit)', async () => {
+    // pg trả ROUND(numeric) dạng CHUỖI; SQL không còn tự tính ETA — service ép về số và tính theo phương tiện.
     const doi = {
       id: 't1',
       name: 'Đội cứu hộ Xuân Hương 1',
       status: 'available',
+      vehicle: 'car',
       lat: 11.9555,
       lng: 108.4419,
       distance_meters: '1001',
-      eta_minutes: '2',
     };
     dataSource.query.mockResolvedValueOnce([doi]);
 
@@ -73,12 +74,39 @@ describe('HTTP tìm đội gần nhất — TC-09', () => {
       .query({ lat: 11.9465, lng: 108.4419, radiusMeters: 10000, limit: 3 })
       .expect(200);
 
-    expect((r.body as { data: unknown }).data).toEqual([doi]);
+    expect((r.body as { data: unknown }).data).toEqual([
+      { ...doi, distance_meters: 1001, eta_minutes: 2 }, // 1,001 km / 40 km/h = 1,5 phút
+    ]);
     const [sql, params] = dataSource.query.mock.calls[0];
     expect(sql).toContain('ST_MakePoint($1, $2)');
     expect(sql).toContain("rt.status = 'available'");
     // Query string là chuỗi — phải được đổi thành số trước khi tới PostGIS; lng TRƯỚC lat.
     expect(params).toEqual([108.4419, 11.9465, 10000, 3]);
+  });
+
+  it('ETA đổi theo phương tiện của đội: cùng 1,6 km — ô tô 2 phút, đi bộ 19 phút (không còn cố định 40 km/h)', async () => {
+    const co = (id: string, vehicle: string) => ({
+      id,
+      name: id,
+      status: 'available',
+      vehicle,
+      lat: 11.9555,
+      lng: 108.4419,
+      distance_meters: '1600',
+    });
+    dataSource.query.mockResolvedValueOnce([co('xe', 'car'), co('bo', 'foot')]);
+
+    const r = await request(app.getHttpServer())
+      .get('/api/gis/nearest-teams')
+      .query({ lat: 11.9465, lng: 108.4419 })
+      .expect(200);
+
+    const data = (r.body as { data: { id: string; eta_minutes: number }[] })
+      .data;
+    expect(data.map((t) => [t.id, t.eta_minutes])).toEqual([
+      ['xe', 2],
+      ['bo', 19],
+    ]);
   });
 
   it('không truyền radius/limit → mặc định 10 km, 5 đội', async () => {

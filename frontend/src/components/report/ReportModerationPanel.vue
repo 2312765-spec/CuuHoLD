@@ -1,19 +1,33 @@
 <script setup lang="ts">
 // Bảng kiểm duyệt báo cáo cộng đồng cho commander (tab thứ 3 của Dashboard):
 //  - "Chờ duyệt": hàng đợi việc cần làm. Báo cáo trùng điểm (cùng loại, ≤100 m) đã được server gộp
-//    thành MỘT mục với "N người cùng báo"; mở mục ra xem ảnh của từng người rồi duyệt/từ chối cả nhóm.
+//    thành MỘT mục với "N người cùng báo"; mở mục ra xem bộ ảnh nhiều góc của từng người (kèm hướng
+//    chụp, kết quả đối chiếu và cảnh báo nếu nghi ảnh do AI tạo) rồi duyệt/từ chối cả nhóm.
 //  - "Đã duyệt" / "Từ chối": lịch sử, có phân trang, kèm người duyệt, ghi chú và cảnh báo sinh ra.
 // Danh sách chờ duyệt do Dashboard giữ (bản đồ cũng cần vẽ điểm "?" vàng); lịch sử thuộc riêng bảng này.
 
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
-import { HAZARD_TYPE_LABEL, HAZARD_SEVERITY_LABEL } from '@/constants/hazardLabels'
+import {
+  AI_SIGNAL_LABEL,
+  HAZARD_TYPE_LABEL,
+  HAZARD_SEVERITY_LABEL,
+  VERIFICATION_FLAG_LABEL
+} from '@/constants/hazardLabels'
+import { coDauHieuAi, mucAiCuaAnh, moTaAnh, tomTatXacMinh } from '@/utils/xacMinhBaoCao'
 import {
   layBaoCaoDeKiemDuyet,
   taiAnhBaoCao,
   duyetBaoCao,
   tuChoiBaoCao
 } from '@/services/hazardReportsService'
-import type { Hazard, HazardReportAdmin, HazardSeverity, ReportStatus } from '@/types'
+import type {
+  Hazard,
+  HazardReportAdmin,
+  HazardSeverity,
+  ReportPhotoInfo,
+  ReportStatus,
+  ReportVerification
+} from '@/types'
 
 const props = defineProps<{
   pending: HazardReportAdmin[]
@@ -105,19 +119,21 @@ function moHoacDong(r: HazardReportAdmin): void {
   }
 }
 
-// ---------- Ảnh (cần JWT nên tải theo yêu cầu, lưu cache theo id báo cáo) ----------
+// ---------- Ảnh (cần JWT nên tải theo yêu cầu, lưu cache theo "id báo cáo:số thứ tự ảnh") ----------
 const photos = ref<Record<string, string>>({})
 const photoLoading = ref<Record<string, boolean>>({})
+const khoaAnh = (id: string, viTri: number): string => `${id}:${viTri}`
 
-async function taiAnh(id: string): Promise<void> {
-  if (photos.value[id] || photoLoading.value[id]) return
-  photoLoading.value[id] = true
+async function taiAnh(id: string, viTri: number): Promise<void> {
+  const khoa = khoaAnh(id, viTri)
+  if (photos.value[khoa] || photoLoading.value[khoa]) return
+  photoLoading.value[khoa] = true
   try {
-    photos.value[id] = await taiAnhBaoCao(id)
+    photos.value[khoa] = await taiAnhBaoCao(id, viTri)
   } catch {
     // Interceptor http.ts đã hiện toast lỗi.
   } finally {
-    photoLoading.value[id] = false
+    photoLoading.value[khoa] = false
   }
 }
 
@@ -127,10 +143,11 @@ interface MucAnh {
   sdt: string
   luc: string
   moTa: string | null
-  coAnh: boolean
+  photos: ReportPhotoInfo[]
+  verification: ReportVerification
 }
 
-// Báo cáo chính + các báo cáo đã gộp — mỗi người một ảnh để commander đối chiếu.
+// Báo cáo chính + các báo cáo đã gộp — mỗi người một bộ ảnh để commander đối chiếu.
 function nhomAnh(r: HazardReportAdmin): MucAnh[] {
   return [
     {
@@ -139,7 +156,8 @@ function nhomAnh(r: HazardReportAdmin): MucAnh[] {
       sdt: r.reporter_phone,
       luc: r.created_at,
       moTa: r.description,
-      coAnh: r.has_image
+      photos: r.photos,
+      verification: r.verification
     },
     ...r.duplicates.map((d) => ({
       id: d.id,
@@ -147,10 +165,15 @@ function nhomAnh(r: HazardReportAdmin): MucAnh[] {
       sdt: d.reporter_phone,
       luc: d.created_at,
       moTa: d.description,
-      coAnh: d.has_image
+      photos: d.photos,
+      verification: d.verification
     }))
   ]
 }
+
+// Có người nào trong nhóm nộp ảnh có dấu hiệu do AI tạo không (để cảnh báo ngay ở đầu mục).
+const nhomCoDauHieuAi = (r: HazardReportAdmin): boolean =>
+  nhomAnh(r).some((m) => coDauHieuAi(m.photos))
 
 // Bấm điểm "?" vàng trên bản đồ (Dashboard đặt selectedId) khi đang xem lịch sử → quay về "Chờ duyệt".
 watch(
@@ -165,7 +188,9 @@ watch(
   [expandedId, () => expandedItem.value?.duplicates.length],
   () => {
     const r = expandedItem.value
-    if (r) nhomAnh(r).filter((m) => m.coAnh).forEach((m) => void taiAnh(m.id))
+    if (r) {
+      nhomAnh(r).forEach((m) => m.photos.forEach((p) => void taiAnh(m.id, p.position)))
+    }
   },
   { immediate: true }
 )
@@ -275,8 +300,14 @@ const emptyText = computed(() => {
           <p v-if="r.description" class="mod-desc">{{ r.description }}</p>
           <div class="mod-meta">
             Xã/phường {{ r.ward_code ?? '—' }}<template v-if="r.accuracy_m != null"> · GPS ±{{ r.accuracy_m }} m</template>
-            <template v-if="r.has_image"> · có ảnh</template>
+            <template v-if="r.photo_count > 0"> · {{ r.photo_count }} ảnh</template>
           </div>
+          <p v-if="r.status === 'pending'" class="ver" :class="tomTatXacMinh(r.verification).lop">
+            {{ tomTatXacMinh(r.verification).nhan }}
+          </p>
+          <p v-if="nhomCoDauHieuAi(r)" class="warn warn--ai">
+            Cảnh báo: có ảnh nghi do AI tạo — xem kỹ trước khi duyệt.
+          </p>
           <p v-if="r.location_estimated" class="warn">Vị trí kém chính xác</p>
           <p v-if="r.nearby_hazard" class="warn warn--hazard">
             Đã có cảnh báo {{ HAZARD_TYPE_LABEL[r.nearby_hazard.type].toLowerCase() }}
@@ -306,22 +337,62 @@ const emptyText = computed(() => {
         </div>
 
         <div v-if="r.id === expandedId" class="mod-body">
-          <div class="mod-photos">
-            <figure v-for="m in nhomAnh(r)" :key="m.id" class="mod-photo">
-              <img v-if="photos[m.id]" :src="photos[m.id]" :alt="`Ảnh hiện trường do ${m.ten} chụp`" />
-              <div v-else class="mod-photo-wait">
-                <template v-if="!m.coAnh">Không kèm ảnh</template>
-                <template v-else-if="photoLoading[m.id]">Đang tải ảnh...</template>
-                <template v-else>
-                  Chưa tải được ảnh.
-                  <button type="button" class="link" @click="taiAnh(m.id)">Thử lại</button>
+          <section v-for="m in nhomAnh(r)" :key="m.id" class="mod-member">
+            <div class="mod-member-head">
+              <b>{{ m.ten }}</b> · {{ m.sdt }} · {{ formatTime(m.luc) }}
+              <span class="ver ver--inline" :class="tomTatXacMinh(m.verification).lop">
+                {{ tomTatXacMinh(m.verification).nhan }}
+              </span>
+            </div>
+            <p v-if="m.moTa" class="mod-desc">{{ m.moTa }}</p>
+
+            <ul v-if="m.verification.flags.length > 0" class="ver-flags">
+              <li v-for="f in m.verification.flags" :key="f">{{ VERIFICATION_FLAG_LABEL[f] }}</li>
+            </ul>
+            <p v-if="coDauHieuAi(m.photos)" class="warn warn--ai" role="alert">
+              Có ảnh nghi do AI tạo:
+              <template v-for="p in m.photos.filter((x) => mucAiCuaAnh(x) === 'cao')" :key="p.position">
+                ảnh {{ p.position }}
+                <template v-if="p.ai_signals.length > 0">
+                  ({{ p.ai_signals.map((sg) => AI_SIGNAL_LABEL[sg]).join('; ') }})
                 </template>
-              </div>
-              <figcaption>
-                {{ m.ten }} · {{ m.sdt }} · {{ formatTime(m.luc) }}<template v-if="m.moTa"> — {{ m.moTa }}</template>
-              </figcaption>
-            </figure>
-          </div>
+                <template v-else-if="p.ai_score !== null">({{ Math.round(p.ai_score * 100) }}%)</template>;
+              </template>
+            </p>
+            <p v-else-if="m.photos.length > 0 && m.photos.every((x) => mucAiCuaAnh(x) === 'chua')" class="mod-meta">
+              Chưa kiểm tra AI (chưa cấu hình bộ phát hiện) — điều này KHÔNG có nghĩa ảnh là thật.
+            </p>
+
+            <div v-if="m.photos.length === 0" class="mod-photo-wait">Không kèm ảnh</div>
+            <div v-else class="mod-photos">
+              <figure
+                v-for="p in m.photos"
+                :key="p.position"
+                class="mod-photo"
+                :class="`mod-photo--ai-${mucAiCuaAnh(p)}`"
+              >
+                <a
+                  v-if="photos[khoaAnh(m.id, p.position)]"
+                  :href="photos[khoaAnh(m.id, p.position)]"
+                  target="_blank"
+                  rel="noopener"
+                  :aria-label="`Mở ảnh ${p.position} của ${m.ten} ở cỡ lớn`"
+                >
+                  <img :src="photos[khoaAnh(m.id, p.position)]" :alt="`Ảnh hiện trường ${p.position} do ${m.ten} chụp`" />
+                </a>
+                <div v-else class="mod-photo-wait">
+                  <template v-if="photoLoading[khoaAnh(m.id, p.position)]">Đang tải ảnh...</template>
+                  <template v-else>
+                    Chưa tải được ảnh.
+                    <button type="button" class="link" @click="taiAnh(m.id, p.position)">Thử lại</button>
+                  </template>
+                </div>
+                <figcaption>
+                  <b>Ảnh {{ p.position }}</b> · {{ moTaAnh(p) }}
+                </figcaption>
+              </figure>
+            </div>
+          </section>
 
           <template v-if="r.status === 'pending'">
             <div class="review-severity" role="radiogroup" aria-label="Mức độ khi duyệt">
@@ -513,17 +584,75 @@ const emptyText = computed(() => {
 .mod-body {
   padding: 0 20px 16px;
 }
+.mod-member {
+  margin-bottom: 14px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.mod-member:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+.mod-member-head {
+  font-size: 13px;
+  line-height: 1.5;
+}
 .mod-photos {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-bottom: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+.mod-photo--ai-cao img {
+  outline: 3px solid #dc2626;
+}
+.mod-photo--ai-vua img {
+  outline: 3px solid #f59e0b;
+}
+.ver {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ver--inline {
+  margin: 0 0 0 6px;
+}
+.ver--ok {
+  background: #dcfce7;
+  color: #166534;
+}
+.ver--warn {
+  background: #fef9c3;
+  color: #854d0e;
+}
+.ver--risk {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.ver--none {
+  background: #f3f4f6;
+  color: #374151;
+}
+.ver-flags {
+  margin: 6px 0 6px 18px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #7c2d12;
+}
+.warn--ai {
+  color: #991b1b;
+  background: #fee2e2;
+  border-radius: 8px;
+  padding: 6px 9px;
 }
 .mod-photo img {
   display: block;
   width: 100%;
-  max-height: 280px;
-  object-fit: contain;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
   background: #f3f4f6;
   border-radius: 8px;
 }
@@ -546,7 +675,7 @@ const emptyText = computed(() => {
 }
 .mod-photo figcaption {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: 13px;
   color: rgba(42, 42, 36, 0.75);
 }
 .review-severity {

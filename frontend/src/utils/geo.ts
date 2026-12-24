@@ -22,8 +22,16 @@ export function khoangCachMet(a: ToaDo, b: ToaDo): number {
 
 // Tối thiểu 1 phút — "~0 phút" đọc như đã tới nơi, trong khi trạng thái "đã đến" là do
 // rescuer tự bấm, không suy ra từ khoảng cách.
-export function etaPhut(met: number): number {
-  return Math.max(1, Math.round((met / 1000 / TOC_DO_GIA_DINH_KMH) * 60))
+// tocDoKmh: mặc định 40 km/h (khớp backend); truyền riêng khi tính cho xe máy/đi bộ.
+export function etaPhut(met: number, tocDoKmh: number = TOC_DO_GIA_DINH_KMH): number {
+  return Math.max(1, Math.round((met / 1000 / tocDoKmh) * 60))
+}
+
+// "~422 phút" không ai đọc nhanh được — từ 1 giờ rưỡi trở lên đổi sang giờ + phút.
+export function dinhDangPhut(phut: number): string {
+  if (phut < 90) return `${phut} phút`
+  const du = phut % 60
+  return `${Math.floor(phut / 60)} giờ${du ? ` ${du} phút` : ''}`
 }
 
 export function dinhDangKhoangCach(met: number): string {

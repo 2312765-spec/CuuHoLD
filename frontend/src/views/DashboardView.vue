@@ -14,6 +14,7 @@ import AnhHienTruong from '@/components/sos/AnhHienTruong.vue'
 import MucDoSosPanel from '@/components/sos/MucDoSosPanel.vue'
 import ReportModerationPanel from '@/components/report/ReportModerationPanel.vue'
 import { HAZARD_TYPES, HAZARD_TYPE_LABEL } from '@/constants/hazardLabels'
+import { thongTinPhuongTien } from '@/constants/phuongTien'
 import { useAuthStore } from '@/stores/auth.store'
 import { useToastStore } from '@/stores/toast'
 import { useSocket } from '@/composables/useSocket'
@@ -1080,7 +1081,8 @@ async function confirmAssign(team: NearestTeam) {
             <div>
               <b>{{ team.name }}</b>
               <span class="team-meta">
-                {{ (team.distance_meters / 1000).toFixed(1) }} km · ~{{ team.eta_minutes }} phút · {{ team.leader_name }}
+                {{ (team.distance_meters / 1000).toFixed(1) }} km · ~{{ team.eta_minutes }} phút ·
+                <template v-if="team.vehicle">{{ thongTinPhuongTien(team.vehicle).nhan }} · </template>{{ team.leader_name }}
               </span>
             </div>
             <button

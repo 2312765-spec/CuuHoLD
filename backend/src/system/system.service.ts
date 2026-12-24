@@ -14,6 +14,7 @@ export interface SystemStatus {
   // Chỉ báo ĐÃ CẤU HÌNH hay chưa — tuyệt đối không trả giá trị key/secret ra ngoài.
   integrations: {
     ors_configured: boolean;
+    valhalla_configured: boolean;
     esms_configured: boolean;
     esms_brandname_configured: boolean;
   };
@@ -85,6 +86,7 @@ export class SystemService {
       database,
       integrations: {
         ors_configured: this.isSet('ORS_API_KEY'),
+        valhalla_configured: this.isSet('VALHALLA_ROUTE_URL'),
         esms_configured:
           this.isSet('ESMS_API_KEY') && this.isSet('ESMS_SECRET_KEY'),
         esms_brandname_configured: this.isSet('ESMS_BRANDNAME'),
