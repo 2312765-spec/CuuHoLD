@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiểm tra ảnh do AI tạo</title>
+<style>
+  :root { --nen: #f6f1e4; --chu: #17261f; --mo: #55594f; --vien: #d9d1bd; --the: #fffdf7; --do: #a63d2a; --xanh: #2f6b4f; --dam: #17261f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--nen); color: var(--chu); font: 16px/1.5 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 20px 48px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 6px; }
+  .phu { color: var(--mo); margin: 0 0 24px; max-width: 62ch; }
+  .tha { display: block; border: 2px dashed #8d9486; border-radius: 14px; background: var(--the); padding: 32px 20px; text-align: center; cursor: pointer; }
+  .tha:hover, .tha.dang-keo, .tha:focus-within { border-color: var(--xanh); background: #f1f5ea; }
+  .tha:focus-within { outline: 3px solid var(--xanh); outline-offset: 2px; }
+  .tha b { display: block; font-size: 18px; }
+  .tha span { color: var(--mo); font-size: 14px; }
+  .tha input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  #ket-qua { list-style: none; margin: 24px 0 0; padding: 0; display: grid; gap: 14px; }
+  .the { display: grid; grid-template-columns: 200px 1fr; gap: 18px; background: var(--the); border: 1px solid var(--vien); border-radius: 14px; padding: 14px; }
+  .the.nghi { border: 2px solid var(--do); }
+  .the img { width: 200px; height: 150px; object-fit: cover; border-radius: 8px; background: #e9e2d0; }
+  .ten { font-size: 14px; color: var(--mo); overflow-wrap: anywhere; }
+  .diem { font-size: 40px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .nghi .diem, .nghi .ket { color: var(--do); }
+  .ket { font-weight: 600; margin: 2px 0 10px; }
+  .thanh { position: relative; height: 12px; border-radius: 6px; background: #e6dfcc; }
+  .thanh i { position: absolute; inset: 0 auto 0 0; border-radius: 6px; background: var(--xanh); }
+  .nghi .thanh i { background: var(--do); }
+  .thanh em { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--dam); }
+  .chu-nguong { font-size: 13px; color: var(--mo); margin-top: 8px; }
+  .luu-y { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--vien); color: var(--mo); font-size: 14px; max-width: 70ch; }
+  @media (max-width: 600px) { .the { grid-template-columns: 1fr; } .the img { width: 100%; height: 200px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Kiểm tra ảnh do AI tạo</h1>
+  <p class="phu">Mô hình chạy ngay trên máy này, ảnh không gửi đi đâu.</p>
+
+  <label class="tha" id="tha">
+    <b>Thả ảnh vào đây hoặc bấm để chọn</b>
+    <span>JPG, PNG hoặc WebP. Chọn được nhiều ảnh, hoặc dán ảnh bằng Ctrl+V.</span>
+    <input id="chon" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+  </label>
+
+  <ul id="ket-qua" aria-live="polite"></ul>
+
+  <p class="luu-y">Đây là tín hiệu tham khảo cho người duyệt, không phải kết luận. Ảnh không bị gắn cờ không có nghĩa chắc chắn là ảnh thật, và ảnh thật đôi khi vẫn bị gắn cờ nhầm. <span id="phien-ban"></span></p>
+</main>
+<script>
+  const danhSach = document.getElementById('ket-qua')
+  const tha = document.getElementById('tha')
+  const chon = document.getElementById('chon')
+  let nguong = 0.5
+
+  const phanTram = (p) => (p * 100).toFixed(1).replace('.', ',') + '%'
+  const them = (cha, the, lop, chu) => {
+    const el = document.createElement(the)
+    if (lop) el.className = lop
+    if (chu !== undefined) el.textContent = chu
+    cha.append(el)
+    return el
+  }
+
+  fetch('/health').then((r) => r.json()).then((d) => {
+    nguong = d.threshold
+    document.getElementById('phien-ban').textContent = 'Phiên bản mô hình: ' + d.model_version
+  }).catch(() => {})
+
+  async function cham(tep) {
+    const the = document.createElement('li')
+    the.className = 'the'
+    const anh = them(the, 'img')
+    anh.alt = ''
+    anh.onerror = () => { anh.style.visibility = 'hidden' }
+    anh.src = URL.createObjectURL(tep)
+    const cot = them(the, 'div')
+    them(cot, 'div', 'ten', tep.name || 'Ảnh vừa dán')
+    const diem = them(cot, 'div', 'diem', '…')
+    const ket = them(cot, 'div', 'ket', 'Đang chấm điểm')
+    danhSach.prepend(the)
+    try {
+      const res = await fetch('/demo/detect', { method: 'POST', headers: { 'content-type': tep.type }, body: tep })
+      const d = await res.json()
+      if (!res.ok) throw new Error(d.detail)
+      const p = d.ai_probability
+      const nghi = p >= nguong
+      diem.textContent = phanTram(p)
+      ket.textContent = nghi ? 'Nghi ảnh do AI tạo' : 'Không gắn cờ'
+      the.classList.toggle('nghi', nghi)
+      const thanh = them(cot, 'div', 'thanh')
+      them(thanh, 'i').style.width = p * 100 + '%'
+      them(thanh, 'em').style.left = nguong * 100 + '%'
+      them(cot, 'div', 'chu-nguong', 'Vạch đen là ngưỡng gắn cờ: ' + phanTram(nguong))
+    } catch (e) {
+      diem.textContent = '—'
+      ket.textContent = 'Không chấm được: ' + (e.message || 'con AI đã tắt?')
+    }
+  }
+  const nhan = (tep) => { for (const t of tep) if (t.type.startsWith('image/')) cham(t) }
+
+  chon.addEventListener('change', () => { nhan([...chon.files]); chon.value = '' })
+  for (const ten of ['dragover', 'dragleave', 'drop']) {
+    document.addEventListener(ten, (e) => { e.preventDefault(); tha.classList.toggle('dang-keo', ten === 'dragover') })
+  }
+  document.addEventListener('drop', (e) => nhan([...e.dataTransfer.files]))
+  document.addEventListener('paste', (e) => nhan([...e.clipboardData.files]))
+</script>
+</body>
+</html>
