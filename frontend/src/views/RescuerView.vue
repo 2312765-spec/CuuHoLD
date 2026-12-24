@@ -494,7 +494,8 @@ function quangDuong(sos: SosRequest): string | null {
     const xuyen = routeThat.value.crosses_hazard === true ? ' · ⚠ xuyên vùng cảnh báo chặn đường' : ''
     // Nhãn theo phương tiện CỦA TUYẾN (backend cũ không trả profile = ô tô), không theo lựa chọn hiện tại.
     const nhan = thongTinPhuongTien(routeThat.value.profile ?? 'car').nhanTuyen
-    return `≈ ${km} km ${nhan} · ~${dinhDangPhut(phut)}${xuyen}`
+    const xapXi = routeThat.value.profile === 'motorcycle' && routeThat.value.profile_approximate ? ' (ước tính)' : ''
+    return `≈ ${km} km ${nhan}${xapXi} · ~${dinhDangPhut(phut)}${xuyen}`
   }
   if (!lastPosition.value) return null
   const met = khoangCachMet(lastPosition.value, sos)
@@ -502,7 +503,7 @@ function quangDuong(sos: SosRequest): string | null {
   return `≈ ${(met / 1000).toFixed(1)} km đường chim bay · ~${dinhDangPhut(etaPhut(met, tocDo))} (ước tính ${tocDo} km/h)`
 }
 
-// Xe máy là tuyến XẤP XỈ — luôn nói rõ, kể cả khi đang đi xuyên vùng cảnh báo.
+// Chỉ khi máy chủ báo tuyến xe máy là xấp xỉ (chưa có hoặc không gọi được Valhalla).
 const GHI_CHU_XE_MAY =
   ' Xe máy: app tính theo đường ô tô và tránh cao tốc nên chỉ là ước tính — có thể còn lối nhỏ xe máy đi được mà app chưa biết, thời gian chỉ để tham khảo.'
 

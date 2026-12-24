@@ -30,7 +30,7 @@ export const DANH_SACH_PHUONG_TIEN: readonly ThongTinPhuongTien[] = [
   {
     id: 'motorcycle',
     nhan: 'Xe máy',
-    nhanTuyen: 'đi xe máy (ước tính)',
+    nhanTuyen: 'đi xe máy',
     tocDoUocTinhKmh: 35,
     uocTinh: true,
     googleTravelMode: 'two-wheeler'
