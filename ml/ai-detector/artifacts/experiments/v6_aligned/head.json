@@ -1,0 +1,18 @@
+{
+  "threshold": 0.6835949420928956,
+  "meta": {
+    "version": "ViT-B-32-20261224-320e310e",
+    "backbone": "ViT-B-32",
+    "pretrained": "openai",
+    "crop_mode": "resize",
+    "feature_set": "final",
+    "fake_jpeg_prepass": true,
+    "c": 1.0,
+    "target_fpr": 0.05,
+    "trained_on": {
+      "real": 10039,
+      "fake": 5255
+    },
+    "created_utc": "2026-12-24T09:44:24+00:00"
+  }
+}

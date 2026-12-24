@@ -94,10 +94,64 @@ lý do để khái quát sang ảnh thiên tai của Midjourney/ChatGPT/Gemini.
 cờ oan trên ảnh thiên tai thật (từ ~3% xuống ~0%) là bỏ lọt thêm ảnh thiên tai do AI tạo — sai hướng với mục đích
 của bộ phát hiện. Bản v5 chỉ để đối chiếu, **đừng triển khai**.
 
+### Ảnh AI "cùng nội dung" với ảnh thiên tai thật (2026-12-24) — giúp một phần, KHÔNG đủ
+
+Ý tưởng (theo yêu cầu "lấy ảnh báo rồi chỉnh sửa để làm ảnh AI"): nếu mỗi ảnh thật có một bản AI **cùng nội dung**
+thì mô hình không còn học được lối tắt "cảnh lũ/cháy ⇒ ảnh thật". Không lấy ảnh từ trang báo (lý do ở mục trên), cũng
+**không** chỉ chỉnh độ sáng/cắt/lọc rồi gắn nhãn AI — làm vậy chỉ dạy mô hình "ảnh đã chỉnh ⇒ AI". Thay vào đó dùng chính
+các ảnh thiên tai công khai đã có và cho đi qua **mô hình sinh ảnh thật** (`scripts/make_aligned_fakes.py`, mã ở
+`ai_detector/aligned.py`, 27 test). Mỗi ảnh nguồn (cạnh dài ≤ 512, bội số 8) cho 4 bản:
+
+| Bản | Nhãn | Cách tạo |
+|---|---|---|
+| `real/aligned_ctrl` | thật | ảnh gốc thu nhỏ đúng cỡ + JPEG q90 (đối chứng cùng kích thước) |
+| `fake/aligned_vae_sd` | AI | mã hoá + giải mã bằng VAE của SD-Turbo (không nhiễu, tái hiện được) |
+| `fake/aligned_vae_sdxl` | AI | như trên với `stabilityai/sdxl-vae` |
+| `fake/aligned_i2i` | AI | SD-Turbo img2img, strength 0,2/0,3/0,4 (theo mã ảnh), 10 bước, lời nhắc "a news photo of a natural disaster" |
+
+Strength do mắt thường chọn: 0,5–0,75 xoá mất nội dung thiên tai (đống đổ nát thành đường phố, nước lũ thành tranh vẽ);
+0,2–0,4 còn nguyên bố cục. 240 ảnh nguồn (DisasterVQA: 90 MEDIC + 70 CrisisMMD + 80 Incidents1M) → 963 ảnh, ~85 phút trên
+CPU 4 nhân (VAE ≈ 5,4 s/ảnh, img2img ≈ 10 s/ảnh). Dữ liệu sinh ra để ở `data/`, **không commit** (DisasterVQA là CC BY-SA 4.0).
+
+**Kết quả đối chứng** (`scripts/ablate.py`, bắt ảnh cháy FLUX.2 `flux2_fire` chưa từng vào huấn luyện, ngưỡng cố định ở
+FPR 5% trên ảnh thật nền, 6 seed):
+
+| Đặc trưng / dữ liệu | Không có ảnh thiên tai thật | Có ảnh thiên tai thật | Có ảnh thật **và cặp ảnh AI cùng nội dung** |
+|---|---|---|---|
+| resize 224, `final` — toàn bộ dữ liệu | **54,8%** | 15,4% | 23,7% |
+| resize 224, `final` — 300 ảnh/nhóm | 51,4% | 3,4% | 2,6% |
+| cắt gốc 224, `final` — 300 ảnh/nhóm | 52,6% | 7,8% | 15,1% |
+| cắt gốc 224, `multilayer` — 300 ảnh/nhóm | 69,0% | 17,0% | 25,4% |
+
+Cặp ảnh cùng nội dung **có tác dụng vừa phải** (+7…8 điểm ở bản đầy đủ, ở cắt gốc và ở đa tầng; không có tác dụng ở
+resize với 300 ảnh/nhóm) nhưng không bao giờ đưa tỉ lệ bắt về mức khi chưa thêm ảnh thiên tai thật.
+
+Huấn luyện đầy đủ (resize/`final`, 10.039 thật + 5.255 AI, lưu ở `artifacts/experiments/v6_aligned/`, **đừng triển khai**):
+(A) AUC 0,911, bắt 64% ở FPR 5% (mô hình đóng gói: 0,966 / 82%); (C) AUC 0,686, bắt 11,0% (đóng gói: 0,81 / 19%);
+(B) báo nhầm ảnh thiên tai thật chưa từng thấy **11,5–14,2%** (v5: ≤ 1,7%), ảnh thật đối chứng `aligned_ctrl` 30,7%.
+Chính các bản AI do VAE tạo khó bị phát hiện nhất: AUC chỉ 0,74–0,75, bắt 16–21% — kể cả khi hai bản VAE kia và
+img2img nằm trong huấn luyện.
+
+**Vì sao không đủ (chưa kiểm chứng hết, theo thứ tự đáng tin):**
+1. Vector CLIP cuối ở 224 px chủ yếu mã hoá *nội dung*; dấu vết của bộ giải mã VAE (độ tinh) gần như mất khi thu nhỏ —
+   cắt gốc/đa tầng cải thiện nhưng chưa đủ.
+2. Trong cùng miền thiên tai tỉ lệ ảnh AI : ảnh thật là 3 : 1 → lối tắt đảo chiều ("cảnh thiên tai ⇒ AI"), nên cờ oan
+   trên ảnh thiên tai thật chưa từng thấy tăng từ ≤ 1,7% lên 11–14%. Cân lại trọng số/số lượng có thể sửa phần này.
+3. Các bản AI vẫn là họ SD, trong khi ảnh kẻ gian dùng đến từ ChatGPT/Gemini/Midjourney/FLUX — (C) theo từng họ: họ SD
+   (dùng chung VAE với bản sinh) bắt 11–23%, họ FLUX/Z-Image (VAE khác) chỉ 1,6–3,4%, thấp hơn cả mô hình đóng gói.
+   ⚠️ Phép (C) cho họ SD có lẫn một phần: VAE SD/SDXL nằm trong huấn luyện, nên số của họ SD hơi lạc quan.
+4. Ảnh gốc, bản đối chứng và bản AI của nó gần như trùng nội dung — các số (A)/(B) trên tập có cặp bị lệch; chỉ
+   `flux2_fire` (bộ sinh độc lập) là phép thử sạch.
+
+**Quyết định: vẫn KHÔNG thay `artifacts/model/`.** Việc cần làm vẫn là mục 0 bên dưới: ảnh AI thiên tai từ nhiều công cụ
+thật sự được dùng.
+
 ### Việc cần làm để dùng thật (theo thứ tự giá trị)
 
 0. **Ảnh AI về thiên tai từ NHIỀU công cụ khác nhau — làm TRƯỚC mọi việc dưới đây.** Thêm ảnh thiên tai thật mà
-   không có ảnh AI cùng chủ đề (nhiều bộ sinh ảnh, không chỉ một) làm mô hình tệ hơn (xem mục trên).
+   không có ảnh AI cùng chủ đề (nhiều bộ sinh ảnh, không chỉ một) làm mô hình tệ hơn (xem mục trên); tự tạo cặp ảnh
+   bằng VAE/img2img chỉ cứu được một phần (mục "Ảnh AI cùng nội dung"). Gợi ý: nhờ vài người tạo mỗi công cụ ~100–200
+   ảnh sạt lở/ngập lụt/đường hỏng bằng ChatGPT, Gemini, Midjourney, Grok; hoặc sinh bằng mô hình mở từ lời nhắc văn bản.
 1. **Ảnh thật chụp bằng chính app** (sạt lở, ngập lụt, đường hỏng — qua camera điện thoại, đã qua bước nén của app)
    bỏ vào `data/real/anh_hien_truong/`. Đây là cách duy nhất để biết tỉ lệ cờ oan thật sự và chọn ngưỡng.
 2. **Ảnh AI từ các công cụ người dùng thật sự dùng** (ChatGPT/DALL·E, Gemini, Midjourney, Grok, Meta AI…) với
@@ -149,6 +203,15 @@ python -m scripts.merge_features cache/features.npz cache/moi.npz --out cache/fe
 # 1b) (tuỳ chọn) đối chứng: thêm nhóm ảnh THẬT có làm mô hình bỏ lọt ảnh AI cùng chủ đề không?
 python -m scripts.ablate --features cache/features.npz --probe-fake fake:flux2_fire \
   --extra-real real:disastervqa_medic,real:flood_closeview
+
+# 1c) (tuỳ chọn) sinh ảnh AI CÙNG NỘI DUNG từ ảnh thiên tai thật (cần: pip install diffusers transformers accelerate,
+#     ~11 GB trọng số, ~85 phút/240 ảnh trên CPU). Ghi vào data/real/aligned_ctrl và data/fake/aligned_*; chạy lại được
+#     (bỏ qua ảnh đã làm xong). Xem mục "Ảnh AI cùng nội dung" về kết quả.
+python -m scripts.make_aligned_fakes --data data \
+  --per-group disastervqa_medic=90,disastervqa_crisismmd=70,disastervqa_incidents1m=80
+python -m scripts.ablate --features cache/features.npz --probe-fake fake:flux2_fire \
+  --config nen= --config them_that=real:disastervqa_medic \
+  --config them_va_cap=real:disastervqa_medic,real:aligned_ctrl,fake:aligned_vae_sd,fake:aligned_i2i
 
 # 2) huấn luyện + đo (A)(B)(C) + ghi artifacts/model/{head.npz,head.json,report.json}
 python -m scripts.train --features cache/features.npz --out artifacts/model \

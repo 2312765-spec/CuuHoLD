@@ -9,6 +9,11 @@ open_clip_torch>=2.26
 # chỉ để chạy scripts/fetch_public_data.py (tải bộ ảnh công khai từ Hugging Face)
 pyarrow>=15
 huggingface_hub>=0.24
+# chỉ để chạy scripts/make_aligned_fakes.py (sinh ảnh AI cùng nội dung ảnh thật bằng VAE / img2img;
+# tải ~11 GB trọng số SD-Turbo + SDXL-VAE, chạy được trên CPU nhưng chậm: ~25 giây cho 4 ảnh/mẫu)
+diffusers>=0.30
+transformers>=4.44
+accelerate>=0.33
 fastapi>=0.110
 uvicorn[standard]>=0.29
 # chỉ để chạy test

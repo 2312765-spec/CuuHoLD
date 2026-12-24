@@ -2284,6 +2284,22 @@ NestJS, không nằm trong build/CI của dự án); chi tiết + số liệu đ
 - Mã mới (test viết trước, đỏ → xanh, thử đột biến): `merge_features` (gộp tệp đặc trưng, từ chối khi lệch cấu hình),
   `real_group_ablation` + `scripts/ablate.py`, nguồn ảnh thiên tai ở `fetch_public_data.py --only-disaster`. 96 test, ruff sạch.
 
+**Bổ sung 2026-12-24 — tự tạo ảnh AI "cùng nội dung" với ảnh thiên tai thật: giúp một phần, KHÔNG đủ, vẫn giữ mô hình đóng gói.**
+- Yêu cầu: lấy ảnh từ trang báo rồi chỉnh để làm ảnh AI. **Không lấy ảnh báo** (như trên) và **không** chỉ chỉnh sáng/cắt/lọc
+  rồi gắn nhãn AI (dạy mô hình "ảnh đã chỉnh ⇒ AI"). Thay vào đó `ml/ai-detector/scripts/make_aligned_fakes.py`
+  (`ai_detector/aligned.py`, 27 test) cho 240 ảnh DisasterVQA đi qua mô hình sinh ảnh thật: VAE của SD-Turbo, VAE của
+  SDXL, SD-Turbo img2img (strength 0,2/0,3/0,4, 10 bước — 0,5–0,75 xoá mất nội dung thiên tai, đã xem bằng mắt), kèm bản
+  ảnh thật thu nhỏ cùng kích thước làm đối chứng → 963 ảnh, ~85 phút CPU. Dữ liệu để ở `data/` (không commit, CC BY-SA).
+- **Kết quả** (bắt ảnh cháy FLUX.2 chưa vào huấn luyện, FPR 5%, 6 seed; không có ảnh thiên tai thật → có → có + cặp ảnh):
+  resize đầy đủ 54,8% → 15,4% → 23,7%; resize 300 ảnh/nhóm 51,4% → 3,4% → 2,6%; cắt gốc 52,6% → 7,8% → 15,1%; đa tầng
+  69,0% → 17,0% → 25,4%. Cặp ảnh chỉ kéo lại +7…8 điểm. Huấn luyện đầy đủ (`artifacts/experiments/v6_aligned/`, đừng
+  triển khai): (A) AUC 0,911 (đóng gói 0,966), (C) AUC 0,686 bắt 11% (đóng gói 0,81 / 19%), cờ oan trên ảnh thiên tai thật
+  11–14% (v5 ≤ 1,7%) vì tỉ lệ AI : thật trong miền này là 3 : 1. Bản AI do VAE tạo gần như không phát hiện được (AUC ~0,74)
+  vì vector CLIP ở 224 px mất dấu vết bộ giải mã.
+- **Quyết định:** giữ `artifacts/model/` (2026-12-20). Vẫn cần ảnh AI thiên tai từ nhiều công cụ thật sự được dùng.
+  Mã mới: `group_ablation` (tổng quát hoá `real_group_ablation`, nhóm thêm có thể là ảnh AI), `ablate.py --config`.
+  127 test, ruff sạch. `requirements.txt` thêm `diffusers`/`transformers`/`accelerate` (chỉ cho script sinh ảnh).
+
 **Còn nợ:**
 - [ ] **Việc đầu tiên: ảnh AI về thiên tai (lũ, cháy, sạt lở) từ NHIỀU công cụ** (ChatGPT, Gemini, Midjourney, Grok…,
   `data/fake/<tên>/`) — phải có TRƯỚC khi dùng thêm ảnh thiên tai thật, nếu không mô hình tệ hơn (xem bổ sung 2026-12-21).
@@ -2295,6 +2311,7 @@ NestJS, không nằm trong build/CI của dự án); chi tiết + số liệu đ
 
 ---
 
+*Phiên bản: 2.35.0 — Cập nhật: 2026-12-24 (Mục 15.45 bổ sung — tự sinh ảnh AI cùng nội dung ảnh thiên tai thật bằng VAE SD/SDXL + SD-Turbo img2img; kéo lại +7…8 điểm bắt ảnh cháy AI nhưng vẫn thấp hơn nhiều so với khi chưa thêm ảnh thiên tai thật → giữ nguyên mô hình đóng gói)*
 *Phiên bản: 2.34.0 — Cập nhật: 2026-12-21 (Mục 15.45 bổ sung — gom ảnh thiên tai thật từ nguồn mở có giấy phép; phép đối chứng cho thấy thêm ảnh thật mà thiếu ảnh AI cùng chủ đề làm bắt ảnh cháy AI tụt 57% → 15% nên giữ nguyên mô hình đóng gói)*
 *Phiên bản: 2.33.0 — Cập nhật: 2026-12-20 (Mục 15.45 — bộ phát hiện ảnh AI chạy cục bộ `ml/ai-detector`: CLIP + hồi quy logistic, dịch vụ FastAPI khớp hợp đồng `HttpAiImageDetector`, đo trung thực (A)/(B)/(C): bắt chỉ 19% ảnh của bộ sinh đời mới → bản nền, chưa đủ tin cậy)*
 *Phiên bản: 2.32.0 — Cập nhật: 2026-12-20 (merge `main` vào nhánh `claude/festive-keller-m66jv4`: mục của nhánh đổi số 15.36–15.38 → 15.42–15.44, migration của nhánh đổi `gis/14`/`gis/15` → `gis/17`/`gis/18` vì main đã dùng 14–16; tự phân công theo phương tiện giữ nguyên cùng chuyên môn cấp 4 và ghi đội trong transaction; khoá cache tuyến đội→nạn nhân gồm đội + phương tiện + vị trí đội)*
