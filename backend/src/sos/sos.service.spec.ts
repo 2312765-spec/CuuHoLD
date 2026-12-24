@@ -601,7 +601,7 @@ describe('SosService', () => {
 
         expect((await gui()).status).toBe('assigned');
         expect(giaoCho()).toBe('x');
-        expect(ghiChu()).toContain('không có đường thuỷ');
+        expect(ghiChu()).toContain('không có đường biển');
         expect(ghiChu()).toContain('đổi phương tiện');
       });
 
@@ -624,7 +624,7 @@ describe('SosService', () => {
         expect(giaoCho()).toBe('a');
       });
 
-      it('giao đội xuồng có đường thuỷ → timeline ghi "đường thuỷ", không ghi "đường bộ"', async () => {
+      it('giao đội xuồng có đường thuỷ → timeline ghi "đường biển", không ghi "đường bộ"', async () => {
         const x = { ...team('x'), vehicle: 'boat' };
         gisService.findNearestTeams.mockResolvedValueOnce([x]);
         routingService.pickBestTeamByRoad.mockResolvedValueOnce({
@@ -635,7 +635,7 @@ describe('SosService', () => {
         });
 
         await gui();
-        expect(ghiChu()).toContain('đường thuỷ ~20 phút');
+        expect(ghiChu()).toContain('đường biển ~20 phút');
         expect(ghiChu()).not.toContain('đường bộ');
       });
     });

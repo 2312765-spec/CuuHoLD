@@ -521,7 +521,7 @@ function veDoanLenXuongNuoc(rt: RouteResult, r: { from: ToaDo; to: ToaDo }): voi
   if (!routeLayer || !dau || !cuoi) return
   const kieu: L.PolylineOptions = { color: '#1f3d2e', weight: 3, dashArray: '4 7' }
   L.polyline([[r.from.lat, r.from.lng], dau], kieu)
-    .bindTooltip('Đưa xuồng ra mặt nước', { sticky: true })
+    .bindTooltip('Đoạn ra tới mặt nước', { sticky: true })
     .addTo(routeLayer)
   L.polyline([cuoi, [r.to.lat, r.to.lng]], kieu)
     .bindTooltip('Từ chỗ cập bờ tới nạn nhân', { sticky: true })

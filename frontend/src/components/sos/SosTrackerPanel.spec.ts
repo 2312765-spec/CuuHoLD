@@ -154,10 +154,10 @@ describe('SosTrackerPanel — đường bộ thật của đội đang tới', (
     expect(text).toContain(dinhDangKhoangCach(3100))
   })
 
-  it('đội đi xuồng → ghi rõ đi xuồng và là ước tính', () => {
+  it('đội đi đường biển → ghi rõ và là ước tính', () => {
     const text = mo({ ...TUYEN, profile: 'boat', profile_approximate: true }).text()
     expect(text).not.toContain('Theo đường bộ')
-    expect(text).toContain('Đội đi xuồng (ước tính)')
+    expect(text).toContain('Đội đi đường biển (ước tính)')
   })
 
   it('đội đi xe máy → ghi "Đội đi xe máy"; còn xấp xỉ thì ghi rõ (ước tính), có tuyến đúng xe máy thì không', () => {

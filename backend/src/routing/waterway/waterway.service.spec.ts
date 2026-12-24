@@ -61,7 +61,7 @@ describe('WaterwayService', () => {
     });
     const texts = route?.instructions.map((i) => i.text);
     expect(texts).toEqual([
-      'Đưa xuồng xuống nước tại đây. Đi theo Sông A',
+      'Xuống nước tại đây. Đi theo Sông A',
       'Đi tiếp theo tuyến trên bản đồ',
       'Đi vào Hồ B',
       'Cập bờ, đi bộ khoảng 330 mét tới nạn nhân',

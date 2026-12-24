@@ -4,7 +4,7 @@
 -- backend/src/routing/route-profile.ts. Không đổi dữ liệu nào đang có.
 --
 -- CHẠY TAY trên Supabase SQL Editor, SAU 18. Chạy lại nhiều lần vẫn an toàn.
--- ⚠️ CHẠY TRƯỚC KHI DEPLOY bản có Mục 15.46: chưa chạy thì đội chọn "Xuồng" sẽ báo lỗi khi lưu lên máy chủ
+-- ⚠️ CHẠY TRƯỚC KHI DEPLOY bản có Mục 15.46: chưa chạy thì đội chọn "Đường biển" sẽ báo lỗi khi lưu lên máy chủ
 -- (các phương tiện khác không bị ảnh hưởng).
 
 BEGIN;

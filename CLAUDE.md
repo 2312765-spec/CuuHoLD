@@ -2341,7 +2341,7 @@ NestJS, không nằm trong build/CI của dự án); chi tiết + số liệu đ
 ### 15.46 Tuyến đường thuỷ cho xuồng/ca nô — A* tự viết trên dữ liệu sông, hồ, biển (2026-12-24)
 
 Yêu cầu: "làm thêm tuyến đường thuỷ". Không dịch vụ nào nhóm đang dùng (ORS, Valhalla) có phương tiện xuồng, nên backend **tự tìm đường**.
-Phương tiện thứ 4: `boat` ("Xuồng"). Nhánh `claude/festive-keller-m66jv4`, TDD.
+Phương tiện thứ 4: `boat`, giao diện ghi **"Đường biển"** (người dùng chọn chữ này thay cho "Xuồng"; tuyến chạy cả trên sông và hồ nên chú thích dưới bản đồ ghi "gồm cả sông, hồ"). Nhánh `claude/festive-keller-m66jv4`, TDD.
 - **Dữ liệu** `backend/src/routing/waterway/data/lamdong-waterways.json` (539 KB, gzip ~92 KB; `nest-cli.json` `assets` chép sang `dist`), sinh bằng
   `cd backend && npm run build:waterways` (`scripts/build-waterways.mjs`, ~35 giây). Nguồn: Overture Maps bản 2026-12-16.0, lấy từ OpenStreetMap (ODbL —
   ghi công OSM đã có ở góc bản đồ). Không sửa tay. Gồm ~2.000 km sông (124 xã + 3 km quanh ranh), 164 hồ ≥ 0,15 km² (lưới 55 m, hồ lớn 110 m), biển
@@ -2357,9 +2357,9 @@ Phương tiện thứ 4: `boat` ("Xuồng"). Nhánh `claude/festive-keller-m66jv
 - **Chọn đội tự động**: đội xuồng tính thời gian bằng đường thuỷ, nên khi đường bộ bị chặn hết mà xuồng tới được thì xuồng thắng. Đội xuồng KHÔNG có đường thuỷ → chế độ
   `no_waterway`, xếp sau cả đội phải xuyên vùng cảnh báo, vẫn giao khi không còn ai (timeline ghi "đội cần đổi phương tiện"). ORS lỗi thì một chuyến xuồng dài không được
   thắng đội ô tô ở gần chỉ vì là đội duy nhất tính được thời gian.
-- **Frontend**: nút thứ 4 "Xuồng" ở màn hình đội cứu hộ; đường liền là phần trên nước, nét đứt là quãng đưa xuồng ra nước và từ chỗ cập bờ tới nạn nhân; chú thích nói thẳng app
-  không biết mực nước, dòng chảy, ghềnh đá, cầu thấp. Đọc chỉ dẫn từ 150 m (đường bộ 60 m). Nạn nhân thấy "Đội đi xuồng (ước tính)". Thời gian ≥ 90 phút hiện dạng giờ + phút.
-- ⚠️ **Migration `gis/19-allow-boat-vehicle.sql` — cần tự chạy trên Supabase, SAU 18, TRƯỚC khi deploy.** Chưa chạy thì chọn "Xuồng" sẽ báo lỗi khi lưu (3 phương tiện kia không sao).
+- **Frontend**: nút thứ 4 "Đường biển" ở màn hình đội cứu hộ; đường liền là phần trên nước, nét đứt là quãng đưa xuồng ra nước và từ chỗ cập bờ tới nạn nhân; chú thích nói thẳng app
+  không biết mực nước, dòng chảy, ghềnh đá, cầu thấp. Đọc chỉ dẫn từ 150 m (đường bộ 60 m). Nạn nhân thấy "Đội đi đường biển (ước tính)". Thời gian ≥ 90 phút hiện dạng giờ + phút.
+- ⚠️ **Migration `gis/19-allow-boat-vehicle.sql` — cần tự chạy trên Supabase, SAU 18, TRƯỚC khi deploy.** Chưa chạy thì chọn "Đường biển" sẽ báo lỗi khi lưu (3 phương tiện kia không sao).
 
 **Kiểm chứng:** BE 758 unit + 127 e2e, FE 649 test, eslint/tsc/build sạch cả hai; bản `dist` đọc được file dữ liệu. Chromium (390×844, API giả nhưng tuyến do `WaterwayService`
 của `dist` tính trên dữ liệu thật): Phan Thiết → Phú Quý 102 km / ~7 giờ, Cát Tiên → hạ lưu Sông Đồng Nai 39,5 km, hồ Tuyền Lâm 4,2 km, hồ Xuân Hương 1,4 km.
@@ -2376,6 +2376,7 @@ của `dist` tính trên dữ liệu thật): Phan Thiết → Phú Quý 102 km 
 
 ---
 
+*Phiên bản: 2.37.1 — Cập nhật: 2026-12-24 (Mục 15.46 — giao diện đổi chữ "Xuồng" thành "Đường biển")*
 *Phiên bản: 2.37.0 — Cập nhật: 2026-12-24 (Mục 15.46 — tuyến đường thuỷ cho xuồng/ca nô: A* tự viết trên dữ liệu sông/hồ/biển OSM, cắt tại đập/thác, migration `gis/19`; Mục 15.44 — sửa giới hạn chu vi vùng né 10 km của Stadia và loại phà khỏi tuyến đường bộ)*
 *Phiên bản: 2.36.0 — Cập nhật: 2026-12-24 (Mục 15.44 — đã gọi Stadia Maps Valhalla thật: xe máy tránh cao tốc Liên Khương–Prenn, độ trễ ~120–150 ms; phát hiện giới hạn tổng chu vi `exclude_polygons` 10 km và phà bị coi là đường)*
 *Phiên bản: 2.35.0 — Cập nhật: 2026-12-24 (Mục 15.45 bổ sung — tự sinh ảnh AI cùng nội dung ảnh thiên tai thật bằng VAE SD/SDXL + SD-Turbo img2img; kéo lại +7…8 điểm bắt ảnh cháy AI nhưng vẫn thấp hơn nhiều so với khi chưa thêm ảnh thiên tai thật → giữ nguyên mô hình đóng gói)*

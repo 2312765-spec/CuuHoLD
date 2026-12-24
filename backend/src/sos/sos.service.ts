@@ -505,9 +505,9 @@ export class SosService {
       ? `; ca nguy kịch — ưu tiên đội đúng chuyên môn (${chuyenMon})`
       : '';
     const note = khongDuongThuy
-      ? `Tự động phân công đội gần nhất: ${chosen.name} (đội đi xuồng/ca nô nhưng không có đường thuỷ tới nạn nhân — đội cần đổi phương tiện hoặc chỉ huy đổi đội)`
+      ? `Tự động phân công đội gần nhất: ${chosen.name} (đội đăng ký đi đường biển nhưng không có đường biển tới nạn nhân — đội cần đổi phương tiện hoặc chỉ huy đổi đội)`
       : travel && chosen.vehicle === 'boat'
-        ? `Tự động phân công đội: ${chosen.name} (xuồng/ca nô, đường thuỷ ~${phut} phút${boQua})`
+        ? `Tự động phân công đội: ${chosen.name} (đường biển ~${phut} phút${boQua})`
         : crossesHazard
           ? `Tự động phân công đội: ${chosen.name} (đường bộ ~${phut} phút, KHÔNG có đường tránh vùng cảnh báo chặn đường — tuyến đi xuyên vùng cảnh báo, cần thận trọng${boQua})`
           : travel

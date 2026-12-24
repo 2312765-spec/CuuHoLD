@@ -11,6 +11,7 @@ describe('phương tiện di chuyển của rescuer', () => {
   it('có đúng 4 lựa chọn theo thứ tự ô tô, xe máy, đi bộ, xuồng; mặc định ô tô (giữ hành vi cũ)', () => {
     expect(DANH_SACH_PHUONG_TIEN.map((p) => p.id)).toEqual(['car', 'motorcycle', 'foot', 'boat'])
     expect(PHUONG_TIEN_MAC_DINH).toBe('car')
+    expect(thongTinPhuongTien('boat').nhan).toBe('Đường biển')
   })
 
   it('xe máy và xuồng là tuyến ước tính (đường ô tô tránh cao tốc / bản đồ không biết mực nước, ghềnh đá)', () => {

@@ -509,7 +509,7 @@ const GHI_CHU_XE_MAY =
 function ghiChuDuongThuy(tuyen: RouteResult): string {
   const xuong = dinhDangKhoangCach(tuyen.access_start_meters ?? 0)
   const len = dinhDangKhoangCach(tuyen.access_end_meters ?? 0)
-  return `Đường liền là đường thuỷ theo sông, hồ, biển trên bản đồ; nét đứt là quãng đưa xuồng ra mặt nước (~${xuong}) và từ chỗ cập bờ tới nạn nhân (~${len}). Chỉ là ước tính: app không biết mực nước, dòng chảy, ghềnh đá hay cầu thấp — người lái phải tự quan sát.`
+  return `Đường liền là đường biển (gồm cả sông, hồ) trên bản đồ; nét đứt là quãng ra tới mặt nước (~${xuong}) và từ chỗ cập bờ tới nạn nhân (~${len}). Chỉ là ước tính: app không biết mực nước, dòng chảy, ghềnh đá hay cầu thấp — người lái phải tự quan sát.`
 }
 
 function hintBanDo(): string {
@@ -533,8 +533,8 @@ function hintBanDo(): string {
   }
   if (phuongTien.value === 'boat') {
     return dangTaiRouteThat.value && !tuyenThatLoi.value
-      ? 'Đang tìm đường thuỷ...'
-      : 'Không tìm được đường thuỷ tới nạn nhân — có thể nơi này xa sông, hồ, biển, hoặc bị đập, thác chặn. Nét đứt là đường chim bay. Hãy chọn phương tiện khác.'
+      ? 'Đang tìm đường biển...'
+      : 'Không tìm được đường biển tới nạn nhân — có thể nơi này xa sông, hồ, biển, hoặc bị đập, thác chặn. Nét đứt là đường chim bay. Hãy chọn phương tiện khác.'
   }
   if (dangTaiRouteThat.value && !tuyenThatLoi.value) return 'Đang tải tuyến đường bộ thật...'
   return 'Chưa tải được đường bộ trong app — nét đứt là đường chim bay, không phải tuyến đường bộ. Tạm thời có thể mở Google Maps (dự phòng) ở thẻ nhiệm vụ bên dưới.'
@@ -809,17 +809,19 @@ onUnmounted(() => {
 
 .phuong-tien {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   margin-bottom: 10px;
 }
 .phuong-tien-nut {
   position: relative;
-  flex: 1;
+  /* Rộng theo chữ: "Đường biển" dài hơn hẳn 3 nút kia, chia đều thì nó xuống 2 dòng trên điện thoại. */
+  flex: 1 1 auto;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0 6px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: #fff;

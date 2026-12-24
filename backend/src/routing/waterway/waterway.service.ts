@@ -79,7 +79,7 @@ function describe(route: WaterRoute): RouteInstruction[] {
   const steps = route.legs.map((leg, i): RouteInstruction => ({
     text:
       i === 0
-        ? `Đưa xuồng xuống nước tại đây. ${legText(leg, true)}`
+        ? `Xuống nước tại đây. ${legText(leg, true)}`
         : legText(leg, false),
     distance_meters: Math.round(leg.meters),
     ...at(leg.startIndex),

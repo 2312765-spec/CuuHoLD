@@ -98,7 +98,7 @@ const TUYEN_THUY: RouteResult = {
   profile: 'boat',
   profile_approximate: true,
   geometry: [[12.0, 108.42], [11.95, 108.44]],
-  instructions: [{ text: 'Đưa xuồng xuống nước tại đây. Đi theo Sông A', distance_meters: 4000, lat: 12.0, lng: 108.42 }],
+  instructions: [{ text: 'Xuống nước tại đây. Đi theo Sông A', distance_meters: 4000, lat: 12.0, lng: 108.42 }],
   access_start_meters: 520,
   access_end_meters: 780
 }
@@ -159,7 +159,7 @@ describe('RescuerView — chọn phương tiện', () => {
     const radios = nutRadio(w)
     expect(radios.map((r) => r.attributes('value'))).toEqual(['car', 'motorcycle', 'foot', 'boat'])
     expect((radios[0].element as HTMLInputElement).checked).toBe(true)
-    expect(w.get('[role="radiogroup"]').text()).toMatch(/Ô tô.*Xe máy.*Đi bộ.*Xuồng/)
+    expect(w.get('[role="radiogroup"]').text()).toMatch(/Ô tô.*Xe máy.*Đi bộ.*Đường biển/)
     expect(routingService.layTuyenDuongThat).toHaveBeenCalledWith(TU, DEN, 'car')
   })
 
@@ -246,11 +246,13 @@ describe('RescuerView — chọn phương tiện', () => {
     await coViTri(TU.lat, TU.lng)
 
     expect(routingService.layTuyenDuongThat).toHaveBeenCalledWith(TU, DEN, 'boat')
-    expect(w.get('.sos-card').text()).toContain('≈ 5.2 km đường thuỷ (ước tính) · ~25 phút')
+    expect(w.get('.sos-card').text()).toContain('≈ 5.2 km đường biển (ước tính) · ~25 phút')
     const hint = w.get('.map-hint').text()
     expect(hint).toContain('520 m')
     expect(hint).toContain('780 m')
     expect(hint).toContain('mực nước')
+    expect(hint).toContain('đường biển')
+    expect(hint.toLowerCase()).not.toContain('xuồng')
     expect(hint).not.toContain('cao tốc')
     expect(hint).not.toContain('đường bộ')
   })
@@ -262,7 +264,7 @@ describe('RescuerView — chọn phương tiện', () => {
     await coViTri(TU.lat, TU.lng)
 
     const hint = w.get('.map-hint').text()
-    expect(hint).toContain('Không tìm được đường thuỷ')
+    expect(hint).toContain('Không tìm được đường biển')
     expect(hint).toContain('chọn phương tiện khác')
     expect(linkGoogle(w)).toHaveLength(0)
   })
@@ -279,7 +281,7 @@ describe('RescuerView — chọn phương tiện', () => {
 
     await coViTri(12.0011, 108.42) // cách điểm xuống nước ~122 m
     expect(doc).toHaveBeenCalledTimes(1)
-    expect((doc.mock.calls[0][0] as { text: string }).text).toContain('xuống nước tại đây')
+    expect((doc.mock.calls[0][0] as { text: string }).text).toContain('Xuống nước tại đây')
     vi.unstubAllGlobals()
   })
 

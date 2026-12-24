@@ -45,8 +45,8 @@ export const DANH_SACH_PHUONG_TIEN: readonly ThongTinPhuongTien[] = [
   },
   {
     id: 'boat',
-    nhan: 'Xuồng',
-    nhanTuyen: 'đường thuỷ (ước tính)',
+    nhan: 'Đường biển',
+    nhanTuyen: 'đường biển (ước tính)',
     tocDoUocTinhKmh: 15,
     uocTinh: true,
     // Google Maps không dẫn đường thuỷ. Chỉ dùng khi app không có GPS (RescuerView) → mở chỉ đường bộ mặc định.
@@ -72,6 +72,6 @@ export function thongTinPhuongTien(id: RouteProfile): ThongTinPhuongTien {
 export function nhanDuongDiCuaDoi(profile: RouteProfile | undefined, uocTinh: boolean): string {
   if (profile === 'foot') return 'Đội đi bộ'
   if (profile === 'motorcycle') return uocTinh ? 'Đội đi xe máy (ước tính)' : 'Đội đi xe máy'
-  if (profile === 'boat') return 'Đội đi xuồng (ước tính)'
+  if (profile === 'boat') return 'Đội đi đường biển (ước tính)'
   return 'Theo đường bộ'
 }
